@@ -25,11 +25,12 @@ Outside a repo checkout the desktop app uses a per-user data folder (see
 
 - macOS: `~/Library/Application Support/Chintu`
 - Linux: `$XDG_DATA_HOME/chintu` or `~/.local/share/chintu`
-- Override with `CHINTU_HOME` or `--home`.
+- Override with `CHINTU_HOME` or `--home`: any folder, also in a checkout, where it replaces `var/`.
 
 It holds `gateway.local.json` (written on first start with one `home` project in
-`inspect`/`develop`), `chintu.sqlite3`, `local.secret`, the gateway log and nothing else.
-Dictated notes go to `~/Documents/Chintu Notes` unless the config says otherwise.
+`inspect`/`develop`) and `desktop.json` at the top, `data/` (`chintu.sqlite3`, `local.secret`),
+`logs/` and `notes/`, the OKF bundle where dictated notes go unless the config says otherwise.
+An older flat folder is moved into this layout on the next "Start daemon".
 "Open Chintu folder" in the tray menu reveals it.
 
 ## Building locally

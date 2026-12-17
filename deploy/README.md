@@ -204,7 +204,7 @@ Where things live after installation:
 | `/opt/chintu/share/chintu/openapi.json` | the API contract; the launchers export `CHINTU_CONTRACT` pointing here |
 | `/opt/chintu/bin/chintu-desktop`, `/opt/chintu/bin/chintu-gateway` | launchers that `exec` the virtualenv's console scripts; `/usr/bin/chintu-desktop` and `/usr/bin/chintu-gateway` are symlinks to them |
 | `/usr/share/applications/ai.chintu.desktop`, `/usr/share/icons/hicolor/256x256/apps/chintu.png` | the "Chintu" entry in the app grid (`chintu-desktop run`) and its icon |
-| `~/.local/share/chintu/` (or `$XDG_DATA_HOME/chintu`, `CHINTU_HOME`) | per-user data, created on first use: `gateway.local.json`, `chintu.sqlite3`, `local.secret`, logs |
+| `~/.local/share/chintu/` (or `$XDG_DATA_HOME/chintu`, `CHINTU_HOME`) | per-user data, created on first use: `gateway.local.json`, `desktop.json`, `data/` (`chintu.sqlite3`, `local.secret`), `logs/`, `notes/` |
 
 The virtualenv sees the system site-packages so that `gi` from `python3-gi` and the
 AppIndicator typelib (`gir1.2-ayatanaappindicator3-0.1`) are importable; both are in

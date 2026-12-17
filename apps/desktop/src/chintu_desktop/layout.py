@@ -11,14 +11,26 @@
   interpreter, the contract is `<prefix>/share/chintu/openapi.json`, and data goes
   to the per-user Chintu folder.
 
-The per-user Chintu folder is `CHINTU_HOME` when set, else
+The per-user Chintu folder is `CHINTU_HOME` (or `--home`) when set, which may be
+any folder and also replaces `<repo>/var` in a checkout; else
 `~/Library/Application Support/Chintu` on macOS and `$XDG_DATA_HOME/chintu`
 (default `~/.local/share/chintu`) elsewhere. It is created owner-only (0700) on
-first use because it holds the local secret and the operator config.
+first use because it holds the local secret and the operator config:
+
+    $CHINTU_HOME/
+      gateway.local.json   operator config (paths in it are relative to this folder)
+      desktop.json         the tray's own settings
+      data/                chintu.sqlite3, its worker lock, local.secret
+      logs/                gateway, tray and pairing-window logs
+      notes/               the OKF notes bundle (docs/12-okf-notes.md)
+
+A folder in the older flat arrangement (database and logs at the top) is moved
+into this one by `Layout.migrate`, which the tray runs only while the gateway is stopped.
 """
 
 import json
 import os
+import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +48,13 @@ CONFIG_NAME = "gateway.local.json"
 DATABASE_NAME = "chintu.sqlite3"
 SECRET_NAME = "local.secret"
 GATEWAY_LOG_NAME = "desktop-gateway.log"
+DATA_DIR = "data"
+LOGS_DIR = "logs"
+NOTES_DIR = "notes"
+DATABASE_RELATIVE = DATA_DIR + "/" + DATABASE_NAME
+# Files the flat arrangement kept at the top of the folder: data files move to data/, logs to logs/.
+LEGACY_DATA = (DATABASE_NAME, DATABASE_NAME + "-wal", DATABASE_NAME + "-shm", DATABASE_NAME + ".worker.lock", SECRET_NAME)
+LEGACY_LOGS = (GATEWAY_LOG_NAME, "desktop.log", "desktop.err.log", "desktop-qr.log", "gateway.log")
 SETTINGS_NAME = "desktop.json"
 CONTRACT_RELATIVE = Path("contracts") / "openapi.json"
 GATEWAY_RELATIVE = Path(".venv") / "bin" / "chintu-gateway"
@@ -48,6 +67,7 @@ class Layout:
     home: Path                          # data dir holding database, secret, config, logs
     gateway_command: tuple[str, ...]    # executable prefix for the gateway
     contract: Path | None               # contracts/openapi.json, None when unknown
+    repo_root: Path | None = None       # the checkout in the repository layout, when home is not <repo>/var
 
     @property
     def config(self):
@@ -55,15 +75,31 @@ class Layout:
 
     @property
     def database(self):
-        return self.home / DATABASE_NAME
+        """The database the config names (relative to this folder), else data/chintu.sqlite3.
+
+        A checkout's own var/ keeps the flat arrangement the deploy units use: var/chintu.sqlite3.
+        """
+        try:
+            named = json.loads(self.config.read_text()).get("database")
+        except (OSError, ValueError, AttributeError):
+            named = None
+        if isinstance(named, str) and named.strip():
+            path = Path(named).expanduser()
+            return path if path.is_absolute() else self.home / path
+        return self.home / (DATABASE_RELATIVE if self.owns_config else DATABASE_NAME)
 
     @property
     def secret(self):
-        return self.home / SECRET_NAME
+        """The gateway writes its per-start secret beside its database."""
+        return self.database.parent / SECRET_NAME
+
+    @property
+    def logs(self):
+        return self.home / LOGS_DIR if self.owns_config else self.home
 
     @property
     def gateway_log(self):
-        return self.home / GATEWAY_LOG_NAME
+        return self.logs / GATEWAY_LOG_NAME
 
     @property
     def settings(self):
@@ -72,12 +108,19 @@ class Layout:
 
     @property
     def notes_dir(self):
-        return Path.home() / "Documents" / "Chintu Notes"
+        return self.home / NOTES_DIR
 
     @property
     def repo(self):
         """The checkout root in the repository layout, else None."""
-        return self.home.parent if self.kind == "repo" else None
+        if self.kind != "repo":
+            return None
+        return self.repo_root or self.home.parent
+
+    @property
+    def owns_config(self):
+        """A checkout's own var/ keeps its hand-written config; any other Chintu folder gets the default."""
+        return not (self.kind == "repo" and self.home == self.repo / "var")
 
     @property
     def gateway_executable(self):
@@ -101,38 +144,83 @@ class Layout:
         executable = Path(executable or sys.executable)
 
         repo = repo or env.get(REPO_ENV)
+        chosen_home = home or env.get(HOME_ENV)
         if repo:
-            return cls.for_repo(repo)
+            return cls.for_repo(repo, chosen_home)
         if frozen:
             bundle_root = Path(getattr(sys, "_MEIPASS", None) or executable.parent)
             contract = _env_contract(env) or bundle_root / CONTRACT_RELATIVE
             return cls("bundle", data_home(home, env, platform), (str(executable), "gateway"), contract)
         checkout = _package_checkout()
         if checkout is not None:
-            return cls.for_repo(checkout)
+            return cls.for_repo(checkout, chosen_home)
         contract = _first_existing([_env_contract(env), prefix / SHARE_RELATIVE, prefix.parent / SHARE_RELATIVE])
         return cls("installed", data_home(home, env, platform), (str(executable.parent / "chintu-gateway"),), contract)
 
     @classmethod
-    def for_repo(cls, repo):
+    def for_repo(cls, repo, home=None):
+        """A checkout keeps data in <repo>/var unless CHINTU_HOME (or --home) names another folder."""
         repo = Path(repo).expanduser().resolve()
-        return cls("repo", repo / "var", (str(repo / GATEWAY_RELATIVE),), repo / CONTRACT_RELATIVE)
+        data = Path(home).expanduser().resolve() if home else repo / "var"
+        return cls("repo", data, (str(repo / GATEWAY_RELATIVE),), repo / CONTRACT_RELATIVE, repo)
 
     def ensure_home(self):
-        """Create the data dir owner-only on first use; an existing folder's mode is left alone."""
-        if self.home.is_dir():
-            return False
-        self.home.mkdir(parents=True, mode=0o700)
-        os.chmod(self.home, 0o700)
-        return True
+        """Create the folder and its data/, logs/ and notes/ owner-only; existing folders keep their mode.
+
+        Returns True when the top folder itself was created.
+        """
+        created = not self.home.is_dir()
+        if created:
+            self.home.mkdir(parents=True, mode=0o700)
+            os.chmod(self.home, 0o700)
+        for name in (DATA_DIR, LOGS_DIR, NOTES_DIR):
+            folder = self.home / name
+            if not folder.is_dir():
+                folder.mkdir(mode=0o700)
+                os.chmod(folder, 0o700)
+        return created
+
+    def migrate(self):
+        """Move a flat Chintu folder into data/ and logs/; call only while the gateway is stopped.
+
+        Only the database the config names as the old default (`chintu.sqlite3` at the top)
+        moves, with its WAL files, lock and secret, and the config is rewritten to point at
+        data/ (the previous config is kept as `gateway.local.json.bak-layout`). Logs move when
+        the new name is free. Nothing is overwritten. Returns the names moved.
+        """
+        moved = []
+        if not self.owns_config or not self.home.is_dir():
+            return moved
+        self.ensure_home()
+        try:
+            config = json.loads(self.config.read_text())
+        except (OSError, ValueError):
+            config = None
+        if (isinstance(config, dict) and config.get("database") == DATABASE_NAME
+                and (self.home / DATABASE_NAME).is_file()
+                and not (self.home / DATABASE_RELATIVE).exists()):
+            for name in LEGACY_DATA:
+                source = self.home / name
+                if source.exists() and not (self.home / DATA_DIR / name).exists():
+                    os.replace(source, self.home / DATA_DIR / name)
+                    moved.append(name)
+            shutil.copy2(self.config, self.config.with_name(CONFIG_NAME + ".bak-layout"))
+            config["database"] = DATABASE_RELATIVE
+            _write_private(self.config, json.dumps(config, indent=2) + "\n")
+        for name in LEGACY_LOGS:
+            source = self.home / name
+            if source.is_file() and not (self.logs / name).exists():
+                os.replace(source, self.logs / name)
+                moved.append(name)
+        return moved
 
     def ensure_config(self):
-        """Write a default `gateway.local.json` (mode 0600) when missing; never in a repo checkout.
+        """Write a default `gateway.local.json` (mode 0600) when missing; never in a checkout's own var/.
 
         Returns True when a file was written. The default enables the Claude Agent SDK
         provider on the owner's home folder, so a fresh install starts the real gateway.
         """
-        if self.kind == "repo" or self.config.exists():
+        if not self.owns_config or self.config.exists():
             return False
         self.ensure_home()
         text = json.dumps(default_config(self), indent=2) + "\n"
@@ -146,6 +234,7 @@ class Layout:
     def describe(self):
         """JSON-friendly summary for `chintu-desktop status`."""
         return {"kind": self.kind, "home": str(self.home), "config": str(self.config),
+                "database": str(self.database), "logs": str(self.logs), "notes": str(self.notes_dir),
                 "contract": None if self.contract is None else str(self.contract),
                 "gateway_command": list(self.gateway_command)}
 
@@ -159,7 +248,7 @@ def default_config(layout):
     """
     return {
         "version": 1,
-        "database": DATABASE_NAME,
+        "database": DATABASE_RELATIVE,
         "queue_limit": 10,
         "token_ttl_days": 30,
         "projects": [{"project_id": "home", "display_name": "Home folder", "path": str(Path.home()),
@@ -170,7 +259,7 @@ def default_config(layout):
             "claude-agent": {"enabled": True, "executable": "claude", "model": DEFAULT_MODEL,
                              "profiles": ["inspect", "develop"], "load_user_settings": True, "persona": None},
         },
-        "notes_dir": "~/Documents/Chintu Notes",
+        "notes_dir": NOTES_DIR,
     }
 
 
@@ -187,6 +276,17 @@ def data_home(home=None, env=None, platform=None):
     xdg = env.get("XDG_DATA_HOME")
     base = Path(xdg).expanduser() if xdg else user_home / ".local" / "share"
     return base / "chintu"
+
+
+def _write_private(path, text):
+    """Replace a file atomically with an owner-only one."""
+    temporary = path.with_name(path.name + ".tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, text.encode("utf-8"))
+    finally:
+        os.close(fd)
+    os.replace(temporary, path)
 
 
 def _env_contract(env):

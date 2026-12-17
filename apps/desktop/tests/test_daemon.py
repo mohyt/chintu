@@ -40,7 +40,7 @@ class ArgSelectionTests(unittest.TestCase):
     def test_scripted_fallback_omits_unknown_contract(self):
         layout = Layout("installed", Path("/data"), ("/venv/bin/chintu-gateway",), None)
         args = select_gateway_args(layout, None, 8765, config_exists=False)
-        self.assertEqual(args, ["--database", "/data/chintu.sqlite3", "serve", "--scripted", "--port", "8765"])
+        self.assertEqual(args, ["--database", "/data/data/chintu.sqlite3", "serve", "--scripted", "--port", "8765"])
 
     def test_explicit_args_are_shell_split_and_port_added(self):
         layout = Layout("installed", Path("/nowhere"), ("/nowhere/chintu-gateway",), None)
@@ -108,9 +108,9 @@ class SupervisorTests(unittest.TestCase):
         supervisor = GatewaySupervisor(layout, 8790, None, listening=lambda port: False)
         self.assertEqual(supervisor.executable, Path("/Applications/Chintu.app/Contents/MacOS/Chintu"))
         self.assertEqual(supervisor.command()[:2], ["/Applications/Chintu.app/Contents/MacOS/Chintu", "gateway"])
-        self.assertEqual(supervisor.command()[2:], ["--database", "/data/chintu.sqlite3", "serve", "--scripted",
+        self.assertEqual(supervisor.command()[2:], ["--database", "/data/data/chintu.sqlite3", "serve", "--scripted",
                                                     "--contract", "/bundle/contracts/openapi.json", "--port", "8790"])
-        self.assertEqual(supervisor.log_path, Path("/data/desktop-gateway.log"))
+        self.assertEqual(supervisor.log_path, Path("/data/logs/desktop-gateway.log"))
 
     @unittest.skipIf(sys.platform == "win32", "POSIX process groups")
     def test_start_logs_and_stop_terminates_child(self):

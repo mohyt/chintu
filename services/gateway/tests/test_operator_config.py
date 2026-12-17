@@ -264,6 +264,21 @@ class OperatorConfigTests(unittest.TestCase):
         self.assertFalse(value["inference_performed"])
         self.assertFalse((self.root / "db.sqlite3").exists())
 
+    def test_cli_reads_the_config_from_chintu_home(self):
+        self.load()
+        home = self.root / "home"
+        home.mkdir()
+        (home / "gateway.local.json").write_text(self.config_path.read_text().replace('"db.sqlite3"', '"data/chintu.sqlite3"'))
+        with patch.dict(os.environ, {"CHINTU_HOME": str(home)}), \
+                patch("sys.argv", ["chintu-gateway", "check-config"]), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            main()
+        self.assertTrue(json.loads(output.getvalue())["config_valid"])
+        with patch.dict(os.environ, {"CHINTU_HOME": ""}), patch("sys.argv", ["chintu-gateway", "check-config"]), \
+                contextlib.redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+            main()
+        self.assertIn("CHINTU_HOME", errors.getvalue())
+
     def test_auth_environment_override_rejected_for_both_saved_login_methods(self):
         cases = {"codex": ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_IDENTITY_TOKEN_FILE", "CODEX_HOME"),
                  "claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",

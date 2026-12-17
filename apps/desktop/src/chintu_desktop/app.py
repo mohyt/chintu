@@ -465,7 +465,7 @@ def qr_window_command(layout, port, frozen=None, executable=None):
     command += ["--port", str(port)]
     if layout.kind == "repo":
         command += ["--repo", str(layout.repo)]
-    else:
+    if layout.owns_config:
         command += ["--home", str(layout.home)]
     return command + ["qr-window"]
 
@@ -485,7 +485,7 @@ def _shared_options(parser, defaults):
     parser.add_argument("--home", type=_path, default=defaults.get("home", argparse.SUPPRESS),
                         help="Chintu folder for the database, local secret, gateway.local.json and logs "
                              "(default: CHINTU_HOME, ~/Library/Application Support/Chintu on macOS, "
-                             "$XDG_DATA_HOME/chintu elsewhere; <repo>/var in the repository layout)")
+                             "$XDG_DATA_HOME/chintu elsewhere; <repo>/var in the repository layout unless given)")
     parser.add_argument("--gateway-args", default=defaults.get("gateway_args", argparse.SUPPRESS),
                         help="arguments for chintu-gateway when starting it, as one shell-quoted string "
                              "(default: --config <home>/gateway.local.json serve --provider claude-agent, or the "
@@ -566,6 +566,7 @@ def _init(layout):
     a repository checkout never gets a generated config. Returns the config path either way.
     """
     layout.ensure_home()
+    layout.migrate()
     layout.ensure_config()
     return layout.config
 

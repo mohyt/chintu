@@ -522,7 +522,7 @@ class CliTests(unittest.TestCase):
             finally:
                 desktop_app.tailscale.serve_status = real
         self.assertEqual(data["layout"]["kind"], "bundle")
-        self.assertEqual(data["secret_file"], str(Path(home) / "local.secret"))
+        self.assertEqual(data["secret_file"], str(Path(home) / "data" / "local.secret"))
         self.assertEqual(data["gateway_command"][:2], ["/app/Chintu", "gateway"])
 
     def test_main_uses_the_cli_layout(self):
@@ -539,6 +539,9 @@ class CliTests(unittest.TestCase):
         data = json.loads(out.getvalue())
         self.assertEqual(data["layout"], {"kind": "repo", "home": str(Path(repo).resolve() / "var"),
                                           "config": str(Path(repo).resolve() / "var" / "gateway.local.json"),
+                                          "database": str(Path(repo).resolve() / "var" / "chintu.sqlite3"),
+                                          "logs": str(Path(repo).resolve() / "var"),
+                                          "notes": str(Path(repo).resolve() / "var" / "notes"),
                                           "contract": str(Path(repo).resolve() / "contracts" / "openapi.json"),
                                           "gateway_command": [str(Path(repo).resolve() / ".venv/bin/chintu-gateway")]})
 

@@ -185,7 +185,9 @@ class GatewaySupervisor:
             return self._remember("Gateway executable not found: %s" % self.executable)
         try:
             self.layout.ensure_home()
-            if self.layout.kind != "repo":
+            # The gateway is stopped here, so an older flat folder can be tidied into data/ and logs/.
+            self.layout.migrate()
+            if self.layout.owns_config:
                 # A fresh install gets the real provider straight away instead of the scripted fixture.
                 self.layout.ensure_config()
         except OSError as error:

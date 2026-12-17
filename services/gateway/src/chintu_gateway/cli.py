@@ -58,9 +58,10 @@ def _pair_url(settings, port):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description="Private Chintu text gateway")
-    source = parser.add_mutually_exclusive_group(required=True)
+    source = parser.add_mutually_exclusive_group()
     source.add_argument("--database", type=Path)
-    source.add_argument("--config", type=Path, help="Reviewed local operator JSON configuration")
+    source.add_argument("--config", type=Path, help="Reviewed local operator JSON configuration "
+                        "(default: $CHINTU_HOME/gateway.local.json when CHINTU_HOME is set)")
     subparsers = parser.add_subparsers(dest="command", required=True)
     enrollment = subparsers.add_parser("enroll", help="Print one local, expiring enrollment secret")
     enrollment.add_argument("--ttl", type=int, default=300)
@@ -83,6 +84,11 @@ def main():
     reconcile.add_argument("--confirmed-stopped", required=True, action="store_true")
     reconcile.add_argument("--record", required=True, type=Path)
     args = parser.parse_args()
+    if args.config is None and args.database is None:
+        home = os.environ.get("CHINTU_HOME", "").strip()
+        if not home:
+            parser.error("one of --config or --database is required (or set CHINTU_HOME)")
+        args.config = Path(home).expanduser() / "gateway.local.json"
     try:
         config = load_config(args.config, getattr(args, "contract", DEFAULT_CONTRACT)) if args.config else None
         settings = config.settings if config else Settings(args.database, contract_path=getattr(args, "contract", DEFAULT_CONTRACT))
@@ -135,7 +141,7 @@ def main():
     except (ValueError, OSError) as error:
         parser.error(str(error) if isinstance(error, ValueError) else "Could not access local workspace or evidence record")
     import logging
-    # Operator log: task lifecycle, provider progress and pairing go to stdout (see var/gateway.log under launchd).
+    # Operator log: task lifecycle, provider progress and pairing go to stdout (logs/ in the Chintu folder under the tray).
     log_file = os.environ.get("CHINTU_LOG_FILE")
     logging.basicConfig(level=logging.DEBUG if os.environ.get("CHINTU_LOG_LEVEL") == "DEBUG" else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S",
