@@ -4,6 +4,10 @@ from dataclasses import dataclass
 from typing import AsyncIterator, Protocol
 
 
+# The owner's words are at most 8000 characters (contract); a restarted conversation's recap may add up to 8000 more.
+MAX_INSTRUCTION = 16000
+
+
 @dataclass(frozen=True)
 class AdapterCapabilities:
     provider: str
@@ -15,6 +19,10 @@ class AdapterCapabilities:
     active_steering: bool
     session_recovery: bool
     reason: str | None = None
+    # Models a conversation may choose, default first; empty means the runtime has one fixed model.
+    models: tuple[str, ...] = ()
+    # Whether `TaskCommand.fork` can start a new session from a saved one.
+    fork: bool = False
 
 
 @dataclass(frozen=True)
@@ -25,6 +33,10 @@ class TaskCommand:
     instruction: str
     execution_profile: str = "inspect"
     provider_session_id: str | None = None
+    # Chosen per conversation; None uses the runtime's default model.
+    model: str | None = None
+    # With True, `provider_session_id` names a saved session to copy into a new one; the saved one is never written.
+    fork: bool = False
 
 
 @dataclass(frozen=True)

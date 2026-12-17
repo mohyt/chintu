@@ -7,13 +7,18 @@ from typing import AsyncIterator
 from .types import AdapterCapabilities, AdapterEvent, TaskCommand, bounded_text, result, tool_catalog
 
 
+# The same choices the Agent SDK runtime offers by default, so the phone's model picker can be exercised.
+SCRIPTED_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
+
+
 class ScriptedAdapter:
     def __init__(self) -> None:
         self._running: dict[str, asyncio.Event] = {}
+        self.commands: list[TaskCommand] = []  # what each attempt was asked, for tests
 
     def capabilities(self) -> AdapterCapabilities:
         return AdapterCapabilities("scripted", True, ("inspect", "develop"), True, True,
-                                   False, False, False)
+                                   False, False, False, models=SCRIPTED_MODELS, fork=True)
 
     async def run(self, command: TaskCommand) -> AsyncIterator[AdapterEvent]:
         if command.execution_profile not in self.capabilities().execution_profiles:
@@ -22,9 +27,16 @@ class ScriptedAdapter:
         if command.attempt_id in self._running:
             yield AdapterEvent("failed", result("Attempt already running.", error="invalid_state"))
             return
+        if command.model is not None and command.model not in SCRIPTED_MODELS:
+            yield AdapterEvent("failed", result("Model is not enabled for this runtime.", error="unsupported_capability"))
+            return
+        self.commands.append(command)
         signal = asyncio.Event()
         self._running[command.attempt_id] = signal
-        session = command.provider_session_id or str(uuid.uuid5(uuid.NAMESPACE_URL, "chintu-scripted:" + command.task_id))
+        # A fork gets a new session derived from the attempt; the saved one is never reported back.
+        session = None if command.fork else command.provider_session_id
+        session = session or str(uuid.uuid5(uuid.NAMESPACE_URL, "chintu-scripted:" + (
+            command.attempt_id if command.fork else command.task_id)))
         try:
             yield AdapterEvent("started", {}, session)
             yield AdapterEvent("progress", {"text": "Running scripted fixture; no tools or filesystem access."}, session)

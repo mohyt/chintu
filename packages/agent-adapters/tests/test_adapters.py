@@ -113,6 +113,21 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(SESSION, args)
             self.assertNotIn("--last", args)
 
+    async def test_codex_fork_runs_exec_fork_and_reports_the_new_thread(self):
+        adapter = self.adapter(CodexAdapter)
+        self.assertTrue(adapter.capabilities().fork)
+        events = await self.collect(adapter, self.command("go on", provider_session_id=SESSION, fork=True))
+        self.assertEqual(events[-1].kind, "succeeded")
+        args = json.loads(next(e.payload["text"] for e in events if e.kind == "output"))["argv"]
+        self.assertEqual(args[-3:], ["fork", SESSION, "-"])
+        self.assertEqual({e.provider_session_id for e in events if e.provider_session_id},
+                         {"cccccccc-cccc-4ccc-8ccc-cccccccccccc"})
+        self.assertFalse(self.adapter(ClaudeAdapter).capabilities().fork)
+        refused = await self.collect(self.adapter(ClaudeAdapter), self.command("x", provider_session_id=SESSION, fork=True))
+        self.assertEqual(refused[-1].payload["error"]["code"], "unsupported_capability")
+        fixed = await self.collect(adapter, self.command("x", model="claude-haiku-5-5"))
+        self.assertEqual(fixed[-1].payload["error"]["code"], "unsupported_capability")
+
     async def test_reject_unsupported_profile_before_probe(self):
         adapter = self.adapter()
         events = await self.collect(adapter, self.command(execution_profile="extended"))

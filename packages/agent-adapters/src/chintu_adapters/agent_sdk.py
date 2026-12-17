@@ -27,12 +27,14 @@ from typing import AsyncIterator
 import uuid
 
 from .confinement import PROFILE_TOOLS, workspace_hook
-from .types import (AdapterCapabilities, AdapterEvent, BUILTIN_TOOLS, TaskCommand, bounded_text, builtin_tools,
+from .types import (MAX_INSTRUCTION, AdapterCapabilities, AdapterEvent, BUILTIN_TOOLS, TaskCommand, bounded_text, builtin_tools,
                     result, tool_catalog)
 
 
 PROVIDER = "claude-agent"
 DEFAULT_MODEL = "claude-opus-5-5"
+# What a conversation may choose when the config names no list: the default first.
+DEFAULT_MODELS = (DEFAULT_MODEL, "claude-sonnet-5-5", "claude-haiku-5-5")
 DEFAULT_EXECUTABLE = "claude"
 READ_ONLY_TOOLS = PROFILE_TOOLS["inspect"]
 DEVELOP_TOOLS = PROFILE_TOOLS["develop"]
@@ -152,7 +154,7 @@ class ClaudeAgentAdapter:
     provider = PROVIDER
 
     def __init__(self, executable: str = DEFAULT_EXECUTABLE, *, model: str = DEFAULT_MODEL,
-                 profiles: tuple[str, ...] = DEFAULT_PROFILES, load_user_settings: bool = True,
+                 models: tuple[str, ...] | None = None, profiles: tuple[str, ...] = DEFAULT_PROFILES, load_user_settings: bool = True,
                  max_turns: int | None = None, timeout_seconds: float = 1800, stop_seconds: float = 10,
                  max_progress_events: int = 150, max_output_events: int = 60, sdk=None,
                  persona: str | None = DEFAULT_PERSONA, probe_seconds: float = 10,
@@ -161,6 +163,8 @@ class ClaudeAgentAdapter:
         self.executable = executable
         self.persona = persona
         self.model = model
+        # The default comes first; a conversation may pick any of these, never another.
+        self.models = tuple(dict.fromkeys((model, *(DEFAULT_MODELS if models is None else models))))
         self.profiles = tuple(profiles)
         self.load_user_settings = load_user_settings
         self.max_turns = max_turns
@@ -234,7 +238,7 @@ class ClaudeAgentAdapter:
         reason = self._unavailable_reason()
         ready = reason is None
         return AdapterCapabilities(PROVIDER, ready, self.profiles if ready else (), ready, ready,
-                                   False, False, False, reason)
+                                   False, False, False, reason, self.models if ready else (), ready)
 
     # -- options ----------------------------------------------------------
 
@@ -257,7 +261,7 @@ class ClaudeAgentAdapter:
         if policy.project_settings and self.load_user_settings:
             sources.append("project")
         options = dict(
-            cwd=str(project), model=self.model, permission_mode=policy.permission_mode,
+            cwd=str(project), model=command.model or self.model, permission_mode=policy.permission_mode,
             tools=list(policy.tools) if policy.tools is not None else dict(CLAUDE_CODE_PRESET),
             allowed_tools=list(policy.allowed_tools),
             setting_sources=sources,
@@ -271,6 +275,9 @@ class ClaudeAgentAdapter:
             options["system_prompt"] = {"type": "preset", "preset": "claude_code", "append": self.persona}
         if command.provider_session_id:
             options["resume"] = command.provider_session_id
+            if command.fork:
+                # Copy the saved session into a new one; the saved file is never written.
+                options["fork_session"] = True
         if self.stream_text:
             options["include_partial_messages"] = True
         if self.max_turns is not None:
@@ -384,7 +391,13 @@ class ClaudeAgentAdapter:
             except (ValueError, AttributeError, TypeError):
                 yield AdapterEvent("failed", final_result("Invalid provider session identifier.", error="invalid_request"))
                 return
-        if not command.instruction or len(command.instruction) > 8000 or "\x00" in command.instruction:
+        if command.model is not None and command.model not in self.models:
+            yield AdapterEvent("failed", final_result("Model is not enabled for this runtime.", error="unsupported_capability"))
+            return
+        if command.fork and not command.provider_session_id:
+            yield AdapterEvent("failed", final_result("Forking needs a saved session.", error="invalid_request"))
+            return
+        if not command.instruction or len(command.instruction) > MAX_INSTRUCTION or "\x00" in command.instruction:
             yield AdapterEvent("failed", final_result("Invalid instruction.", error="invalid_request"))
             return
         if command.attempt_id in self._active:
@@ -392,7 +405,8 @@ class ClaudeAgentAdapter:
             return
         self._active.add(command.attempt_id)
         sdk = self._sdk()
-        session = command.provider_session_id
+        # A fork's session is the new one the provider reports, never the saved one it copies.
+        session = None if command.fork else command.provider_session_id
         client = None
         started = False
         terminal = None

@@ -15,7 +15,7 @@ import signal
 from typing import AsyncIterator
 import uuid
 
-from .types import AdapterCapabilities, AdapterEvent, TaskCommand, bounded_text, result
+from .types import MAX_INSTRUCTION, AdapterCapabilities, AdapterEvent, TaskCommand, bounded_text, result
 
 
 @dataclass(frozen=True)
@@ -37,6 +37,8 @@ class ProtocolError(Exception):
 class LocalAdapter:
     provider = ""
     required_flags: tuple[str, ...] = ()
+    # Whether `TaskCommand.fork` can start a new session from a saved one; checked by a probe before each fork.
+    supports_fork = False
 
     def __init__(self, executable: str | None = None, *, evidence: RuntimeEvidence | None = None,
                  timeout_seconds: float = 600, stop_seconds: float = 2,
@@ -58,10 +60,12 @@ class LocalAdapter:
                      and set(evidence.execution_profiles) <= {"inspect", "develop"}
                      and evidence.auth_verified and evidence.protocol_verified
                      and evidence.confinement_verified and evidence.cancellation_verified)
+        continuation = bool(ready and evidence.continuation_verified)
         return AdapterCapabilities(
             self.provider, ready, evidence.execution_profiles if ready else (),
-            bool(ready and evidence.continuation_verified), ready, False, False, False,
+            continuation, ready, False, False, False,
             None if ready else "Disabled: pinned runtime, authentication, protocol, confinement and cancellation evidence required.",
+            fork=continuation and self.supports_fork,
         )
 
     async def _capture_probe(self, *args: str) -> str:
@@ -93,6 +97,11 @@ class LocalAdapter:
             resume_help = await self._capture_probe("exec", "resume", "--help")
             if "SESSION_ID" not in resume_help or "--json" not in resume_help:
                 raise ProtocolError("Required continuation protocol unavailable.")
+
+    async def _validate_fork(self) -> None:
+        fork_help = await self._capture_probe("exec", "fork", "--help")
+        if "SESSION_ID" not in fork_help:
+            raise ProtocolError("Required fork protocol unavailable.")
 
     def help_args(self) -> tuple[str, ...]:
         return ("--help",)
@@ -155,7 +164,13 @@ class LocalAdapter:
             except (ValueError, AttributeError):
                 yield AdapterEvent("failed", result("Invalid provider session identifier.", error="invalid_request"))
                 return
-        if not command.instruction or len(command.instruction) > 8000 or "\x00" in command.instruction:
+        if command.model is not None:
+            yield AdapterEvent("failed", result("This runtime has one fixed model.", error="unsupported_capability"))
+            return
+        if command.fork and (not caps.fork or not command.provider_session_id):
+            yield AdapterEvent("failed", result("Forking a saved session is unavailable.", error="unsupported_capability"))
+            return
+        if not command.instruction or len(command.instruction) > MAX_INSTRUCTION or "\x00" in command.instruction:
             yield AdapterEvent("failed", result("Invalid instruction.", error="invalid_request"))
             return
         if command.attempt_id in self._active:
@@ -164,7 +179,8 @@ class LocalAdapter:
         self._active.add(command.attempt_id)
         process = None
         stderr_task = None
-        session = command.provider_session_id
+        # A fork's session is the new one the provider reports, never the saved one it copies.
+        session = None if command.fork else command.provider_session_id
         terminal = None
         started = False
         summary = ""
@@ -178,6 +194,8 @@ class LocalAdapter:
                 return await asyncio.wait_for(awaitable, remaining)
 
             await within(self._validate_runtime())
+            if command.fork:
+                await within(self._validate_fork())
             if command.attempt_id in self._cancelled:
                 yield AdapterEvent("cancelled", result("Cancelled before provider launch."), session)
                 return
@@ -268,6 +286,7 @@ class LocalAdapter:
 
 class CodexAdapter(LocalAdapter):
     provider = "codex"
+    supports_fork = True
     required_flags = ("--json", "--sandbox", "--ignore-user-config", "--ignore-rules")
 
     def help_args(self) -> tuple[str, ...]:
@@ -277,7 +296,10 @@ class CodexAdapter(LocalAdapter):
         sandbox = "read-only" if command.execution_profile == "inspect" else "workspace-write"
         args = [self.executable, "exec", "-c", 'approval_policy="never"',
                 "-c", 'sandbox_mode="' + sandbox + '"', "--ignore-user-config", "--ignore-rules", "--json"]
-        if command.provider_session_id:
+        if command.provider_session_id and command.fork:
+            # `codex exec fork` copies the saved session into a new one; the original rollout is not written.
+            args += ["fork", command.provider_session_id, "-"]
+        elif command.provider_session_id:
             args += ["resume", command.provider_session_id, "-"]
         else:
             args += ["--sandbox", sandbox, "-"]

@@ -12,6 +12,7 @@ import os
 from typing import Any
 
 SESSION = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+FORKED_SESSION = "33333333-3333-4333-8333-333333333333"
 clients: list = []
 
 
@@ -151,6 +152,8 @@ class ClaudeSDKClient:
 
     async def receive_response(self):
         session = self.options.kwargs.get("resume") or SESSION
+        if self.options.kwargs.get("fork_session"):
+            session = FORKED_SESSION  # the SDK reports the copy's new ID, never the saved one
         text = self.prompt or ""
         cwd = self.options.kwargs.get("cwd", "")
         if text == "[no-init]":
