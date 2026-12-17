@@ -233,6 +233,23 @@ class GatewaySupervisor:
             self._close_log()
         return self._remember("Stopped the gateway (exit code %s)." % process.returncode)
 
+    def restart(self, free_timeout=5.0):
+        """Stop the child we started and start it again, so it rereads gateway.local.json.
+
+        A gateway started elsewhere (launchd, systemd, a terminal) is left alone and the
+        message says so; with nothing running, nothing is started.
+        """
+        if not self.child_running():
+            if self.listening():
+                return self._remember("The gateway was not started here; restart it where it was started "
+                                      "to apply the change.")
+            return self._remember("The gateway is not running; the change applies when it starts.")
+        self.stop()
+        deadline = time.monotonic() + free_timeout
+        while self.listening() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        return self._remember("Restarted: %s" % self.start())
+
     def _close_log(self):
         if self._log is not None:
             try:

@@ -18,7 +18,7 @@ import time
 import webbrowser
 from dataclasses import asdict
 
-from . import __version__, autostart, daemon, local, notify, pairing, remote, status, tailscale
+from . import __version__, autostart, daemon, full_access, local, notify, pairing, remote, status, tailscale
 from .layout import Layout
 
 SERVE_REFRESH_EVERY_POLLS = 6  # with a 5 s poll that is every 30 s
@@ -90,6 +90,10 @@ class DesktopApp:
         self.notice = getattr(args, "port_notice", None)  # last action result, shown as a menu line
         self.no_daemon = bool(getattr(args, "no_daemon", False))
         self._pending = None  # (kind, target, asked_at): an action awaiting its "Confirm" click
+        # Full access as last read from gateway.local.json; the lock keeps the menu switch and the
+        # poll-time watcher (which notices `chintu-desktop full-access on|off`) from both restarting.
+        self._full_access_lock = threading.Lock()
+        self.full_access = full_access.read_status(self.layout.config)
 
         from .icons import icon_set
         self.images = icon_set(size=64, mono=args.mono)
@@ -104,6 +108,7 @@ class DesktopApp:
         self._poll_count += 1
         if self._poll_count % SERVE_REFRESH_EVERY_POLLS == 1:
             self._refresh_tailscale()
+        self._check_full_access()
         self._call_on_main(self._apply_state, new_state)
 
     def _refresh_tailscale(self):
@@ -167,6 +172,12 @@ class DesktopApp:
             yield MenuItem(dashboard, self._open_ataria)
         if state.daemon_running:
             yield MenuItem(self._phones_title(), Menu(self._phones_items))
+        if self.layout.config.is_file():
+            if self._pending_is("full_access"):
+                yield MenuItem("Confirm: allow Full access", self._allow_full_access_confirmed)
+                yield MenuItem("Cancel", self._cancel_pending)
+            else:
+                yield MenuItem("Allow Full access", self._toggle_full_access, checked=lambda item: self.full_access)
         yield Menu.SEPARATOR
         if self.supervisor.child_running():
             yield MenuItem("Stop daemon", self._stop_daemon)
@@ -306,6 +317,48 @@ class DesktopApp:
             self.serve = tailscale.serve_status(self.port, self.tailscale_binary)
             self._say(message if ok else "Tailscale Serve: %s" % message)
         self._in_background(work)
+
+    # --- Full access: switched only here or with `chintu-desktop full-access`, never from the phone ---
+
+    def _toggle_full_access(self, icon, item):
+        if self.full_access:
+            self._in_background(lambda: self._set_full_access(False))
+        else:
+            self._ask("full_access", None, full_access.WARNING + " Open the menu again and choose Confirm.")
+
+    def _allow_full_access_confirmed(self, icon, item):
+        if not self._pending_is("full_access"):
+            self._say("That confirmation expired; choose Allow Full access again.")
+            return
+        self._pending = None
+        self._in_background(lambda: self._set_full_access(True))
+
+    def _set_full_access(self, enabled):
+        """Write the config and restart the gateway this tray supervises; runs on a worker thread."""
+        with self._full_access_lock:
+            try:
+                full_access.update_file(self.layout.config, enabled)
+            except (OSError, ValueError) as error:
+                self._say("Could not switch Full access: %s" % error)
+                return
+            self.full_access = enabled
+            restarted = self.supervisor.restart()
+        self._say("Full access is %s. %s" % ("on" if enabled else "off", restarted))
+        self.poller.poll_soon()
+
+    def _check_full_access(self):
+        """Runs on the poller thread: apply a switch made with the CLI by restarting our gateway."""
+        if not self._full_access_lock.acquire(blocking=False):
+            return
+        try:
+            current = full_access.read_status(self.layout.config)
+            if current == self.full_access:
+                return
+            self.full_access = current
+            restarted = self.supervisor.restart()
+        finally:
+            self._full_access_lock.release()
+        self._say("Full access was turned %s. %s" % ("on" if current else "off", restarted))
 
     def _ask_revoke(self, client_id, name, icon, item):
         self._ask("revoke", client_id, "Revoking %s signs the phone out of this computer for good. Open Paired "
@@ -513,6 +566,10 @@ def build_parser():
                             ("install-autostart", "install the login item for this user"),
                             ("uninstall-autostart", "remove the login item for this user")):
         _shared_options(commands.add_parser(name, help=help_text), {})
+    switch = commands.add_parser("full-access", help="allow or forbid Full access (the desktop profile) on this "
+                                                     "computer, or print whether it is allowed")
+    switch.add_argument("action", choices=("on", "off", "status"))
+    _shared_options(switch, {})
     return parser
 
 
@@ -569,6 +626,41 @@ def _init(layout):
     layout.migrate()
     layout.ensure_config()
     return layout.config
+
+
+def _full_access(layout, action, port, out=None, err=None):
+    """`chintu-desktop full-access on|off|status`. Returns the exit code.
+
+    The CLI cannot reach the tray's child process; the tray notices the changed config on its
+    next poll and restarts the gateway it supervises (`DesktopApp._check_full_access`).
+    """
+    out = out or (lambda line: print(line))
+    err = err or (lambda line: print(line, file=sys.stderr))
+    if action == "status":
+        out("on" if full_access.read_status(layout.config) else "off")
+        return 0
+    enabled = action == "on"
+    try:
+        layout.ensure_config()  # an installed Chintu gets its default config; a checkout's var/ never does
+        if not layout.config.is_file():
+            err("chintu-desktop: no operator config at %s; create it first." % layout.config)
+            return 1
+        changed = full_access.update_file(layout.config, enabled)
+    except (OSError, ValueError) as error:
+        err("chintu-desktop: %s" % error)
+        return 1
+    if enabled:
+        out("Warning: " + full_access.WARNING)
+    if not changed:
+        out("Full access was already %s in %s." % (action, layout.config))
+        return 0
+    out("Full access is now %s in %s." % (action, layout.config))
+    if daemon.port_is_listening(port):
+        out("The Chintu tray restarts the gateway it manages within a few seconds; a gateway started "
+            "elsewhere must be restarted to apply this.")
+    else:
+        out("It applies when the gateway next starts.")
+    return 0
 
 
 def _run_gateway(argv):
@@ -653,6 +745,8 @@ def main(argv=None):
     if command == "init":
         print(_init(args.layout))
         return 0
+    if command == "full-access":
+        return _full_access(args.layout, args.action, args.port)
     if command == "pairing-code":
         try:
             value = local.LocalClient(args.layout, args.port).post_json("/local/pairing-code")

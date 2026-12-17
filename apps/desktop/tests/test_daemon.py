@@ -74,6 +74,13 @@ def _write_script(path, script=None):
 
 
 class SupervisorTests(unittest.TestCase):
+    def test_restart_leaves_a_gateway_started_elsewhere_alone(self):
+        layout = Layout("installed", Path("/nowhere"), ("/nowhere/chintu-gateway",), None)
+        elsewhere = GatewaySupervisor(layout, 8790, None, listening=lambda port: True)
+        self.assertIn("not started here", elsewhere.restart())
+        stopped = GatewaySupervisor(layout, 8790, None, listening=lambda port: False)
+        self.assertIn("applies when it starts", stopped.restart())
+
     def _supervisor(self, root, listening=False, script=None, layout=None):
         layout = layout or repo_layout(root)
         _write_script(layout.gateway_executable, script)
