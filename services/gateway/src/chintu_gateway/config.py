@@ -17,6 +17,8 @@ from .contract import Contract, DEFAULT_CONTRACT
 LOGIN_METHODS = {"subscription", "api_key"}
 CLI_PROVIDERS = {"claude", "codex"}
 AGENT_PROVIDER = "claude-agent"
+# The contract's model name shape: a conversation's model reaches the SDK only from this list.
+MODEL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 PROVIDERS = CLI_PROVIDERS | {AGENT_PROVIDER}
 CLI_PROFILES = frozenset({"inspect", "develop"})
 PROJECT_PROFILES = frozenset(PROFILE_POLICIES)
@@ -44,7 +46,7 @@ def profiles(value, allowed=CLI_PROFILES):
 def agent_runtime(runtime):
     """Validate the claude-agent block. The desktop profile must be listed explicitly to exist."""
     object_fields(runtime, ("enabled", "executable", "model", "profiles", "load_user_settings"),
-                  ("max_turns", "timeout_seconds", "persona"))
+                  ("max_turns", "timeout_seconds", "persona", "models"))
     persona = runtime.get("persona")
     if persona is not None and (not isinstance(persona, str) or not 1 <= len(persona) <= 4000):
         raise ValueError("claude-agent persona must be a string of 1 to 4000 characters")
@@ -52,6 +54,11 @@ def agent_runtime(runtime):
         raise ValueError("claude-agent enabled and load_user_settings must be booleans")
     text(runtime["executable"])
     text(runtime["model"], 100)
+    models = runtime.get("models")
+    if models is not None and (not isinstance(models, list) or not 1 <= len(models) <= 20
+                               or len(set(map(str, models))) != len(models)
+                               or not all(isinstance(m, str) and MODEL_NAME.fullmatch(m) for m in models)):
+        raise ValueError("claude-agent models must be 1 to 20 distinct model names")
     profiles(runtime["profiles"], PROJECT_PROFILES)
     max_turns = runtime.get("max_turns")
     if max_turns is not None and (type(max_turns) is not int or not 1 <= max_turns <= 1000):
@@ -103,6 +110,8 @@ class OperatorConfig:
         """The SDK provider needs no CLI protocol evidence: an explicit enable and profile list suffice."""
         assert_auth_environment(AGENT_PROVIDER)
         extra = {key: runtime[key] for key in ("max_turns", "timeout_seconds", "persona") if runtime.get(key) is not None}
+        if runtime.get("models") is not None:
+            extra["models"] = tuple(runtime["models"])
         from chintu_adapters.agent_sdk import DEFAULT_PERSONA
         notes_dir = okf.notes_folder(self.settings.notes_dir, self.settings.database)
         extra["persona"] = (extra.get("persona") or DEFAULT_PERSONA) + (

@@ -264,6 +264,16 @@ class OperatorConfigTests(unittest.TestCase):
         self.assertFalse(value["inference_performed"])
         self.assertFalse((self.root / "db.sqlite3").exists())
 
+    def test_agent_models_list_is_optional_and_checked(self):
+        from chintu_gateway.config import agent_runtime
+        base = {"enabled": True, "executable": "claude", "model": "claude-opus-5-5", "profiles": ["inspect"],
+                "load_user_settings": True}
+        agent_runtime(base)
+        agent_runtime({**base, "models": ["claude-opus-5-5", "claude-haiku-5-5"]})
+        for bad in ([], ["x"] * 2, ["--model"], ["A"], "claude-opus-5-5", ["m"] * 21):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                agent_runtime({**base, "models": bad})
+
     def test_cli_reads_the_config_from_chintu_home(self):
         self.load()
         home = self.root / "home"

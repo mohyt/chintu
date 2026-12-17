@@ -108,7 +108,8 @@ class Manager:
                     or not Path(workspace).is_relative_to(root)):
                 raise ValueError("Registered workspace changed after task acceptance")
             command = TaskCommand(task_id, attempt_id, workspace, instruction,
-                                  snapshot["execution_profile"], snapshot["provider_session_id"])
+                                  snapshot["execution_profile"], snapshot["provider_session_id"],
+                                  model=snapshot.get("model"), fork=self.store.turn_fork(snapshot))
             # INFO carries identifiers and sizes only; instruction/progress/output text is DEBUG.
             log.info("task %s start provider=%s profile=%s project=%s conversation=%s resume=%s instruction_words=%d",
                      task_id[:8], snapshot["provider"], snapshot["execution_profile"], snapshot["project_id"],

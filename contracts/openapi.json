@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Chintu text task API",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "Android owns speech. This API carries text and task data, never microphone audio. Initial fixtures use a scripted adapter."
   },
   "servers": [
@@ -2656,7 +2656,7 @@
     "/api/v1/notes": {
       "post": {
         "operationId": "createNote",
-        "summary": "Start a voice note",
+        "summary": "Start a note, optionally titled",
         "security": [
           {
             "bearerAuth": []
@@ -2707,6 +2707,92 @@
           },
           "422": {
             "description": "Invalid body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "listNotes",
+        "summary": "Notes, open ones first, then most recently changed",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Chintu-Protocol",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Protocol version. Unsupported/missing versions return 426."
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "open",
+                "all"
+              ],
+              "default": "all"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Notes, open ones first, then most recently changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotesPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor",
             "content": {
               "application/json": {
                 "schema": {
@@ -2815,7 +2901,7 @@
     "/api/v1/notes/{note_id}/finish": {
       "post": {
         "operationId": "finishNote",
-        "summary": "Finish a note and save it as Markdown",
+        "summary": "Finish a note; its file is already current",
         "security": [
           {
             "bearerAuth": []
@@ -2847,7 +2933,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NoteCreate"
+                "$ref": "#/components/schemas/NoteFinish"
               }
             }
           }
@@ -3107,6 +3193,15 @@
             "schema": {
               "type": "string",
               "maxLength": 512
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
             }
           }
         ],
@@ -3390,7 +3485,7 @@
       },
       "patch": {
         "operationId": "renameConversation",
-        "summary": "Rename a conversation",
+        "summary": "Rename or retag a conversation",
         "security": [
           {
             "bearerAuth": []
@@ -4788,6 +4883,348 @@
         },
         "description": "Returns a path on this gateway, valid once for 60 seconds. Opening it sets an HttpOnly, SameSite=Strict session cookie for the dashboard pages under /ataria/ and redirects there. The session lasts 12 hours and ends when this device is revoked. 503 when Ataria is not set up on this computer."
       }
+    },
+    "/api/v1/sessions": {
+      "get": {
+        "operationId": "listSavedSessions",
+        "summary": "Claude Code and Codex sessions saved for a folder, newest first",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Chintu-Protocol",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Protocol version. Unsupported/missing versions return 426."
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            }
+          },
+          {
+            "name": "working_directory",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024,
+              "description": "Directory relative to the registered workspace; empty for the workspace itself."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Claude Code and Codex sessions saved for a folder, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedSessions"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown project or folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Folder outside the workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/notes/{note_id}/reopen": {
+      "post": {
+        "operationId": "reopenNote",
+        "summary": "Reopen a finished note to keep appending to its file",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Chintu-Protocol",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Protocol version. Unsupported/missing versions return 426."
+          },
+          {
+            "name": "note_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Reopen a finished note to keep appending to its file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Note"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown note",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoteFinish"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/notes/{note_id}": {
+      "delete": {
+        "operationId": "deleteNote",
+        "summary": "Delete a note, moving its file to the computer's Trash",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Chintu-Protocol",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Protocol version. Unsupported/missing versions return 426."
+          },
+          {
+            "name": "note_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Delete a note, moving its file to the computer's Trash",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteDeleted"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown note",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/notes/settings": {
+      "get": {
+        "operationId": "getNotesSettings",
+        "summary": "This computer's notes folder",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Chintu-Protocol",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Protocol version. Unsupported/missing versions return 426."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "This computer's notes folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotesSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "setNotesSettings",
+        "summary": "Set this computer's notes folder, inside its home folder",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Chintu-Protocol",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Protocol version. Unsupported/missing versions return 426."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Set this computer's notes folder, inside its home folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotesSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Folder outside the home folder or not a folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotesSettingsUpdate"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5022,6 +5459,21 @@
                 "type": "null"
               }
             ]
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z0-9][a-z0-9._-]*$"
+            },
+            "maxItems": 20,
+            "description": "Models a conversation may choose, the default first; empty when the runtime has one fixed model."
+          },
+          "fork": {
+            "type": "boolean",
+            "description": "Whether a conversation can start by forking a saved session."
           }
         },
         "required": [
@@ -5143,6 +5595,35 @@
                 "type": "null"
               }
             ]
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[a-z0-9][a-z0-9._-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A task outside a conversation may choose a model; a turn uses its conversation's."
+          },
+          "restart": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "recap",
+                  "fresh"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Answer to session_unavailable: start a new session in the same conversation, with a recap of earlier turns or without."
           }
         },
         "required": [
@@ -5397,6 +5878,20 @@
                 "type": "null"
               }
             ]
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[a-z0-9][a-z0-9._-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model the task runs with; null for the runtime's default. Absent on tasks from before 1.1.0."
           }
         },
         "required": [
@@ -6130,7 +6625,21 @@
       "NoteCreate": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {}
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Defaults to \"Note <date time>\"."
+          }
+        }
       },
       "NoteCreated": {
         "type": "object",
@@ -6146,6 +6655,14 @@
           },
           "created_at": {
             "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "file": {
+            "type": "string",
+            "maxLength": 200
           }
         }
       },
@@ -6215,6 +6732,10 @@
           "text": {
             "type": "string",
             "maxLength": 4000
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 120
           }
         }
       },
@@ -6265,6 +6786,41 @@
                 "type": "null"
               }
             ]
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[a-z0-9][a-z0-9._-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One of the provider's models; null for its default. Fixed for the conversation."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+            },
+            "maxItems": 10,
+            "uniqueItems": true,
+            "description": "Lowercase labels used to group conversations."
+          },
+          "from_session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Start by forking a session saved on the computer for the same folder; the saved session is never written."
           }
         },
         "required": [
@@ -6376,6 +6932,59 @@
             "type": "string",
             "maxLength": 40,
             "format": "date-time"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[a-z0-9][a-z0-9._-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when the provider has one fixed model."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+            },
+            "maxItems": 10,
+            "uniqueItems": true,
+            "description": "Lowercase labels used to group conversations."
+          },
+          "forked_from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForkedFrom"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_available": {
+            "type": "boolean",
+            "description": "False when the next turn cannot continue the agent session; the turn then needs restart."
+          },
+          "session_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "interrupted",
+                  "no_session",
+                  "session_missing"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -6391,7 +7000,12 @@
           "last_task_id",
           "last_text",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "model",
+          "tags",
+          "forked_from",
+          "session_available",
+          "session_reason"
         ]
       },
       "ConversationCreated": {
@@ -6441,16 +7055,24 @@
       "ConversationUpdate": {
         "type": "object",
         "additionalProperties": false,
+        "minProperties": 1,
         "properties": {
           "title": {
             "type": "string",
             "minLength": 1,
             "maxLength": 120
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+            },
+            "maxItems": 10,
+            "uniqueItems": true,
+            "description": "Lowercase labels used to group conversations."
           }
-        },
-        "required": [
-          "title"
-        ]
+        }
       },
       "Directory": {
         "type": "object",
@@ -7070,6 +7692,304 @@
             "maximum": 600
           }
         }
+      },
+      "SessionRef": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "claude-agent",
+              "codex"
+            ]
+          },
+          "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9-]{1,64}$"
+          }
+        },
+        "required": [
+          "provider",
+          "session_id"
+        ]
+      },
+      "ForkedFrom": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "claude-agent",
+              "codex"
+            ]
+          },
+          "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9-]{1,64}$"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 120
+          }
+        },
+        "required": [
+          "provider",
+          "session_id",
+          "title"
+        ]
+      },
+      "SavedSession": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "claude-agent",
+              "codex"
+            ]
+          },
+          "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9-]{1,64}$"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "updated_at": {
+            "type": "string",
+            "maxLength": 40,
+            "format": "date-time"
+          },
+          "messages": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "available": {
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "provider",
+          "session_id",
+          "title",
+          "updated_at",
+          "messages",
+          "available",
+          "reason"
+        ]
+      },
+      "SavedSessions": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          },
+          "working_directory": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Directory relative to the registered workspace; empty for the workspace itself."
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SavedSession"
+            },
+            "maxItems": 30
+          }
+        },
+        "required": [
+          "project_id",
+          "working_directory",
+          "sessions"
+        ]
+      },
+      "NoteFinish": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "Note": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "note_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "file": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "File name inside the notes folder; empty until the first words."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "finished"
+            ]
+          },
+          "chunks": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "words": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preview": {
+            "type": "string",
+            "maxLength": 300
+          }
+        },
+        "required": [
+          "note_id",
+          "title",
+          "file",
+          "state",
+          "chunks",
+          "words",
+          "created_at",
+          "updated_at",
+          "finished_at",
+          "preview"
+        ]
+      },
+      "NotesPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Note"
+            },
+            "maxItems": 100
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "notes",
+          "next_cursor"
+        ]
+      },
+      "NoteDeleted": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "note_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "deleted": {
+            "type": "boolean",
+            "const": true
+          },
+          "trashed": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "The file's name in the computer's Trash; empty when there was no file."
+          }
+        },
+        "required": [
+          "note_id",
+          "deleted",
+          "trashed"
+        ]
+      },
+      "NotesSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "folder": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Notes folder relative to the computer's home folder."
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "The resolved absolute folder."
+          },
+          "home": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        },
+        "required": [
+          "folder",
+          "path",
+          "home"
+        ]
+      },
+      "NotesSettingsUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "A folder inside the computer's home, relative to it; created when missing."
+          }
+        },
+        "required": [
+          "folder"
+        ]
       }
     }
   }

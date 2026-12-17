@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -26,7 +27,7 @@ from .errors import ApiError, unavailable
 from .manager import Manager
 from .store import Store
 from .systems import TailscaleDiscovery
-from . import ataria as atarias, ataria_web, okf, pairing_page
+from . import ataria as atarias, ataria_web, notes, okf, pairing_page, sessions as saved_sessions, trash
 from . import workspace as workspaces
 from .stream import EventHub, StreamRegistry, frame
 
@@ -45,6 +46,8 @@ class Settings:
     login_method: str | None = None
     notes_dir: Path | None = None
     token_ttl_days: int = 30
+    # The owner's home folder: saved agent sessions, the Trash and the notes folder are found under it.
+    home: Path | None = None
     # Event stream: heartbeat keeps proxies and the phone's read timeout alive; streams are recycled after max seconds.
     stream_heartbeat_seconds: float = 15
     stream_max_seconds: float = 900
@@ -54,6 +57,7 @@ class Settings:
 
 
 DEFAULT_PORT = 8765
+TAG = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 PAIR_ATTEMPTS, PAIR_WINDOW_SECONDS = 10, 60
 
 
@@ -137,7 +141,8 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
     contract.validate("Projects", {"projects": projects})
     if adapter is not None:
         caps = adapter.capabilities()
-        contract.validate("ProviderCapabilities", {**asdict(caps), "execution_profiles": list(caps.execution_profiles)})
+        contract.validate("ProviderCapabilities", {**asdict(caps), "execution_profiles": list(caps.execution_profiles),
+                                                  "models": list(caps.models)})
         if caps.provider == "claude-agent":
             # The SDK provider is enabled by explicit configuration; it carries no CLI protocol evidence.
             assert_auth_environment(caps.provider)
@@ -167,6 +172,9 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
     store = Store(settings.database, settings.queue_limit,
                   project_paths={key: value["path"] for key, value in settings.projects.items()},
                   token_ttl_days=settings.token_ttl_days)
+    owner_home = Path(os.path.realpath(settings.home or Path.home()))
+    store.session_saved = lambda provider, folder, session_id: saved_sessions.session_saved(
+        owner_home, provider, folder, session_id)
     local_secret = write_local_secret(settings)
     hub, streams = EventHub(), StreamRegistry()
     store.listeners.append(hub.notify)
@@ -253,10 +261,11 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         available = asdict(adapter.capabilities()) if adapter is not None else None
         if available is not None:
             available["execution_profiles"] = list(available["execution_profiles"])
+            available["models"] = list(available["models"])
         return [{"provider": name, "available": False, "execution_profiles": [],
                  "continuation": False, "cancellation": False, "approvals": False,
                  "active_steering": False, "session_recovery": False,
-                 "reason": "Provider is not enabled in this phase."}
+                 "reason": "Provider is not enabled in this phase.", "models": [], "fork": False}
                 if available is None or name != available["provider"] else available
                 for name in ("claude", "codex", "claude-agent", "scripted")]
 
@@ -272,6 +281,9 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
                 or value["execution_profile"] not in capability.execution_profiles
                 or value["execution_profile"] not in settings.projects[value["project_id"]]["execution_profiles"]):
             raise unavailable()
+        if value.get("model") is not None and value["model"] not in capability.models:
+            raise ApiError(422, "invalid_request", "That model is not offered on this computer.",
+                           details={"models": list(capability.models)})
 
     @app.get("/health")
     async def health():
@@ -279,7 +291,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
 
     @app.get("/api/v1/info")
     async def info():
-        return {"service": "chintu", "protocol_version": 1, "api_version": "1.0.0"}
+        return {"service": "chintu", "protocol_version": 1, "api_version": contract.version}
 
     def local_only(request: Request, presented=None):
         """Every local endpoint needs loopback peer, clean headers, loopback Host and the local proof."""
@@ -427,24 +439,67 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         store.revoke(request.state.client_id)
         return Response(status_code=204)
 
-    notes_dir = okf.notes_folder(settings.notes_dir, settings.database)
+    # Notes: the folder the owner set from the phone, else the operator config's, else the OKF default.
+    configured_notes = okf.notes_folder(settings.notes_dir, settings.database)
+
+    def notes_dir():
+        chosen = store.setting("notes_folder")
+        return Path(chosen) if chosen else Path(configured_notes)
+
+    def note_trash(folder, name):
+        found = trash.note_file(folder, name)
+        return trash.move_to_trash(found, owner_home) if found is not None else ""
 
     @api.post("/notes", status_code=201)
     async def create_note(request: Request):
-        await body(request, "NoteCreate")
-        return contract.validate("NoteCreated", store.note_create(request.state.client_id))
+        value = await body(request, "NoteCreate")
+        return contract.validate("NoteCreated", store.note_create(request.state.client_id, notes_dir(), value.get("title")))
+
+    @api.get("/notes")
+    async def list_notes(request: Request):
+        limit = integer(request.query_params.get("limit", "20"), 1, 100)
+        state = request.query_params.get("state", "all")
+        if state not in ("open", "all"):
+            raise ApiError(422, "invalid_request", "state must be open or all.")
+        cursor = request.query_params.get("cursor")
+        return contract.validate("NotesPage", store.notes_page(request.state.client_id, limit, cursor,
+                                                               state == "open", configured_notes))
+
+    @api.get("/notes/settings")
+    async def notes_settings():
+        return contract.validate("NotesSettings", notes.describe(notes_dir(), owner_home))
+
+    @api.post("/notes/settings")
+    async def set_notes_settings(request: Request):
+        value = await body(request, "NotesSettingsUpdate")
+        folder = notes.resolve_inside_home(value["folder"], owner_home)
+        store.set_setting("notes_folder", str(folder))
+        logging.getLogger("chintu.note").info("notes folder set to %s", folder)
+        return contract.validate("NotesSettings", notes.describe(folder, owner_home))
 
     @api.post("/notes/{note_id}/chunks")
     async def append_note(note_id: str, request: Request):
         value = await body(request, "NoteChunk")
-        return contract.validate("NoteProgress", store.note_append(note_id, request.state.client_id, value["text"]))
+        return contract.validate("NoteProgress", store.note_append(identifier(note_id), request.state.client_id,
+                                                                   value["text"], configured_notes))
 
     @api.post("/notes/{note_id}/finish")
     async def finish_note(note_id: str, request: Request):
-        await body(request, "NoteCreate")
-        saved = store.note_finish(note_id, request.state.client_id, notes_dir)
-        logging.getLogger("chintu.note").info("note %s saved as %s (%d words)", note_id[:8], saved["file"], saved["words"])
+        await body(request, "NoteFinish")
+        saved = store.note_finish(identifier(note_id), request.state.client_id, configured_notes)
+        logging.getLogger("chintu.note").info("note %s finished as %s (%d words)", note_id[:8], saved["file"], saved["words"])
         return contract.validate("NoteSaved", saved)
+
+    @api.post("/notes/{note_id}/reopen")
+    async def reopen_note(note_id: str, request: Request):
+        await body(request, "NoteFinish")
+        return contract.validate("Note", store.note_reopen(identifier(note_id), request.state.client_id, configured_notes))
+
+    @api.delete("/notes/{note_id}")
+    async def delete_note(note_id: str, request: Request):
+        deleted = store.note_delete(identifier(note_id), request.state.client_id, note_trash, configured_notes)
+        logging.getLogger("chintu.note").info("note %s deleted (trashed=%s)", note_id[:8], bool(deleted["trashed"]))
+        return contract.validate("NoteDeleted", deleted)
 
     @api.get("/projects")
     async def list_projects():
@@ -516,6 +571,14 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
     @api.post("/conversations")
     async def create_conversation(request: Request):
         value = await body(request, "ConversationCreate")
+        validate_capability(value)
+        capability = adapter.capabilities()
+        if value.get("model") is None and capability.models:
+            # The conversation keeps the default of the day it started, whatever the config says later.
+            value["model"] = capability.models[0]
+        source = value.pop("from_session", None)
+        if source is not None:
+            value["forked_from"] = saved_session(value, source, capability)
         conversation, replayed = store.create_conversation(request.state.client_id, value, validate_capability)
         result = contract.validate("ConversationCreated", {"conversation": conversation, "replayed": replayed})
         return JSONResponse(result, 200 if replayed else 201)
@@ -526,7 +589,10 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         cursor = request.query_params.get("cursor")
         if cursor is not None and len(cursor) > 512:
             raise ApiError(422, "invalid_request", "Conversation cursor is too long.")
-        return contract.validate("ConversationsPage", store.conversations_page(request.state.client_id, limit, cursor))
+        tag = request.query_params.get("tag")
+        if tag is not None and not TAG.fullmatch(tag):
+            raise ApiError(422, "invalid_request", "Invalid tag.")
+        return contract.validate("ConversationsPage", store.conversations_page(request.state.client_id, limit, cursor, tag))
 
     @api.get("/conversations/{conversation_id}")
     async def get_conversation(request: Request, conversation_id: str):
@@ -536,10 +602,10 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
     async def rename_conversation(request: Request, conversation_id: str):
         conversation_id = identifier(conversation_id)
         value = await body(request, "ConversationUpdate")
-        if not value["title"].strip():
+        if "title" in value and not value["title"].strip():
             raise ApiError(422, "invalid_request", "A conversation title cannot be blank.")
-        return contract.validate("Conversation", store.rename_conversation(
-            request.state.client_id, conversation_id, value["title"]))
+        return contract.validate("Conversation", store.update_conversation(
+            request.state.client_id, conversation_id, value.get("title"), value.get("tags")))
 
     @api.delete("/conversations/{conversation_id}", status_code=204)
     async def archive_conversation(request: Request, conversation_id: str):
@@ -560,6 +626,28 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         if not isinstance(project_id, str) or project_id not in settings.projects:
             raise ApiError(404, "not_found", "Registered project not found.")
         return store.project_paths.get(project_id, "project:" + project_id)
+
+    def saved_session(value, source, capability):
+        """`{provider, session_id, title}` of a saved session the new conversation may fork, else 422."""
+        if source["provider"] != value["provider"] or not capability.fork:
+            raise ApiError(422, "invalid_request", "That session belongs to an agent this conversation does not use.")
+        _, path = workspaces.resolve(registered_root(value["project_id"]), value.get("working_directory", ""))
+        found = saved_sessions.list_sessions(owner_home, path, saved_sessions.availability(capability), limit=200)
+        for item in found:
+            if (item["provider"], item["session_id"]) == (source["provider"], source["session_id"]):
+                if not item["available"]:
+                    raise ApiError(422, "invalid_request", item["reason"])
+                return {"provider": item["provider"], "session_id": item["session_id"], "title": item["title"]}
+        raise ApiError(422, "invalid_request", "That session is not saved for this folder.")
+
+    @api.get("/sessions")
+    async def list_saved_sessions(request: Request):
+        project_id = request.query_params.get("project_id")
+        relative, path = workspaces.resolve(registered_root(project_id), request.query_params.get("working_directory", ""))
+        capability = adapter.capabilities() if adapter is not None else None
+        found = saved_sessions.list_sessions(owner_home, path, saved_sessions.availability(capability))
+        return contract.validate("SavedSessions", {"project_id": project_id, "working_directory": relative,
+                                                   "sessions": found})
 
     @api.get("/directories")
     async def directories(request: Request):

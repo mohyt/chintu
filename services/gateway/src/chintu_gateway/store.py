@@ -10,12 +10,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from . import okf
+from . import notes
 from .errors import ApiError
 from . import workspace as workspaces
 
 
 TERMINAL = {"succeeded", "failed", "cancelled", "interrupted"}
+# A restarted session's recap of earlier turns: newest turns kept, at most this many characters.
+RECAP_LIMIT = 6000
 ACTIVE = {"running", "waiting_for_input", "cancelling"}
 DEFAULT_TOKEN_TTL_DAYS = 30
 MAX_OPEN_ENROLLMENTS = 5
@@ -35,6 +37,13 @@ def digest(value):
 
 def verifier(value):
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+SESSION_REASONS = {
+    "interrupted": "The last turn was interrupted, so its session may be in an unknown state.",
+    "no_session": "The agent never started a session for this conversation.",
+    "session_missing": "The agent's saved session is no longer on this computer.",
+}
 
 
 def result(summary, code=None, *, partial_effects=False):
@@ -58,6 +67,9 @@ class Store:
         self.token_ttl_seconds = token_ttl_days * 86400
         # Called after a transaction that stored events commits (the event stream's wake-up); never inside it.
         self.listeners = []
+        # `(provider, folder, session_id) -> bool`: whether a saved agent session can still be resumed.
+        # The gateway sets it to look on disk; without it every recorded session is assumed resumable.
+        self.session_saved = None
         self._local = threading.local()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # umask must also protect WAL/SHM and worker-lock files at runtime.
@@ -120,7 +132,19 @@ class Store:
                     path TEXT NOT NULL, title TEXT, provider_session_id TEXT, created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0);
                 CREATE INDEX IF NOT EXISTS conversation_activity ON conversations(client_id, updated_at);
+                CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             """)
+            # Additive columns: model, tags and forks per conversation; titled, reopenable notes.
+            conversation_columns = {row["name"] for row in db.execute("PRAGMA table_info(conversations)")}
+            for name, kind in (("model", "TEXT"), ("tags", "TEXT NOT NULL DEFAULT '[]'"), ("forked_from", "TEXT"),
+                               ("fork_pending", "INTEGER NOT NULL DEFAULT 0")):
+                if name not in conversation_columns:
+                    db.execute(f"ALTER TABLE conversations ADD COLUMN {name} {kind}")
+            note_columns = {row["name"] for row in db.execute("PRAGMA table_info(notes)")}
+            for name, kind in (("title", "TEXT"), ("folder", "TEXT"), ("updated_at", "TEXT"),
+                               ("deleted", "INTEGER NOT NULL DEFAULT 0"), ("breaks", "TEXT NOT NULL DEFAULT '{}'")):
+                if name not in note_columns:
+                    db.execute(f"ALTER TABLE notes ADD COLUMN {name} {kind}")
 
     @contextmanager
     def connection(self):
@@ -192,62 +216,148 @@ class Store:
         return row["client_id"]
 
     # --- Voice notes: chunks stream in while the owner talks; finishing writes one Markdown file. ---
-    def note_create(self, client_id):
-        note_id = str(uuid4())
+    # --- Notes: dictation sessions written through to one OKF file each (notes.py). ---
+    def setting(self, key, default=None):
+        with self.connection() as db:
+            row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return row["value"] if row is not None else default
+
+    def set_setting(self, key, value):
         with self.transaction() as db:
-            db.execute("INSERT INTO notes(note_id, client_id, created_at) VALUES (?,?,?)", (note_id, client_id, now()))
-        return {"note_id": note_id, "created_at": now()}
+            db.execute("INSERT INTO settings(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                       (key, value))
+
+    def note_create(self, client_id, folder, title=None):
+        """A new open note in `folder`; its file appears with the first words."""
+        note_id, stamp = str(uuid4()), now()
+        local = datetime.now().astimezone()
+        title = " ".join(title.split()) if title and title.strip() else notes.default_title(local)
+        name = notes.file_name(local, note_id)
+        with self.transaction() as db:
+            db.execute("INSERT INTO notes(note_id, client_id, created_at, updated_at, title, folder, file) "
+                       "VALUES (?,?,?,?,?,?,?)", (note_id, client_id, stamp, stamp, title, str(folder), name))
+        return {"note_id": note_id, "created_at": stamp, "title": title, "file": name}
 
     def _note(self, db, note_id, client_id):
-        row = db.execute("SELECT note_id, client_id, created_at, finished_at, file FROM notes WHERE note_id=?", (note_id,)).fetchone()
-        if row is None or row["client_id"] != client_id:
+        row = db.execute("SELECT * FROM notes WHERE note_id=?", (note_id,)).fetchone()
+        if row is None or row["client_id"] != client_id or row["deleted"]:
             raise ApiError(404, "not_found", "Note not found.")
         return row
 
-    def note_append(self, note_id, client_id, text):
+    @staticmethod
+    def _note_row(row, legacy_folder):
+        """Notes from before titles had no title, folder or file name until they were finished."""
+        value = dict(row)
+        created = datetime.fromisoformat(value["created_at"].replace("Z", "+00:00")).astimezone()
+        value["title"] = value["title"] or notes.default_title(created)
+        value["file"] = value["file"] or notes.file_name(created, value["note_id"])
+        value["folder"] = value["folder"] or str(legacy_folder)
+        value["updated_at"] = value["updated_at"] or value["finished_at"] or value["created_at"]
+        return value
+
+    def _note_chunks(self, db, note_id):
+        return [r["text"] for r in db.execute("SELECT text FROM note_chunks WHERE note_id=? ORDER BY seq", (note_id,))]
+
+    def _note_write(self, db, row, chunks, client_id, finished_at=None):
+        if not any(chunk.strip() for chunk in chunks):
+            return ""
+        client = db.execute("SELECT name FROM clients WHERE client_id=?", (client_id,)).fetchone()
+        try:
+            return notes.write(row["folder"], row, chunks, json.loads(row["breaks"] or "{}"),
+                               client["name"] if client else None, finished_at)
+        except (ValueError, OSError):
+            # A file replaced by a link, or a folder that cannot be written: the chunk is not kept either.
+            raise ApiError(409, "note_file_unavailable",
+                           "This note's file can't be written any more; start a new note.") from None
+
+    def _note_view(self, row, chunks):
+        preview = " ".join(" ".join(chunks).split())
+        return {"note_id": row["note_id"], "title": row["title"], "file": row["file"] if chunks else "",
+                "state": "finished" if row["finished_at"] else "open", "chunks": len(chunks),
+                "words": notes.words(chunks), "created_at": row["created_at"], "updated_at": row["updated_at"],
+                "finished_at": row["finished_at"], "preview": preview[-300:] if len(preview) > 300 else preview}
+
+    def note_append(self, note_id, client_id, text, legacy_folder=None):
+        """Store the chunk and rewrite the note's file, so the file is current after every phrase."""
         with self.transaction() as db:
-            row = self._note(db, note_id, client_id)
+            row = self._note_row(self._note(db, note_id, client_id), legacy_folder)
             if row["finished_at"]:
                 raise ApiError(409, "conflict", "This note is already finished.")
             count = db.execute("SELECT COUNT(*) AS n FROM note_chunks WHERE note_id=?", (note_id,)).fetchone()["n"]
             if count >= 500:
                 raise ApiError(409, "conflict", "This note is full; finish it and start another.")
             db.execute("INSERT INTO note_chunks(note_id, seq, text) VALUES (?,?,?)", (note_id, count + 1, text.strip()))
-            words = sum(len(r["text"].split()) for r in db.execute("SELECT text FROM note_chunks WHERE note_id=?", (note_id,)))
-        return {"note_id": note_id, "chunks": count + 1, "words": words}
+            row["updated_at"] = now()
+            db.execute("UPDATE notes SET updated_at=?, title=?, folder=?, file=? WHERE note_id=?",
+                       (row["updated_at"], row["title"], row["folder"], row["file"], note_id))
+            chunks = self._note_chunks(db, note_id)
+            self._note_write(db, row, chunks, client_id)
+        return {"note_id": note_id, "chunks": count + 1, "words": notes.words(chunks)}
 
-    def note_finish(self, note_id, client_id, notes_dir):
+    def note_finish(self, note_id, client_id, legacy_folder=None):
         with self.transaction() as db:
-            row = self._note(db, note_id, client_id)
-            chunks = [r["text"] for r in db.execute("SELECT text FROM note_chunks WHERE note_id=? ORDER BY seq", (note_id,))]
+            row = self._note_row(self._note(db, note_id, client_id), legacy_folder)
+            chunks = self._note_chunks(db, note_id)
+            if not row["finished_at"]:
+                row["finished_at"] = row["updated_at"] = now()
+                local = datetime.now().astimezone().isoformat(timespec="seconds")
+                written = self._note_write(db, row, chunks, client_id, local)
+                db.execute("UPDATE notes SET finished_at=?, updated_at=?, title=?, folder=?, file=? WHERE note_id=?",
+                           (row["finished_at"], row["updated_at"], row["title"], row["folder"],
+                            written or row["file"], note_id))
+            return {"note_id": note_id, "title": row["title"], "file": row["file"] if chunks else "",
+                    "words": notes.words(chunks), "finished_at": row["finished_at"],
+                    "text": "\n\n".join(chunks)[:4000]}
+
+    def note_reopen(self, note_id, client_id, legacy_folder=None):
+        """Open a finished note again; the next chunk lands under a "Continued" heading in the same file."""
+        with self.transaction() as db:
+            row = self._note_row(self._note(db, note_id, client_id), legacy_folder)
+            chunks = self._note_chunks(db, note_id)
             if row["finished_at"]:
-                return {"note_id": note_id, "file": row["file"] or "", "words": sum(len(c.split()) for c in chunks),
-                        "finished_at": row["finished_at"], "text": "\n\n".join(chunks)[:4000]}
-            stamp = datetime.now().astimezone()
-            finished = now()
-            if not any(c.strip() for c in chunks):
-                # Nothing was dictated: close the note without littering the folder with empty files.
-                db.execute("UPDATE notes SET finished_at=?, file=? WHERE note_id=?", (finished, "", note_id))
-                return {"note_id": note_id, "file": "", "words": 0, "finished_at": finished, "text": ""}
-            # The file name is built from the parsed UUID, never from the request's text.
-            stem = stamp.strftime("%Y-%m-%d-%H%M") + "-" + UUID(row["note_id"]).hex[:8]
-            file_name = stem + ".md"
-            client = db.execute("SELECT name FROM clients WHERE client_id=?", (client_id,)).fetchone()
-            title = "Note " + stamp.strftime("%Y-%m-%d %H:%M")
-            at = stamp.isoformat(timespec="seconds")
-            frontmatter = {
-                "type": "Chintu Note", "id": stem, "title": title,
-                "created_at": row["created_at"], "finished_at": at,
-                "words": sum(len(c.split()) for c in chunks),
-                "generated": {"by": "process:chintu-gateway", "at": at},
-                "sources": [{"resource": "chintu://note/" + note_id,
-                             "title": "Voice note from " + (client["name"] if client else "phone")}],
-            }
-            okf.ensure_bundle(notes_dir, "Chintu Notes", "Voice notes dictated to Chintu, one OKF file per note.")
-            okf.write_in(notes_dir, file_name, frontmatter, "# " + title + "\n\n" + "\n\n".join(chunks))
-            db.execute("UPDATE notes SET finished_at=?, file=? WHERE note_id=?", (finished, file_name, note_id))
-        return {"note_id": note_id, "file": file_name, "words": sum(len(c.split()) for c in chunks),
-                "finished_at": finished, "text": "\n\n".join(chunks)[:4000]}
+                breaks = json.loads(row["breaks"] or "{}")
+                if chunks:
+                    breaks[str(len(chunks) + 1)] = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
+                row.update(finished_at=None, updated_at=now(), breaks=encode(breaks))
+                db.execute("UPDATE notes SET finished_at=NULL, updated_at=?, breaks=?, title=?, folder=?, file=? "
+                           "WHERE note_id=?", (row["updated_at"], row["breaks"], row["title"], row["folder"],
+                                               row["file"], note_id))
+                self._note_write(db, row, chunks, client_id)
+            return self._note_view(row, chunks)
+
+    def notes_page(self, client_id, limit, cursor=None, open_only=False, legacy_folder=None):
+        """Open notes first, then the most recently changed; the cursor is an offset."""
+        offset = 0
+        if cursor is not None:
+            if not cursor.isdigit() or len(cursor) > 9:
+                raise ApiError(400, "invalid_cursor", "Invalid note cursor.")
+            offset = int(cursor)
+        query = "SELECT * FROM notes WHERE client_id=? AND deleted=0"
+        if open_only:
+            query += " AND finished_at IS NULL"
+        with self.connection() as db:
+            rows = db.execute(query + " ORDER BY finished_at IS NOT NULL, coalesce(updated_at, finished_at, created_at) DESC,"
+                              " note_id LIMIT ? OFFSET ?", (client_id, limit + 1, offset)).fetchall()
+            views = [self._note_view(self._note_row(row, legacy_folder), self._note_chunks(db, row["note_id"]))
+                     for row in rows[:limit]]
+        return {"notes": views, "next_cursor": str(offset + limit) if len(rows) > limit else None}
+
+    def note_delete(self, note_id, client_id, trash, legacy_folder=None):
+        """Finish the note, hand its file to `trash(folder, name) -> trashed name`, and hide it.
+
+        Deleting again answers the same with an empty `trashed`; chunks, finish and reopen then 404.
+        """
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM notes WHERE note_id=?", (note_id,)).fetchone()
+            if row is None or row["client_id"] != client_id:
+                raise ApiError(404, "not_found", "Note not found.")
+            if row["deleted"]:
+                return {"note_id": note_id, "deleted": True, "trashed": ""}
+            value = self._note_row(row, legacy_folder)
+            trashed = trash(value["folder"], value["file"]) or ""
+            db.execute("UPDATE notes SET deleted=1, finished_at=coalesce(finished_at, ?), updated_at=? WHERE note_id=?",
+                       (now(), now(), note_id))
+        return {"note_id": note_id, "deleted": True, "trashed": trashed}
 
     def clients(self, presence_seconds=120):
         """Operator-facing client list; verifiers never leave the database."""
@@ -365,20 +475,34 @@ class Store:
                 return existing, True
             validate_capability(body)
             session, path = None, self.project_paths.get(body["project_id"], "project:" + body["project_id"])
+            model, prompt = body.get("model"), body["instruction"]
             if body["conversation_id"] is not None:
                 conversation = self._turn_conversation(db, client_id, body)
-                session, path = conversation["provider_session_id"], conversation["path"]
+                session, path, model = conversation["provider_session_id"], conversation["path"], conversation["model"]
+                restart = body.get("restart")
+                if restart is None:
+                    reason = self._session_problem(db, conversation)
+                    if reason is not None:
+                        raise ApiError(409, "session_unavailable", SESSION_REASONS[reason], details={"reason": reason})
+                else:
+                    # A new agent session in the same conversation; later turns resume the one it starts.
+                    if restart == "recap":
+                        prompt = self._recap(db, conversation["conversation_id"]) + prompt
+                    session = None
+                    db.execute("UPDATE conversations SET provider_session_id=NULL, fork_pending=0 WHERE conversation_id=?",
+                               (conversation["conversation_id"],))
             self._workspace_check(db, path)
             self._queue_check(db)
             stamp, task_id = now(), str(uuid4())
             snapshot = {k: body[k] for k in ("project_id", "provider", "instruction",
                          "execution_profile", "conversation_id", "title")}
-            snapshot.update(task_id=task_id, attempt_id=None, provider_session_id=session,
+            snapshot.update(task_id=task_id, attempt_id=None, provider_session_id=session, model=model,
                             state="queued", task_version=0, created_at=stamp, updated_at=stamp,
                             result=None, pending_input=None)
+            # The agent receives `prompt` (the owner's words, after any recap); the snapshot keeps their words only.
             db.execute("INSERT INTO tasks(task_id,snapshot,state,project_id,instruction,client_id,conversation_id) "
                        "VALUES (?,?,?,?,?,?,?)", (task_id, encode(snapshot), "queued", body["project_id"],
-                                                  body["instruction"], client_id, body["conversation_id"]))
+                                                  prompt, client_id, body["conversation_id"]))
             db.execute("INSERT INTO task_workspaces VALUES (?,?)", (task_id, path))
             self._event(db, snapshot, "task_accepted", {"state": "queued"})
             self._record(db, client_id, "submit", body["submission_key"], body, task_id)
@@ -451,32 +575,87 @@ class Store:
             snapshot = json.loads(last["snapshot"])
             text = (snapshot["result"] or {}).get("summary") or snapshot["instruction"]
             text = self._title(text, 300) or None
+        reason = self._session_problem(db, row) if not counts["open"] else None
         return {"conversation_id": row["conversation_id"], "title": row["title"], "project_id": row["project_id"],
                 "provider": row["provider"], "execution_profile": row["execution_profile"],
                 "working_directory": row["working_directory"], "provider_session_id": row["provider_session_id"],
                 "state": "working" if counts["open"] else "idle", "turns": counts["turns"],
                 "last_task_id": last["task_id"] if last is not None else None, "last_text": text,
-                "created_at": row["created_at"], "updated_at": row["updated_at"]}
+                "created_at": row["created_at"], "updated_at": row["updated_at"],
+                "model": row["model"], "tags": json.loads(row["tags"] or "[]"),
+                "forked_from": json.loads(row["forked_from"]) if row["forked_from"] else None,
+                "session_available": reason is None, "session_reason": reason}
+
+    def _session_problem(self, db, row):
+        """Why the next turn cannot continue this conversation's agent session, or None when it can.
+
+        An unfinished turn is never a problem: a turn queued behind it resumes whatever session it leaves.
+        """
+        last = db.execute("SELECT state FROM tasks WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1",
+                          (row["conversation_id"],)).fetchone()
+        if last is None or last["state"] not in TERMINAL:
+            return None
+        if last["state"] == "interrupted" and not row["fork_pending"]:
+            return "interrupted"
+        if not row["provider_session_id"]:
+            # Only context the owner had is worth asking about: with no successful turn there is none.
+            had = db.execute("SELECT 1 FROM tasks WHERE conversation_id=? AND state='succeeded' LIMIT 1",
+                             (row["conversation_id"],)).fetchone()
+            return "no_session" if had else None
+        check = self.session_saved
+        if check is not None and not row["path"].startswith("project:") and not check(
+                row["provider"], row["path"], row["provider_session_id"]):
+            return "session_missing"
+        return None
+
+    def _recap(self, db, conversation_id):
+        """Earlier turns as plain text for a new session: each instruction and its result, newest kept.
+
+        Built from stored turns, never generated, so it costs nothing and cannot invent context.
+        """
+        turns = []
+        for row in db.execute("SELECT snapshot FROM tasks WHERE conversation_id=? ORDER BY rowid", (conversation_id,)):
+            snapshot = json.loads(row["snapshot"])
+            reply = (snapshot.get("result") or {}).get("summary") or "(no reply)"
+            turns.append("Owner: " + " ".join(snapshot["instruction"].split()) + "\nYou: " + " ".join(reply.split()))
+        kept, size = [], 0
+        for turn in reversed(turns):
+            if size + len(turn) > RECAP_LIMIT:
+                if not kept:
+                    kept.append(turn[-RECAP_LIMIT:])
+                break
+            kept.append(turn)
+            size += len(turn) + 2
+        if not kept:
+            return ""
+        return ("This conversation continues in a new session. Earlier turns, oldest first"
+                + (" (older ones left out)" if len(kept) < len(turns) else "") + ":\n\n"
+                + "\n\n".join(reversed(kept)) + "\n\nThe owner now says:\n")
 
     def create_conversation(self, client_id, body, validate_capability):
         """Idempotent on the client's conversation ID; the working directory is fixed for the session's life."""
-        body = {"working_directory": "", "title": None, **body}
+        body = {"working_directory": "", "title": None, "model": None, "tags": [], "forked_from": None, **body}
         validate_capability(body)
         root = self.project_paths.get(body["project_id"], "project:" + body["project_id"])
         relative, path = workspaces.resolve(root, body["working_directory"])
-        # The title is left out: the first turn or a rename may change it, and a retry must still replay.
-        fields = (body["project_id"], body["provider"], body["execution_profile"], relative)
+        # The title and tags are left out: a turn or an update may change them, and a retry must still replay.
+        fork = body["forked_from"]
+        fields = (body["project_id"], body["provider"], body["execution_profile"], relative, body["model"],
+                  encode(fork) if fork else None)
         with self.transaction() as db:
             row = db.execute("SELECT * FROM conversations WHERE conversation_id=?", (body["conversation_id"],)).fetchone()
             if row is not None:
                 if row["client_id"] != client_id or fields != (row["project_id"], row["provider"],
-                        row["execution_profile"], row["working_directory"]):
+                        row["execution_profile"], row["working_directory"], row["model"],
+                        encode(json.loads(row["forked_from"])) if row["forked_from"] else None):
                     raise ApiError(409, "idempotency_conflict", "Conversation ID was used with different content.")
                 return self._conversation_view(db, row), True
             stamp = now()
             db.execute("INSERT INTO conversations(conversation_id,client_id,project_id,provider,execution_profile,"
-                       "working_directory,path,title,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                       (body["conversation_id"], client_id, *fields, path, body["title"], stamp, stamp))
+                       "working_directory,model,forked_from,path,title,tags,provider_session_id,fork_pending,"
+                       "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (body["conversation_id"], client_id, *fields, path, body["title"], encode(sorted(set(body["tags"]))),
+                        fork["session_id"] if fork else None, 1 if fork else 0, stamp, stamp))
             return self._conversation_view(db, self._conversation_row(db, body["conversation_id"], client_id)), False
 
     def _turn_conversation(self, db, client_id, body):
@@ -485,17 +664,18 @@ class Store:
         if row is None:
             stamp = now()
             db.execute("INSERT INTO conversations(conversation_id,client_id,project_id,provider,execution_profile,"
-                       "working_directory,path,title,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       "working_directory,path,title,model,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                        (body["conversation_id"], client_id, body["project_id"], body["provider"],
                         body["execution_profile"], "", self.project_paths.get(body["project_id"], "project:" + body["project_id"]),
-                        body["title"] or self._title(body["instruction"]), stamp, stamp))
+                        body["title"] or self._title(body["instruction"]), body.get("model"), stamp, stamp))
         row = self._conversation_row(db, body["conversation_id"], client_id)
         if row["archived"]:
             raise ApiError(409, "invalid_state", "This conversation was archived; start a new one.")
         if (row["project_id"], row["provider"], row["execution_profile"]) != (
-                body["project_id"], body["provider"], body["execution_profile"]):
+                body["project_id"], body["provider"], body["execution_profile"]) or (
+                body.get("model") is not None and body["model"] != row["model"]):
             raise ApiError(409, "invalid_state",
-                           "This conversation uses a different workspace, agent or permission profile; start a new one.")
+                           "This conversation uses a different workspace, agent, permission profile or model; start a new one.")
         path = row["path"]
         if not self._within_project(path, row["project_id"]) or (not path.startswith("project:") and not Path(path).is_dir()):
             raise ApiError(409, "invalid_state", "This conversation's working directory is no longer available; start a new one.")
@@ -507,9 +687,13 @@ class Store:
         with self.connection() as db:
             return self._conversation_view(db, self._conversation_row(db, conversation_id, client_id))
 
-    def conversations_page(self, client_id, limit, cursor=None):
-        """Most recently active first; the cursor is the last row's ``updated_at|conversation_id``."""
+    def conversations_page(self, client_id, limit, cursor=None, tag=None):
+        """Most recently active first, optionally only those tagged ``tag``; the cursor is the last row's
+        ``updated_at|conversation_id``."""
         query, args = "SELECT * FROM conversations WHERE client_id=? AND archived=0", [client_id]
+        if tag is not None:
+            query += " AND EXISTS (SELECT 1 FROM json_each(conversations.tags) WHERE value=?)"
+            args.append(tag)
         if cursor is not None:
             stamp, _, last = cursor.partition("|")
             if not stamp or len(last) != 36:
@@ -523,11 +707,21 @@ class Store:
                 "next_cursor": rows[limit - 1]["updated_at"] + "|" + rows[limit - 1]["conversation_id"]
                 if len(rows) > limit else None}
 
-    def rename_conversation(self, client_id, conversation_id, title):
+    def update_conversation(self, client_id, conversation_id, title=None, tags=None):
+        """Rename and/or replace the tag set; neither changes the agent session."""
         with self.transaction() as db:
-            self._conversation_row(db, conversation_id, client_id)
-            db.execute("UPDATE conversations SET title=? WHERE conversation_id=?", (title.strip(), conversation_id))
+            row = self._conversation_row(db, conversation_id, client_id)
+            if row["archived"]:
+                raise ApiError(404, "not_found", "Conversation not found.")
+            if title is not None:
+                db.execute("UPDATE conversations SET title=? WHERE conversation_id=?", (title.strip(), conversation_id))
+            if tags is not None:
+                db.execute("UPDATE conversations SET tags=? WHERE conversation_id=?",
+                           (encode(sorted(set(tags))), conversation_id))
             return self._conversation_view(db, self._conversation_row(db, conversation_id, client_id))
+
+    def rename_conversation(self, client_id, conversation_id, title):
+        return self.update_conversation(client_id, conversation_id, title=title)
 
     def archive_conversation(self, client_id, conversation_id):
         with self.transaction() as db:
@@ -565,6 +759,16 @@ class Store:
             self._event(db, snapshot, "started", {"state": "running"})
             return snapshot, row["instruction"]
 
+    def turn_fork(self, snapshot):
+        """Whether a claimed turn must fork its session: the conversation started from a saved one
+        and no turn has reported its own session yet. Execution is serialized, so this cannot race."""
+        if not snapshot.get("conversation_id") or not snapshot.get("provider_session_id"):
+            return False
+        with self.connection() as db:
+            row = db.execute("SELECT fork_pending, provider_session_id FROM conversations WHERE conversation_id=?",
+                             (snapshot["conversation_id"],)).fetchone()
+        return bool(row and row["fork_pending"] and row["provider_session_id"] == snapshot["provider_session_id"])
+
     def workspace_blocks(self):
         with self.connection() as db:
             return [dict(row) for row in db.execute("SELECT * FROM workspace_blocks WHERE cleared_at IS NULL ORDER BY created_at")]
@@ -594,8 +798,10 @@ class Store:
             if session_id:
                 snapshot["provider_session_id"] = session_id
             if snapshot.get("conversation_id") and (session_id or kind in TERMINAL):
-                db.execute("UPDATE conversations SET provider_session_id=coalesce(?, provider_session_id), updated_at=? "
-                           "WHERE conversation_id=?", (session_id, now(), snapshot["conversation_id"]))
+                # A reported session is the conversation's own from now on, so a pending fork is done.
+                db.execute("UPDATE conversations SET provider_session_id=coalesce(?, provider_session_id), updated_at=?, "
+                           "fork_pending=CASE WHEN ? IS NULL THEN fork_pending ELSE 0 END "
+                           "WHERE conversation_id=?", (session_id, now(), session_id, snapshot["conversation_id"]))
             if kind == "started":
                 # Persist session identity with an event; claim already recorded running.
                 self._event(db, snapshot, "started", {"state": snapshot["state"]})

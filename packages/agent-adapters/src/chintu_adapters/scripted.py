@@ -14,7 +14,6 @@ SCRIPTED_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 class ScriptedAdapter:
     def __init__(self) -> None:
         self._running: dict[str, asyncio.Event] = {}
-        self.commands: list[TaskCommand] = []  # what each attempt was asked, for tests
 
     def capabilities(self) -> AdapterCapabilities:
         return AdapterCapabilities("scripted", True, ("inspect", "develop"), True, True,
@@ -30,7 +29,6 @@ class ScriptedAdapter:
         if command.model is not None and command.model not in SCRIPTED_MODELS:
             yield AdapterEvent("failed", result("Model is not enabled for this runtime.", error="unsupported_capability"))
             return
-        self.commands.append(command)
         signal = asyncio.Event()
         self._running[command.attempt_id] = signal
         # A fork gets a new session derived from the attempt; the saved one is never reported back.
