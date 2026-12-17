@@ -20,7 +20,7 @@ Chintu is a personal voice assistant in the style of Jarvis. It runs on your And
 Typical asks:
 
 - "What's in my Downloads folder?" or "Find the PDF I saved yesterday."
-- "Take a note" (dictation straight into Markdown files on the computer), then later "Summarise my notes from today."
+- "Chintu, take a note" or the ✎ button (dictation straight into a Markdown file on the computer, kept current as you speak), then later "Summarise my notes from today."
 - Mail, calendar, Slack and quick web research through the connectors and MCP servers set up for Claude Code on that computer. These need the `desktop` profile, see [permission profiles](#permission-profiles).
 
 It is private by design:

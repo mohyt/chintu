@@ -17,14 +17,16 @@ Chintu writes frontmatter values as JSON scalars, which are valid YAML, so the g
 
 ## Voice notes
 
-The notes folder is a bundle. It is `notes_dir` from the operator config when set; otherwise `$DATA_HOME/00-Inbox/Notes` when the machine has a `DATA_HOME` (the environment, or a `DATA_HOME=<path>` line in `~/.config/ataria/data.env`), the machine's copy of the shared vault that Ataria syncs; otherwise `notes/` beside the gateway database. Each finished, non-empty note is one file, `YYYY-MM-DD-HHMM-<note id prefix>.md`:
+The notes folder is a bundle. It is the folder chosen from the phone when one was (kept in the gateway database, always inside the owner's home folder); else `notes_dir` from the operator config when set, which new installs set to `notes/` in `CHINTU_HOME` (D33); otherwise `$DATA_HOME/00-Inbox/Notes` when the machine has a `DATA_HOME` (the environment, or a `DATA_HOME=<path>` line in `~/.config/ataria/data.env`), the machine's copy of the shared vault that Ataria syncs; otherwise `notes/` beside the gateway database. Each non-empty note is one file, `YYYY-MM-DD-HHMM-<note id prefix>.md`, written with its first words and rewritten after every phrase (D32):
 
 ```markdown
 ---
 type: "Chintu Note"
 id: "2026-11-18-2104-2c0f1591"
 title: "Note 2026-11-18 21:04"
+state: "finished"
 created_at: "2026-11-18T15:34:19.710736Z"
+updated_at: "2026-11-18T21:04:19+05:30"
 finished_at: "2026-11-18T21:04:19+05:30"
 words: 5
 generated:
@@ -40,7 +42,7 @@ sources:
 Book the passport appointment: Friday
 ```
 
-The body is the dictated text unchanged, one paragraph per chunk. A note is written once and never edited by Chintu. `chintu://note/<note_id>` is the stable link to the note; the file path may move.
+The body is the dictated text unchanged, one paragraph per chunk. `state` is `open` while the owner dictates (there is no `finished_at` yet) and `finished` after; a reopened note is `open` again and its next words follow a `## Continued <time>` heading. Chintu rewrites a file only while its note is open and only through its own note ID: a file replaced by a link is refused, not followed. A deleted note's file goes to the system Trash. `title` is the owner's title or `Note <date time>`. `chintu://note/<note_id>` is the stable link to the note; the file path may move.
 
 Notes saved before this change have no frontmatter. Readers must accept both forms.
 
