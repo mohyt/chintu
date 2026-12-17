@@ -97,6 +97,40 @@ public final class VoiceCommandTest {
         match("my mac", Arrays.asList(mac, literalMyMac, literalCollision), DestinationMatcher.Status.AMBIGUOUS, null);
         match("cobra ubuntu", Collections.emptyList(), DestinationMatcher.Status.NOT_FOUND, null);
 
+        // A new chat can name its model; tags, notes and note endings.
+        VoiceCommand sonnet = VoiceCommand.parse("Chintu, new chat in aiui with Sonnet");
+        check(sonnet.kind() == VoiceCommand.Kind.NEW_CONVERSATION && "aiui".equals(sonnet.folderName())
+                && "sonnet".equals(sonnet.modelFamily()), "Folder and model");
+        VoiceCommand haiku = VoiceCommand.parse("Chintu new chat using haiku 5 5");
+        check(haiku.folderName() == null && "haiku".equals(haiku.modelFamily()), "Model without folder");
+        check(VoiceCommand.parse("Chintu, new chat in Downloads").modelFamily() == null, "No model named");
+        command("Chintu new chat with gpt", VoiceCommand.Kind.UNKNOWN_COMMAND, null);
+        command("New chat with sonnet", VoiceCommand.Kind.TASK, null);
+        command("Chintu, tag this release", VoiceCommand.Kind.TAG_CONVERSATION, "release");
+        command("Chintu tag this chat as 1byz launch", VoiceCommand.Kind.TAG_CONVERSATION, "1byz-launch");
+        command("Chintu tag it research", VoiceCommand.Kind.TAG_CONVERSATION, "research");
+        command("Chintu tag this", VoiceCommand.Kind.UNKNOWN_COMMAND, null);
+        command("Tag this release", VoiceCommand.Kind.TASK, null);
+        command("Chintu, new note", VoiceCommand.Kind.NEW_NOTE, null);
+        command("Chintu take a note", VoiceCommand.Kind.NEW_NOTE, null);
+        command("Chintu, new note called standup", VoiceCommand.Kind.NEW_NOTE, "standup");
+        command("Chintu start a new note about the trip", VoiceCommand.Kind.NEW_NOTE, "the trip");
+        command("Chintu continue note standup", VoiceCommand.Kind.CONTINUE_NOTE, "standup");
+        command("Chintu, continue my note called groceries", VoiceCommand.Kind.CONTINUE_NOTE, "groceries");
+        command("Chintu continue the standup note", VoiceCommand.Kind.CONTINUE_NOTE, "standup");
+        command("Chintu reopen the note", VoiceCommand.Kind.CONTINUE_NOTE, null);
+        command("Chintu, finish note", VoiceCommand.Kind.FINISH_NOTE, null);
+        command("Chintu save my note", VoiceCommand.Kind.FINISH_NOTE, null);
+        command("Take a note", VoiceCommand.Kind.TASK, null);
+        command("Continue the refactor", VoiceCommand.Kind.TASK, null);
+        check("".equals(VoiceCommand.noteEnding("Chintu")), "The name alone ends dictation");
+        check("".equals(VoiceCommand.noteEnding("finish note")), "Finish phrase alone");
+        check("".equals(VoiceCommand.noteEnding("Chintu, save the note.")), "Prefixed finish phrase");
+        check("Buy milk".equals(VoiceCommand.noteEnding("Buy milk, finish note")), "Words before the ending are kept");
+        check("Call Ravi at ten".equals(VoiceCommand.noteEnding("Call Ravi at ten Chintu finish the note")), "Name before the ending");
+        check(VoiceCommand.noteEnding("we should finish the note app") == null, "Ordinary dictation continues");
+        check(VoiceCommand.noteEnding("Chintu is great") == null, "The name mid-sentence is dictation");
+
         // Never let the Android device locale change reserved keyword/name casing.
         Locale original = Locale.getDefault();
         try {
