@@ -24,6 +24,8 @@ import ai.chintu.core.VoiceCommand
 import ai.chintu.core.DestinationMatcher
 import ai.chintu.core.ChatTranscript
 import ai.chintu.core.AtariaBoard
+import ai.chintu.core.ConversationPolicy
+import ai.chintu.core.ResumeAnswer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -54,6 +56,20 @@ class MainActivity : Activity() {
     private var noteMode = false
     /** Owner paused dictation with the mic button; the watchdog must not restart listening until resumed. */
     private var notePaused = false
+    private var noteTitle = ""
+    /** "Recording note" banners: one on the home screen and one in every open sheet, so an open note is never hidden. */
+    private val noteBanners = mutableListOf<TextView>()
+    /** A question Chintu asked and is waiting on; the next utterance or a tap answers it (ResumeAnswer). */
+    private var resumeQuestion: ResumeAnswer.Question? = null
+    private var questionText = ""
+    /** The owner's words held while the question is open, sent once it is answered. */
+    private var heldInstruction: String? = null
+    /** The chat the owner chose to continue after a long gap; the next send does not ask again. */
+    private var gapConfirmedFor: String? = null
+    private var askedOnOpen = false
+    private val questionBars = mutableListOf<LinearLayout>()
+    /** Tags seen on this computer's chats, for the Chats filter. */
+    private var knownTags = emptyList<String>()
     private var noteId: String? = null
     private var noteWords = 0
     private var noteChunks = 0
@@ -205,7 +221,10 @@ class MainActivity : Activity() {
         store = ClientStore(this, selectedComputer?.url.orEmpty()); guard = SubmissionGuard(store); cursor = EventCursor(store.cursor)
         buildUi(savedInstanceState)
         speech = SpeechController(this, ::showStatus, ::onUtterance, ::setPhase,
-            { avatar.level = it }, { scheduleListening() }, { retryable ->
+            { avatar.level = it }, {
+                if (resumeQuestion != null && foreground) handler.postDelayed({ if (resumeQuestion != null && foreground && !speech.isListening && !speech.isSpeaking) requestListen() }, 300)
+                else scheduleListening()
+            }, { retryable ->
                 if (noteMode) { if (retryable && !notePaused) handler.postDelayed({ if (noteMode && !notePaused && foreground && !inDialog) requestListen() }, retryDelay()) else if (!retryable) showStatus("Speech stopped. Tap the mic to continue, or ✎ to finish."); return@SpeechController }
                 if (!retryable) handsFree.isChecked = false
                 else if (handsFree.isChecked) scheduleListening(1600)
@@ -275,9 +294,10 @@ class MainActivity : Activity() {
             text = "×"; textSize = 28f; contentDescription = "Close $title"; setTextColor(muted); background = shape(base)
             setPadding(0, 0, 0, 0); setOnClickListener { dialog.dismiss() }
         }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val banner = noteBanner(panel)
         panel.addView(body, LinearLayout.LayoutParams(-1, if (tall) 0 else -2, if (tall) 1f else 0f))
         dialog.setContentView(panel)
-        dialog.setOnDismissListener { onDismiss() }
+        dialog.setOnDismissListener { noteBanners.remove(banner); onDismiss() }
         dialog.window?.apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
             setGravity(Gravity.BOTTOM)
@@ -286,6 +306,48 @@ class MainActivity : Activity() {
             attributes = attributes.apply { dimAmount = .6f }
         }
         return dialog
+    }
+    private fun noteBanner(parent: LinearLayout): TextView {
+        val banner = TextView(this).apply {
+            textSize = 13f; setTextColor(base); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            background = shape(accent, 16); setPadding(dp(14), dp(8), dp(14), dp(8)); gravity = Gravity.CENTER
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setOnClickListener { if (noteMode) finishNote() }
+        }
+        parent.addView(banner, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(4), dp(12), dp(4)) })
+        noteBanners.add(banner); updateNoteBanner()
+        return banner
+    }
+    private fun updateNoteBanner() {
+        val text = (if (notePaused) "⏸  Note paused" else "●  Recording note") + " · ${noteTitle.ifEmpty { "Untitled" }} · $noteWords words · tap to finish"
+        noteBanners.forEach { banner ->
+            banner.visibility = if (noteMode) View.VISIBLE else View.GONE
+            banner.text = text; banner.contentDescription = "$text. Double tap to finish and save the note."
+        }
+    }
+    /** A question Chintu is waiting on, with tappable answers; lives on the home screen and in the chat. */
+    private fun questionBar(parent: LinearLayout, index: Int = -1) {
+        val bar = column(padding = 12).apply { background = shape(surface, 18, accent); visibility = View.GONE }
+        parent.addView(bar, index, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6); bottomMargin = dp(6) })
+        questionBars.add(bar)
+    }
+    private fun renderQuestion() {
+        val question = resumeQuestion
+        questionBars.forEach { bar ->
+            bar.removeAllViews()
+            bar.visibility = if (question == null) View.GONE else View.VISIBLE
+            if (question == null) return@forEach
+            label(bar, questionText, 14f, ink)
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+            bar.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+            val answers = if (question == ResumeAnswer.Question.CONTINUE_OR_NEW)
+                listOf("Continue" to ResumeAnswer.Answer.CONTINUE, "New chat" to ResumeAnswer.Answer.NEW)
+            else listOf("Recap" to ResumeAnswer.Answer.RECAP, "Start fresh" to ResumeAnswer.Answer.FRESH)
+            answers.forEach { (name, answer) ->
+                row.addView(pill(name, name) { answerQuestion(answer) }, LinearLayout.LayoutParams(-2, dp(40)).apply { marginStart = dp(6) })
+            }
+        }
     }
     private fun showSheet(dialog: android.app.Dialog, tall: Boolean = false) {
         dialog.show()
@@ -330,6 +392,7 @@ class MainActivity : Activity() {
             contentDescription = "Today: Ataria board"; setOnClickListener { showToday() }
         }
         header.addView(todayButton, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(48) })
+        noteBanner(root)
         phaseLabel = label(root, currentSuggestion(), 23f, ink, true).apply { gravity = Gravity.CENTER; maxLines = 2; minHeight = dp(76) }
         val stage = FrameLayout(this).apply { minimumHeight = dp(160) }
         root.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -358,6 +421,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER; minHeight = dp(48); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
             setOnClickListener { showPage(1) }; isFocusable = true; contentDescription = "Choose execution computer"
         }
+        questionBar(root)
         // Voice and chat share one conversation: this row names it and starts a fresh one (a new agent session).
         val chatRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         root.addView(chatRow, LinearLayout.LayoutParams(-1, dp(44)))
@@ -380,6 +444,7 @@ class MainActivity : Activity() {
             text = "✎"; textSize = 24f; contentDescription = "Take a note"
             setTextColor(muted); background = shape(base, 28); setPadding(0, 0, 0, 0); minWidth = 0; minimumWidth = 0
             setOnClickListener { toggleNoteMode() }
+            setOnLongClickListener { showNotes(); true }
         }
         controls.addView(noteButton, LinearLayout.LayoutParams(dp(52), dp(52)).apply { marginStart = dp(4) })
         mic = ImageButton(this).apply {
@@ -390,8 +455,8 @@ class MainActivity : Activity() {
             contentDescription = "Tap to speak"
             setOnClickListener {
                 when {
-                    noteMode && !notePaused -> { notePaused = true; flushNote(notePartial, final = true); speech.cancelRecognition(); muteRecognizerTones(false); setPhase(VoicePhase.IDLE); showStatus("Note paused. Tap the mic to continue, or ✎ to finish.") }
-                    noteMode -> { notePaused = false; muteRecognizerTones(true); setPhase(VoicePhase.IDLE); showStatus("Listening again."); requestListen() }
+                    noteMode && !notePaused -> { notePaused = true; updateNoteBanner(); flushNote(notePartial, final = true); speech.cancelRecognition(); muteRecognizerTones(false); setPhase(VoicePhase.IDLE); showStatus("Note paused. Tap the mic to continue, or ✎ to finish.") }
+                    noteMode -> { notePaused = false; updateNoteBanner(); muteRecognizerTones(true); setPhase(VoicePhase.IDLE); showStatus("Listening again."); requestListen() }
                     speech.isSpeaking -> { speech.stopSpeaking(); scheduleListening() }
                     speech.isListening -> speech.finish()
                     else -> { reviewPending = false; autoRetries = 0; requestListen() }
@@ -424,6 +489,7 @@ class MainActivity : Activity() {
         chatTitle = label(titles, "New chat", 17f, ink, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
         chatSubtitle = label(titles, "", 12f, muted).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
         chatHeader.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+        chatHeader.addView(pill("#", "Tag this chat") { showTagChat() }, LinearLayout.LayoutParams(-2, dp(40)).apply { marginEnd = dp(6) })
         chatHeader.addView(pill("Tools", "Tools the agent can use") { showTools() }, LinearLayout.LayoutParams(-2, dp(40)))
         chatHeader.addView(pill("Chats", "All chats on this computer") { showChats() }, LinearLayout.LayoutParams(-2, dp(40)).apply { marginStart = dp(6) })
         chatHeader.addView(pill("＋", "Start a new chat") { showNewChat() }, LinearLayout.LayoutParams(-2, dp(40)).apply { marginStart = dp(6) })
@@ -431,6 +497,7 @@ class MainActivity : Activity() {
         chatScroll = ScrollView(this).apply { isFillViewport = true; clipToPadding = false }
         chatMessages = column(chatScroll)
         chat.addView(chatScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        questionBar(chat)
         val composer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM; setPadding(0, dp(8), 0, 0) }
         chat.addView(composer, LinearLayout.LayoutParams(-1, -2))
         transcript = field(composer, "Message", state?.getString("transcript") ?: store.draft).apply {
@@ -523,6 +590,11 @@ class MainActivity : Activity() {
         activityStatus = label(activityPage, "Final results from your computers. Kept for seven days on this phone.", 13f, muted); gap(activityPage, 8)
         activityList = column(activityPage); gap(activityPage, 8)
         button(activityPage, "Load older from the computer") { loadOlderActivity() }
+        val notesCard = card(settings)
+        label(notesCard, "Notes", 20f, ink, true)
+        label(notesCard, "Tap ✎ to dictate a note into a Markdown file on the computer; hold ✎ to see your notes. Say \u201cfinish note\u201d, or just \u201cChintu\u201d, to save it.", 12f, muted)
+        gap(notesCard, 8)
+        button(notesCard, "Your notes and notes folder  ›") { showNotes() }
         val history = card(settings)
         label(history, "Recent tasks", 20f, ink, true)
         task = spinner(history); setOptions(task, listOf("Choose a task"))
@@ -544,18 +616,140 @@ class MainActivity : Activity() {
     private fun toggleNoteMode() {
         // Debounce: a second tap within 1.5 s of starting is almost always an accidental double tap.
         if (noteMode) { if (System.currentTimeMillis() - noteEnteredAt < 1500) return; finishNote(); return }
-        if (selectedComputer == null || !store.isPaired() || !connected) { respond("Connect a computer first, then I can take notes there."); return }
-        if (busy) { showStatus("One moment, finishing the current request."); return }
+        startNote(null)
+    }
+    private fun notesReady(): Boolean {
+        if (selectedComputer == null || !store.isPaired() || !connected) { respond("Connect a computer first, then I can take notes there."); return false }
+        if (busy) { showStatus("One moment, finishing the current request."); return false }
+        return true
+    }
+    /** A new note, optionally titled; the file is written on the computer after every phrase. */
+    private fun startNote(title: String?) {
+        if (noteMode) { respond("A note is already open. Say finish note first."); return }
+        if (!notesReady()) return
         val origin = store
         speech.pause(); handler.removeCallbacks(listenAgain)
+        val body = JSONObject().apply { title?.trim()?.take(120)?.takeIf { it.isNotEmpty() }?.let { put("title", it) } }
         background("Starting a note…") { ticket ->
-            val created = api(origin).call("POST", "/api/v1/notes", "{}")
+            val created = api(origin).call("POST", "/api/v1/notes", body.toString())
             ui(ticket) {
-                enterNoteMode(created.getString("note_id"), origin.gateway)
+                enterNoteMode(created.getString("note_id"), origin.gateway, created.text("title"))
                 showStatus("Go ahead, I'm writing this down.")
                 handler.postDelayed({ if (noteMode && foreground) requestListen() }, 300)
             }
         }
+    }
+    /** Continue a note where it ended; a finished one is reopened and the next words go under a "Continued" heading. */
+    private fun continueNote(note: JSONObject) {
+        if (noteMode) { respond("A note is already open. Say finish note first."); return }
+        if (!notesReady()) return
+        val origin = store; val id = note.getString("note_id")
+        speech.pause(); handler.removeCallbacks(listenAgain)
+        background("Opening “${note.text("title")}”…") { ticket ->
+            val opened = if (note.optString("state") == "open") note else api(origin).call("POST", "/api/v1/notes/$id/reopen", "{}")
+            ui(ticket) {
+                overlay?.dismiss()
+                enterNoteMode(id, origin.gateway, opened.text("title"), opened.optInt("words"))
+                respond("Continuing ${opened.text("title")}. Go ahead.")
+            }
+        }
+    }
+    /** "Chintu, continue note [TITLE]": the title is matched like a computer name; without one, the latest note. */
+    private fun continueNoteByVoice(title: String?) {
+        if (!notesReady()) return
+        val origin = store
+        background("Looking for your note…") { ticket ->
+            val array = api(origin).call("GET", "/api/v1/notes?limit=50").getJSONArray("notes")
+            val notes = (0 until array.length()).map { array.getJSONObject(it) }
+            val match = if (title == null) null else DestinationMatcher.match(title, notes.filter { VoiceCommand.normalize(it.text("title")).isNotEmpty() }
+                .map { DestinationMatcher.Destination(it.getString("note_id"), it.text("title"), "") })
+            ui(ticket) {
+                when {
+                    notes.isEmpty() -> respond("You don't have any notes on ${selectedComputer?.name ?: "this computer"} yet. Say Chintu, new note.")
+                    match == null -> handler.post { continueNote(notes.first()) }
+                    match.status() == DestinationMatcher.Status.MATCHED ->
+                        handler.post { continueNote(notes.first { it.getString("note_id") == match.destination().id() }) }
+                    match.status() == DestinationMatcher.Status.AMBIGUOUS -> { respond("More than one note is called $title. Pick the one you mean."); handler.post { showNotes() } }
+                    else -> { respond("I couldn't find a note called $title."); handler.post { showNotes() } }
+                }
+            }
+        }
+    }
+    /** Notes on this computer: open first, then the most recent. Tap to continue, hold to move one to the Trash. */
+    private fun showNotes() {
+        if (!connected || !store.isPaired()) { showStatus("Connect a computer to see its notes."); return }
+        val origin = store
+        background("Loading notes…") { ticket ->
+            val page = api(origin).call("GET", "/api/v1/notes?limit=50")
+            val folder = api(origin).call("GET", "/api/v1/notes/settings")
+            val array = page.getJSONArray("notes")
+            val rows = (0 until array.length()).map { array.getJSONObject(it) }
+            ui(ticket) {
+                val scroller = ScrollView(this); val body = column(scroller, 20)
+                lateinit var dialog: android.app.Dialog
+                val title = field(body, "Title (optional)", single = true)
+                gap(body, 8)
+                button(body, "✎  New note", true) { val name = title.text.toString(); dialog.dismiss(); startNote(name) }; gap(body)
+                if (rows.isEmpty()) label(body, "No notes yet on ${selectedComputer?.name ?: "this computer"}.", 14f, muted)
+                rows.forEach { note ->
+                    val open = note.optString("state") == "open"
+                    val row = column(padding = 14).apply { background = shape(surface, 18, if (open) accent else null); isClickable = true; isFocusable = true }
+                    label(row, note.text("title"), 15f, ink, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+                    label(row, listOf(if (open) "open" else "finished", "${note.optInt("words")} words",
+                        timeAgo(stamp(note.optString("updated_at")))).joinToString(" · "), 12f, muted)
+                    note.text("preview").takeIf { it.isNotEmpty() }?.let { label(row, it, 13f, ink).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END } }
+                    row.contentDescription = note.text("title") + if (open) ", open note" else ""
+                    row.setOnClickListener { dialog.dismiss(); continueNote(note) }
+                    row.setOnLongClickListener { confirmDeleteNote(note, dialog); true }
+                    body.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+                }
+                label(body, "Tap a note to continue it. Hold a note to move its file to the computer's Trash.", 12f, muted); gap(body)
+                label(body, "Notes folder", 15f, ink, true)
+                label(body, folder.text("path"), 13f, muted)
+                gap(body, 8)
+                button(body, "Change notes folder") { showNotesFolder(folder) }
+                dialog = openOverlay("Notes · ${selectedComputer?.name.orEmpty()}", scroller)
+            }
+        }
+    }
+    private fun confirmDeleteNote(note: JSONObject, list: android.app.Dialog) {
+        val body = column(padding = 20)
+        label(body, "Move “${note.text("title")}” to the Trash on ${selectedComputer?.name ?: "the computer"}? You can restore the file from there.", 15f); gap(body)
+        val dialog = bottomSheet("Delete note", body)
+        button(body, "Move to Trash", true) {
+            dialog.dismiss(); list.dismiss()
+            val origin = store; val id = note.getString("note_id")
+            background("Deleting…") { ticket ->
+                val deleted = api(origin).call("DELETE", "/api/v1/notes/$id")
+                ui(ticket) {
+                    if (noteId == id) exitNoteMode()
+                    showStatus(if (deleted.text("trashed").isNotEmpty()) "Note moved to the Trash." else "Note deleted.")
+                }
+            }
+        }
+        gap(body, 8)
+        button(body, "Keep it") { dialog.dismiss() }
+        showSheet(dialog)
+    }
+    /** The folder notes are written to on this computer, inside the owner's home folder. */
+    private fun showNotesFolder(current: JSONObject) {
+        val body = column(padding = 20)
+        label(body, "A folder inside ${current.text("home")} on ${selectedComputer?.name ?: "the computer"}. It's created if it doesn't exist. New notes go there; earlier notes stay where they are.", 13f, muted); gap(body)
+        val home = current.text("home").trimEnd('/')
+        val folder = field(body, "Notes folder, e.g. Documents/notes", current.text("path").removePrefix("$home/"), true)
+        gap(body)
+        val dialog = bottomSheet("Notes folder", body)
+        button(body, "Save", true) {
+            val value = folder.text.toString().trim().trim('/')
+            if (value.isEmpty()) { showStatus("Name a folder inside your home folder."); return@button }
+            dialog.dismiss()
+            val origin = store
+            background("Saving…") { ticket ->
+                val saved = api(origin).call("POST", "/api/v1/notes/settings", JSONObject().put("folder", value).toString())
+                ui(ticket) { overlay?.dismiss(); showStatus("New notes go to ${saved.text("path")}.") }
+            }
+        }
+        showSheet(dialog)
     }
     private fun flushNote(text: String, final: Boolean) {
         val words = text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
@@ -568,32 +762,32 @@ class MainActivity : Activity() {
         }
         if (final) { notePartial = ""; noteSentWords = 0 }
     }
-    private fun enterNoteMode(id: String, gateway: String) {
-        noteMode = true; noteId = id; noteWords = 0; noteChunks = 0; notePartial = ""; noteSentWords = 0
+    private fun enterNoteMode(id: String, gateway: String, title: String = "", words: Int = 0) {
+        noteMode = true; noteId = id; noteWords = words; noteChunks = 0; notePartial = ""; noteSentWords = 0; noteTitle = title
         noteEnteredAt = System.currentTimeMillis(); avatar.writing = true; notePaused = false
         muteRecognizerTones(true)
         android.util.Log.i("Chintu", "note mode on: ${id.take(8)}")
         speech.onPartial = { notePartial = it }
         speech.onSessionStart = { notePartial = ""; noteSentWords = 0 }
         handler.removeCallbacks(noteFlush); handler.postDelayed(noteFlush, noteFlushInterval)
-        preferences.edit().putString("open_note", id).putString("open_note_gateway", gateway).apply()
+        preferences.edit().putString("open_note", id).putString("open_note_gateway", gateway).putString("open_note_title", title).apply()
         noteButton.setTextColor(accent); noteButton.background = shape(surface, 28, accent)
-        setPhase(VoicePhase.IDLE)
+        updateNoteBanner(); setPhase(VoicePhase.IDLE)
     }
     private fun exitNoteMode() {
         noteMode = false; notePaused = false; noteId = null; notePartial = ""; noteSentWords = 0
         avatar.writing = false; muteRecognizerTones(false)
         speech.onPartial = null; speech.onSessionStart = null; handler.removeCallbacks(noteFlush)
-        preferences.edit().remove("open_note").remove("open_note_gateway").apply()
+        preferences.edit().remove("open_note").remove("open_note_gateway").remove("open_note_title").apply()
         noteButton.setTextColor(muted); noteButton.background = shape(base, 28)
-        setPhase(VoicePhase.IDLE)
+        noteTitle = ""; updateNoteBanner(); setPhase(VoicePhase.IDLE)
     }
     /** A note left open by a restart stays open: dictation must never become an instruction. */
     private fun restoreOpenNote() {
         val id = preferences.getString("open_note", null) ?: return
         val gateway = preferences.getString("open_note_gateway", "").orEmpty()
         if (gateway != store.gateway || !store.isPaired()) return
-        enterNoteMode(id, gateway)
+        enterNoteMode(id, gateway, preferences.getString("open_note_title", "").orEmpty())
         showStatus("Your note is still open. Keep talking, or tap ✎ to finish it.")
         handler.postDelayed({ if (noteMode && foreground && !inDialog && !busy && !speech.isListening) requestListen() }, 1500)
     }
@@ -604,7 +798,7 @@ class MainActivity : Activity() {
             try {
                 val progress = api(origin).call("POST", "/api/v1/notes/$id/chunks", JSONObject().put("text", text).toString())
                 ui(ticket) {
-                    noteWords = progress.getInt("words"); noteChunks = progress.getInt("chunks")
+                    noteWords = progress.getInt("words"); noteChunks = progress.getInt("chunks"); updateNoteBanner()
                     showStatus("Noted · $noteWords words so far. “${text.take(70)}”")
                     avatar.inkBurst()
                 }
@@ -624,7 +818,8 @@ class MainActivity : Activity() {
                 exitNoteMode()
                 val words = saved.getInt("words")
                 lastReply = saved.optString("text"); output.text = "Note saved as ${saved.getString("file")}\n\n${saved.optString("text")}"
-                respond(if (words == 0) "That note was empty, so I didn't keep it." else "Saved your note, $words words, on ${selectedComputer?.name ?: "the computer"}.")
+                val name = saved.text("title").ifEmpty { "your note" }
+                respond(if (words == 0) "That note was empty, so I didn't keep it." else "Saved $name, $words words, on ${selectedComputer?.name ?: "the computer"}.")
             }
         }
     }
@@ -906,10 +1101,11 @@ class MainActivity : Activity() {
     private fun onWakeWord(attempt: Int = 0) {
         if (!foreground) return
         speech.stopSpeaking(); lastListenAttempt = 0L
-        if (noteMode) { showStatus("Your note is open. Tap ✎ to finish it first."); WakeWordService.hold(false); return }
+        if (noteMode) { showStatus("Your note is open. Say finish note, or tap the banner, to save it."); WakeWordService.hold(false); return }
         // Opening the app from the background reconnects to the computer first; listen as soon as that is done
         // instead of relying on the hands-free retry, which only runs while hands-free is on.
         if (busy && attempt < 20) { showStatus("One moment, connecting…"); handler.postDelayed({ onWakeWord(attempt + 1) }, 400); return }
+        if (maybeAskOnOpen(spoken = true)) return
         requestListen()
         // If listening could not start (dialog open, no permission), give the microphone back.
         handler.postDelayed({ if (!speech.isListening && !speech.isSpeaking) WakeWordService.hold(false) }, 4000)
@@ -985,14 +1181,35 @@ class MainActivity : Activity() {
     }
     private fun onUtterance(text: String) {
         autoRetries = 0
-        if (noteMode) { flushNote(text, final = true); handler.postDelayed({ if (noteMode && !notePaused && foreground && !inDialog && !speech.isListening) requestListen() }, 400); return }
+        if (noteMode) {
+            // "finish note" or the name alone ends dictation; the words said before it still belong to the note.
+            val ending = VoiceCommand.noteEnding(text)
+            if (ending != null) { flushNote(ending, final = true); finishNote(); return }
+            flushNote(text, final = true); handler.postDelayed({ if (noteMode && !notePaused && foreground && !inDialog && !speech.isListening) requestListen() }, 400); return
+        }
         val command = VoiceCommand.parse(text)
+        resumeQuestion?.let { question ->
+            val answer = ResumeAnswer.parse(question, text)
+            when {
+                answer != ResumeAnswer.Answer.OTHER -> { answerQuestion(answer); return }
+                command.kind() != VoiceCommand.Kind.TASK -> dropQuestion()
+                heldInstruction == null -> { gapConfirmedFor = store.conversation?.optString("conversation_id"); dropQuestion() }
+                else -> {
+                    respond(if (question == ResumeAnswer.Question.RECAP_OR_FRESH) "Say recap, or start fresh." else "Say continue, or new chat.")
+                    return
+                }
+            }
+        }
         android.util.Log.i("Chintu", "utterance: kind=${command.kind()} words=${text.trim().split(Regex("\\s+")).size} " +
             "pending=${guard.pending() != null} computer=${selectedComputer != null} connected=$connected autoSend=${autoSend.isChecked}")
         when (command.kind()) {
             VoiceCommand.Kind.SWITCH_DESTINATION -> switchByName(command.destinationName())
-            VoiceCommand.Kind.NEW_CONVERSATION -> startChatByVoice(command.folderName())
-            VoiceCommand.Kind.UNKNOWN_COMMAND -> respond("Try “Chintu, new chat”, or “Chintu, switch to” followed by a saved computer name.")
+            VoiceCommand.Kind.NEW_CONVERSATION -> startChatByVoice(command.folderName(), command.modelFamily())
+            VoiceCommand.Kind.TAG_CONVERSATION -> tagChat(command.destinationName())
+            VoiceCommand.Kind.NEW_NOTE -> startNote(command.destinationName())
+            VoiceCommand.Kind.CONTINUE_NOTE -> continueNoteByVoice(command.destinationName())
+            VoiceCommand.Kind.FINISH_NOTE -> respond("No note is open. Say Chintu, new note, to start one.")
+            VoiceCommand.Kind.UNKNOWN_COMMAND -> respond("Try “Chintu, new chat”, “Chintu, new note”, or “Chintu, switch to” followed by a saved computer name.")
             VoiceCommand.Kind.TASK -> {
                 if (guard.pending() != null) {
                     reviewPending = true
@@ -1017,6 +1234,54 @@ class MainActivity : Activity() {
         }
         scheduleListening()
     }
+    private fun ask(question: ResumeAnswer.Question, text: String, held: String?, spoken: Boolean = true) {
+        resumeQuestion = question; questionText = text; heldInstruction = held
+        renderQuestion()
+        if (spoken) respond(text) else showStatus(text)
+    }
+    /** The question lapses; held words go back to the draft so nothing the owner said is lost. */
+    private fun dropQuestion() {
+        heldInstruction?.let { if (transcript.text.isBlank()) { setTranscript(it); store.draft = it; reviewPending = true } }
+        resumeQuestion = null; heldInstruction = null; renderQuestion()
+    }
+    private fun answerQuestion(answer: ResumeAnswer.Answer) {
+        val held = heldInstruction
+        resumeQuestion = null; heldInstruction = null; renderQuestion()
+        val chat = store.conversation
+        fun send(restart: String?) {
+            if (held == null) return
+            setTranscript(held); store.draft = held; submit(restart)
+        }
+        when (answer) {
+            ResumeAnswer.Answer.CONTINUE -> {
+                gapConfirmedFor = chat?.optString("conversation_id")
+                if (held != null) send(null) else respond("Carrying on with ${chat?.text("title")?.ifEmpty { null } ?: "this chat"}.")
+            }
+            ResumeAnswer.Answer.NEW -> {
+                val choice = selection() ?: run { showStatus("Choose a workspace, agent and permission profile first."); return }
+                val keep = chat?.takeIf { it.optString("project_id") == choice.first }?.text("working_directory").orEmpty()
+                if (held == null) startChat(choice, keep, announce = true)
+                else { store.conversation = freshChat(choice, keep); chatTurns.clear(); chatEvents.clear(); chatExpanded.clear(); renderChat(); send(null) }
+            }
+            ResumeAnswer.Answer.RECAP -> send("recap")
+            ResumeAnswer.Answer.FRESH -> send("fresh")
+            ResumeAnswer.Answer.OTHER -> Unit
+        }
+    }
+    /** After ten quiet minutes, opening Chintu asks whether to continue the current chat or start a new one. */
+    private fun maybeAskOnOpen(spoken: Boolean): Boolean {
+        val chat = store.conversation?.takeIf { it.optBoolean("created") } ?: return false
+        if (resumeQuestion != null || noteMode || !connected) return false
+        if (!ConversationPolicy.askOnOpen(chat.optString("conversation_id"), chat.optLong("active_at"), System.currentTimeMillis(), askedOnOpen)) return false
+        askedOnOpen = true
+        ask(ResumeAnswer.Question.CONTINUE_OR_NEW, "Continue ${chat.text("title").ifEmpty { "your last chat" }}, or start a new chat?", null, spoken)
+        return true
+    }
+    private fun sessionLine(reason: String) = when (reason) {
+        "interrupted" -> "The last reply was interrupted, so the agent's session may be incomplete."
+        "session_missing" -> "The agent's saved session is no longer on the computer."
+        else -> "This chat has no agent session to resume."
+    } + " Shall I start a new session with a recap of this chat, or start fresh?"
     private fun handleTypedSend() {
         val text = transcript.text.toString().trim()
         if (text.isEmpty() && guard.pending() == null) { showStatus("Speak or type an instruction first."); return }
@@ -1525,13 +1790,30 @@ class MainActivity : Activity() {
     }
     private fun sameChoice(chat: JSONObject, choice: Triple<String, String, String>) = chat.optString("project_id") == choice.first &&
         chat.optString("provider") == choice.second && chat.optString("execution_profile") == choice.third
-    private fun freshChat(choice: Triple<String, String, String>, folder: String) = JSONObject()
+    /** [from] is a saved Claude Code or Codex session ({provider, session_id}) the new chat forks. */
+    private fun freshChat(choice: Triple<String, String, String>, folder: String, model: String = "", tags: List<String> = emptyList(),
+                          from: JSONObject? = null, title: String = "") = JSONObject()
         .put("conversation_id", java.util.UUID.randomUUID().toString()).put("project_id", choice.first).put("provider", choice.second)
-        .put("execution_profile", choice.third).put("working_directory", folder).put("title", "").put("created", false)
+        .put("execution_profile", choice.third).put("working_directory", folder).put("title", title).put("created", false)
+        .put("model", model).put("tags", JSONArray(tags)).put("active_at", System.currentTimeMillis())
+        .apply { from?.let { put("from_session", it) } }
     private fun chatFromServer(value: JSONObject) = JSONObject().put("conversation_id", value.getString("conversation_id"))
         .put("project_id", value.getString("project_id")).put("provider", value.getString("provider"))
         .put("execution_profile", value.getString("execution_profile")).put("working_directory", value.text("working_directory"))
-        .put("title", value.text("title")).put("created", true)
+        .put("title", value.text("title")).put("created", true).put("model", value.text("model"))
+        .put("tags", value.optJSONArray("tags") ?: JSONArray()).put("active_at", stamp(value.optString("updated_at")))
+        .apply { value.optJSONObject("forked_from")?.let { put("forked_from", it) } }
+    private fun tagsOf(chat: JSONObject?): List<String> = chat?.optJSONArray("tags")?.let { array -> (0 until array.length()).map { array.getString(it) } }.orEmpty()
+    /** A spoken or typed tag as the gateway stores it: lowercase, words joined by hyphens, at most 32 characters. */
+    private fun tagName(value: String) = value.trim().lowercase(java.util.Locale.ROOT).replace(Regex("[^a-z0-9]+"), "-").trim('-').take(32).trimEnd('-')
+    private fun profileName(profile: String) = when (profile) {
+        "inspect" -> "Read-only"; "develop" -> "Read and write"; "desktop" -> "Full access"; else -> profile
+    }
+    /** "claude-sonnet-5-5" reads as "Sonnet 5.5". */
+    private fun modelName(model: String) = Regex("^claude-([a-z]+)-(\\d+)-(\\d+)$").find(model)?.destructured
+        ?.let { (family, major, minor) -> family.replaceFirstChar { it.uppercase() } + " $major.$minor" } ?: model
+    private fun modelsOf(provider: String): List<String> = capabilities.firstOrNull { it.getString("provider") == provider }
+        ?.optJSONArray("models")?.let { array -> (0 until array.length()).map { array.getString(it) } }.orEmpty()
     /**
      * The conversation the next turn joins, created on the computer first (idempotently, by its client ID).
      * Changing workspace, agent or profile in Settings starts a new one in the same folder when the workspace is unchanged.
@@ -1546,6 +1828,10 @@ class MainActivity : Activity() {
         if (chat.optBoolean("created")) return chat
         val body = JSONObject().put("conversation_id", chat.getString("conversation_id")).put("project_id", choice.first)
             .put("provider", choice.second).put("execution_profile", choice.third).put("working_directory", chat.text("working_directory"))
+        chat.text("model").takeIf { it.isNotEmpty() }?.let { body.put("model", it) }
+        chat.text("title").takeIf { it.isNotEmpty() }?.let { body.put("title", it) }
+        tagsOf(chat).takeIf { it.isNotEmpty() }?.let { body.put("tags", JSONArray(it)) }
+        chat.optJSONObject("from_session")?.let { body.put("from_session", it) }
         val response = try { api(origin).call("POST", "/api/v1/conversations", body.toString()) } catch (e: ApiFailure) {
             // A vanished folder or a clash cannot be retried as is; the next message starts again at the workspace root.
             if (e.status in listOf(404, 409, 422)) origin.conversation = null
@@ -1561,7 +1847,12 @@ class MainActivity : Activity() {
         val title = chat?.text("title")?.ifEmpty { null } ?: "New chat"
         chatLabel.text = "💬  $title  ›"
         chatTitle.text = title
-        val detail = chat?.let { "${folderLabel(it.text("working_directory"))} · ${it.optString("execution_profile")}" } ?: "Starts with your next message"
+        val detail = chat?.let { value ->
+            listOfNotNull(folderLabel(value.text("working_directory")), profileName(value.optString("execution_profile")),
+                value.text("model").takeIf { it.isNotEmpty() }?.let { modelName(it) }).joinToString(" · ") +
+                tagsOf(value).joinToString("") { "  #$it" } +
+                (value.optJSONObject("forked_from")?.let { "\n↳ from saved session “${it.text("title").ifEmpty { it.optString("session_id").take(8) }}”" }.orEmpty())
+        } ?: "Starts with your next message"
         chatSubtitle.text = listOfNotNull(selectedComputer?.name, detail).joinToString("  ·  ")
     }
     private fun bubble(text: String, mine: Boolean, note: String?, alert: Boolean = false, pending: Boolean = false, extra: View? = null): TextView {
@@ -1732,18 +2023,29 @@ class MainActivity : Activity() {
         showSheet(dialog, tall = true)
         return dialog
     }
-    private fun showChats() {
+    private fun showChats(tag: String? = null) {
         if (!connected || !store.isPaired()) { showStatus("Connect a computer to see its chats."); return }
         val origin = store
         background("Loading chats…") { ticket ->
-            val page = api(origin).call("GET", "/api/v1/conversations?limit=50")
+            val page = api(origin).call("GET", "/api/v1/conversations?limit=50" + (tag?.let { "&tag=${enc(it)}" } ?: ""))
             val array = page.getJSONArray("conversations")
             val rows = (0 until array.length()).map { array.getJSONObject(it) }
             ui(ticket) {
+                if (tag == null) knownTags = rows.flatMap { tagsOf(it) }.distinct().sorted()
                 val scroller = ScrollView(this); val body = column(scroller, 20)
                 lateinit var dialog: android.app.Dialog
                 button(body, "＋ New chat", true) { dialog.dismiss(); showNewChat() }; gap(body)
-                if (rows.isEmpty()) label(body, "No chats yet on ${selectedComputer?.name ?: "this computer"}. Your first message starts one.", 14f, muted)
+                if (knownTags.isNotEmpty()) {
+                    val strip = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+                    val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    strip.addView(chips); body.addView(strip, LinearLayout.LayoutParams(-1, dp(44)))
+                    (listOf<String?>(null) + knownTags).forEach { name ->
+                        chips.addView(chip(name?.let { "#$it" } ?: "All", name == tag) { dialog.dismiss(); handler.post { showChats(name) } },
+                            LinearLayout.LayoutParams(-2, dp(36)).apply { marginEnd = dp(6) })
+                    }
+                    gap(body, 8)
+                }
+                if (rows.isEmpty()) label(body, if (tag != null) "No chats tagged #$tag." else "No chats yet on ${selectedComputer?.name ?: "this computer"}. Your first message starts one.", 14f, muted)
                 val current = origin.conversation?.optString("conversation_id")
                 rows.forEach { value ->
                     val mine = value.getString("conversation_id") == current
@@ -1756,7 +2058,8 @@ class MainActivity : Activity() {
                         ellipsize = android.text.TextUtils.TruncateAt.END; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                     }, LinearLayout.LayoutParams(0, -2, 1f))
                     head.addView(TextView(this).apply { text = timeAgo(stamp(value.optString("updated_at"))); textSize = 12f; setTextColor(muted) }, LinearLayout.LayoutParams(-2, -2))
-                    label(row, "${folderLabel(value.text("working_directory"))} · ${value.optString("execution_profile")} · ${value.optInt("turns")} messages", 12f, muted)
+                    label(row, "${folderLabel(value.text("working_directory"))} · ${profileName(value.optString("execution_profile"))} · ${value.optInt("turns")} messages" +
+                        tagsOf(value).joinToString("") { "  #$it" }, 12f, muted)
                     value.text("last_text").takeIf { it.isNotEmpty() }?.let { label(row, it, 13f, ink).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END } }
                     row.contentDescription = value.text("title").ifEmpty { "New chat" } + if (mine) ", current chat" else ""
                     row.setOnClickListener { dialog.dismiss(); selectChat(value) }
@@ -1764,7 +2067,7 @@ class MainActivity : Activity() {
                     body.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
                 }
                 label(body, if (page.isNull("next_cursor")) "Hold a chat to archive it." else "Showing the 50 most recent chats. Hold a chat to archive it.", 12f, muted)
-                dialog = openOverlay("Chats · ${selectedComputer?.name.orEmpty()}", scroller)
+                dialog = openOverlay("Chats · ${selectedComputer?.name.orEmpty()}" + (tag?.let { " · #$it" } ?: ""), scroller)
             }
         }
     }
@@ -1816,12 +2119,52 @@ class MainActivity : Activity() {
         val workspaceName = projects.firstOrNull { it.getString("project_id") == choice.first }?.optString("display_name") ?: choice.first
         val scroller = ScrollView(this); val body = column(scroller, 20)
         label(body, "A new chat starts a fresh agent session. Pick the folder it works in; the chat keeps that folder.", 13f, muted); gap(body)
-        label(body, "$workspaceName  ·  ${choice.third}", 15f, ink, true)
-        label(body, "Change the workspace or permission profile in Settings.", 12f, muted); gap(body)
+        label(body, workspaceName, 15f, ink, true)
+        label(body, "Change the workspace or agent in Settings.", 12f, muted); gap(body)
+        // Permission: the profiles this workspace and agent offer. Full access appears only when the computer allows it.
+        var profileChoice = choice.third
+        label(body, "Permission", 13f, muted)
+        val offered = (0 until profile.count).drop(1).map { profile.getItemAtPosition(it).toString() }
+        val warning = TextView(this)
+        choiceRow(body, offered.map { it to profileName(it) }, profileChoice) { picked ->
+            profileChoice = picked
+            warning.visibility = if (picked == "desktop") View.VISIBLE else View.GONE
+        }
+        warning.apply {
+            text = "Full access lets the agent work anywhere on ${selectedComputer?.name ?: "the computer"}, outside the workspace. Use it only for tasks you trust."
+            textSize = 12f; setTextColor(Color.rgb(255, 196, 120)); visibility = if (profileChoice == "desktop") View.VISIBLE else View.GONE
+        }
+        body.addView(warning)
+        if ("desktop" !in offered) label(body, "Full access is off. Turn it on from the Chintu menu on the computer.", 12f, muted)
+        gap(body)
+        // Model: what the agent offers; the first is its default.
+        val models = modelsOf(choice.second)
+        var modelChoice = models.firstOrNull().orEmpty()
+        if (models.size > 1) {
+            label(body, "Model", 13f, muted)
+            choiceRow(body, models.map { it to modelName(it) }, modelChoice) { modelChoice = it }
+            gap(body)
+        }
+        val tagsField = field(body, "Tags, e.g. release, research", "", true)
+        gap(body)
         val where = label(body, folderLabel(""), 16f, accent, true); gap(body, 8)
         var current = store.conversation?.takeIf { it.optString("project_id") == choice.first }?.text("working_directory").orEmpty()
         lateinit var dialog: android.app.Dialog
-        button(body, "Start chat in this folder", true) { dialog.dismiss(); startChat(choice, current, announce = false) }; gap(body)
+        fun picked(): Triple<String, String, String>? {
+            if (profileChoice != choice.third) { store.choose("profile", profileChoice); updateProfiles(); persistChoices() }
+            return selection().also { if (it == null) showStatus("Choose a workspace, agent and permission profile first.") }
+        }
+        fun tags() = tagsField.text.toString().split(',').map { tagName(it) }.filter { it.isNotEmpty() }.distinct().take(10)
+        button(body, "Start chat in this folder", true) {
+            val chosen = picked() ?: return@button
+            dialog.dismiss(); startChat(chosen, current, announce = false, model = modelChoice, tags = tags())
+        }; gap(body, 8)
+        if (capabilities.any { it.getString("provider") == choice.second && it.optBoolean("fork") })
+            button(body, "Continue a saved session from this folder  ›") {
+                val chosen = picked() ?: return@button
+                showSavedSessions(chosen, current, modelChoice, tags())
+            }
+        gap(body)
         val list = column(body)
         val origin = store
         fun browse(path: String) {
@@ -1851,27 +2194,137 @@ class MainActivity : Activity() {
         dialog = openOverlay("New chat", scroller)
         browse(current)
     }
-    private fun startChat(choice: Triple<String, String, String>, folder: String, announce: Boolean) {
+    /** A choice of one, drawn as chips; [onPick] gets the chosen key. */
+    private fun choiceRow(parent: LinearLayout, options: List<Pair<String, String>>, selected: String, onPick: (String) -> Unit) {
+        val strip = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        strip.addView(row); parent.addView(strip, LinearLayout.LayoutParams(-1, dp(48)))
+        var current = selected
+        fun draw() {
+            row.removeAllViews()
+            options.forEach { (key, name) ->
+                row.addView(chip(name, key == current) { current = key; onPick(key); draw() }, LinearLayout.LayoutParams(-2, dp(40)).apply { marginEnd = dp(6) })
+            }
+        }
+        draw()
+    }
+    private fun chip(text: String, selected: Boolean, action: () -> Unit): TextView = TextView(this).apply {
+        this.text = text; textSize = 13f; gravity = Gravity.CENTER; setPadding(dp(14), 0, dp(14), 0)
+        setTextColor(if (selected) base else ink); background = shape(if (selected) accent else Color.rgb(38, 28, 61), 20)
+        isClickable = true; isFocusable = true; isSelected = selected
+        contentDescription = text + if (selected) ", selected" else ""; setOnClickListener { action() }
+    }
+    /** Claude Code and Codex sessions saved for this folder on the computer; picking one forks it into a new chat. */
+    private fun showSavedSessions(choice: Triple<String, String, String>, folder: String, model: String, tags: List<String>) {
         val origin = store
-        origin.conversation = freshChat(choice, folder); chatTurns.clear(); chatEvents.clear(); chatExpanded.clear(); renderChat()
+        background("Looking for saved sessions…") { ticket ->
+            val page = api(origin).call("GET", "/api/v1/sessions?project_id=${enc(choice.first)}&working_directory=${enc(folder)}")
+            val array = page.getJSONArray("sessions")
+            val rows = (0 until array.length()).map { array.getJSONObject(it) }
+            ui(ticket) {
+                val scroller = ScrollView(this); val body = column(scroller, 20)
+                label(body, "The new chat starts from a copy of the session; the original stays as it was.", 13f, muted); gap(body)
+                lateinit var dialog: android.app.Dialog
+                if (rows.isEmpty()) label(body, "No saved sessions for ${folderSpoken(page.text("working_directory"))}.", 14f, muted)
+                rows.forEach { session ->
+                    val usable = session.optBoolean("available") && session.getString("provider") == choice.second
+                    val row = column(padding = 14).apply { background = shape(surface, 18); isClickable = usable; isFocusable = usable; alpha = if (usable) 1f else .55f }
+                    label(row, session.text("title").ifEmpty { session.getString("session_id").take(8) }, 15f, ink, true).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+                    label(row, listOf(if (session.getString("provider") == "codex") "Codex" else "Claude Code", "${session.optInt("messages")} messages",
+                        timeAgo(stamp(session.optString("updated_at")))).joinToString(" · "), 12f, muted)
+                    if (!usable) label(row, session.text("reason").ifEmpty { "Another agent's session; choose that agent in Settings." }, 12f, muted)
+                    if (usable) row.setOnClickListener {
+                        dialog.dismiss()
+                        val from = JSONObject().put("provider", session.getString("provider")).put("session_id", session.getString("session_id"))
+                        startChat(choice, page.text("working_directory"), announce = false, model = model, tags = tags, from = from,
+                            title = session.text("title").take(120))
+                    }
+                    body.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+                }
+                dialog = openOverlay("Saved sessions", scroller)
+            }
+        }
+    }
+    private fun startChat(choice: Triple<String, String, String>, folder: String, announce: Boolean, model: String = "",
+                          tags: List<String> = emptyList(), from: JSONObject? = null, title: String = "") {
+        val origin = store
+        origin.conversation = freshChat(choice, folder, model, tags, from, title); chatTurns.clear(); chatEvents.clear(); chatExpanded.clear(); renderChat()
+        resumeQuestion = null; heldInstruction = null; renderQuestion()
         background("Starting a new chat…") { ticket ->
             val chat = ensureConversation(origin, choice)
             ui(ticket) {
                 renderChat()
-                val message = "New chat in ${folderSpoken(chat.text("working_directory"))}. I'm starting fresh."
+                val message = if (from != null) "Continuing ${title.ifEmpty { "that session" }} in a new chat. The original session stays as it was."
+                    else "New chat in ${folderSpoken(chat.text("working_directory"))}${chat.text("model").takeIf { it.isNotEmpty() }?.let { " with ${modelName(it)}" }.orEmpty()}. I'm starting fresh."
                 if (announce) respond(message) else { showStatus(message); handler.post { showConversation() } }
             }
         }
     }
-    /** "Chintu, new chat [in FOLDER]": the folder is matched by its exact name at the top of the workspace or in the current folder. */
-    private fun startChatByVoice(folder: String?) {
+    /** The current chat's tags, saved on the computer. */
+    private fun saveTags(tags: List<String>, done: (List<String>) -> Unit) {
+        val origin = store
+        val chat = origin.conversation?.takeIf { it.optBoolean("created") }
+            ?: run { respond("Send a first message, then tag the chat."); return }
+        val id = chat.getString("conversation_id")
+        background("Saving tags…") { ticket ->
+            val saved = api(origin).call("PATCH", "/api/v1/conversations/$id", JSONObject().put("tags", JSONArray(tags)).toString())
+            ui(ticket) {
+                origin.conversation?.takeIf { it.optString("conversation_id") == id }?.let { it.put("tags", saved.optJSONArray("tags") ?: JSONArray()); origin.conversation = it }
+                renderChat(); done(tagsOf(saved))
+            }
+        }
+    }
+    private fun tagChat(name: String) {
+        val tag = tagName(name)
+        val current = tagsOf(store.conversation)
+        if (tag in current) { respond("This chat is already tagged $tag."); return }
+        if (current.size >= 10) { respond("A chat can have ten tags. Remove one on screen first."); return }
+        saveTags(current + tag) { respond("Tagged this chat $tag.") }
+    }
+    private fun showTagChat() {
+        val chat = store.conversation?.takeIf { it.optBoolean("created") }
+        if (chat == null) { showStatus("Send a first message, then tag the chat."); return }
+        val body = column(padding = 20)
+        var tags = tagsOf(chat)
+        label(body, "Tags group chats in the Chats list. Tap a tag to remove it.", 13f, muted); gap(body, 8)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val strip = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) }
+        body.addView(strip, LinearLayout.LayoutParams(-1, dp(48)))
+        fun draw() {
+            row.removeAllViews()
+            if (tags.isEmpty()) row.addView(TextView(this).apply { text = "No tags yet."; textSize = 13f; setTextColor(muted) })
+            tags.forEach { tag -> row.addView(chip("#$tag  ×", true) { tags = tags - tag; draw() }, LinearLayout.LayoutParams(-2, dp(40)).apply { marginEnd = dp(6) }) }
+        }
+        draw()
+        val input = field(body, "Add a tag", "", true)
+        gap(body, 8)
+        button(body, "Add") {
+            val tag = tagName(input.text.toString())
+            if (tag.isNotEmpty() && tag !in tags && tags.size < 10) { tags = tags + tag; input.setText(""); draw() }
+        }
+        gap(body)
+        val dialog = bottomSheet("Tags", body)
+        button(body, "Save", true) {
+            val tag = tagName(input.text.toString())
+            if (tag.isNotEmpty() && tag !in tags && tags.size < 10) tags = tags + tag
+            dialog.dismiss(); saveTags(tags) { showStatus(if (it.isEmpty()) "Tags removed." else "Tagged ${it.joinToString(", ") { t -> "#$t" }}.") }
+        }
+        showSheet(dialog)
+    }
+    /**
+     * "Chintu, new chat [in FOLDER] [with MODEL]": the folder is matched by its exact name at the top of the workspace or
+     * in the current folder; the model by its family (opus, sonnet, haiku) among those the agent offers.
+     */
+    private fun startChatByVoice(folder: String?, family: String? = null) {
         val choice = selection()
         if (selectedComputer == null || !connected || choice == null) {
             respond(if (!connected) "Connect a computer first, then ask me for a new chat." else "Choose a workspace and permission profile in Settings first.")
             return
         }
+        val model = family?.let { name -> modelsOf(choice.second).firstOrNull { "-$name-" in "-$it-" || it.contains(name) } }
+        if (family != null && model == null) { respond("This agent doesn't offer $family on ${selectedComputer?.name ?: "this computer"}."); return }
         val keep = store.conversation?.takeIf { it.optString("project_id") == choice.first }?.text("working_directory").orEmpty()
-        if (folder == null) { startChat(choice, keep, announce = true); return }
+        if (folder == null) { startChat(choice, keep, announce = true, model = model.orEmpty()); return }
         val origin = store
         background("Looking for the $folder folder…") { ticket ->
             val candidates = linkedMapOf<String, String>()
@@ -1887,7 +2340,7 @@ class MainActivity : Activity() {
                 .map { (path, name) -> DestinationMatcher.Destination(path, name, "") })
             ui(ticket) {
                 when (match.status()) {
-                    DestinationMatcher.Status.MATCHED -> handler.post { startChat(choice, match.destination().id(), announce = true) }
+                    DestinationMatcher.Status.MATCHED -> handler.post { startChat(choice, match.destination().id(), announce = true, model = model.orEmpty()) }
                     DestinationMatcher.Status.AMBIGUOUS -> respond("More than one folder is called $folder. Pick the one you mean on screen.")
                     else -> respond("I couldn't find a folder called $folder. Say Chintu, new chat, or pick a folder on screen.")
                 }
@@ -2063,7 +2516,8 @@ class MainActivity : Activity() {
         if (tools.isEmpty() && servers.isEmpty() && skills.isEmpty()) { gap(body); label(body, "No tools reported for this chat.", 14f, muted) }
         openOverlay("Tools · $profileName", scroller)
     }
-    private fun submit() {
+    /** [restart] answers a session_unavailable refusal: "recap" or "fresh" starts a new agent session in the same chat. */
+    private fun submit(restart: String? = null) {
         if (busy) { showStatus("Wait for the current request to finish."); reviewPending = true; return }
         val origin = store; val submission = guard; val destination = selectedComputer?.name ?: "computer"
         val registered = projects.getOrNull(project.selectedItemPosition - 1); val enabled = capabilities.getOrNull(provider.selectedItemPosition - 1)
@@ -2082,8 +2536,21 @@ class MainActivity : Activity() {
         }
         // A reserved Chintu command can never be submitted via the task button or automatic sending.
         if (submission.pending() == null && VoiceCommand.parse(text).kind() != VoiceCommand.Kind.TASK) { onUtterance(text); return }
-        speech.cancelRecognition(); handler.removeCallbacks(listenAgain); origin.draft = text
         val choice = selection()
+        // An answer to "continue or start new?" asked on open: sending carries on with the current chat.
+        if (resumeQuestion == ResumeAnswer.Question.CONTINUE_OR_NEW && heldInstruction == null) {
+            gapConfirmedFor = origin.conversation?.optString("conversation_id"); resumeQuestion = null; renderQuestion()
+        }
+        val current = origin.conversation
+        if (restart == null && submission.pending() == null && current != null && current.optBoolean("created") && choice != null && sameChoice(current, choice)) {
+            val id = current.optString("conversation_id")
+            if (ConversationPolicy.askBeforeSend(id, current.optLong("active_at"), System.currentTimeMillis(), gapConfirmedFor == id)) {
+                setTranscript(""); origin.draft = ""
+                ask(ResumeAnswer.Question.CONTINUE_OR_NEW, "It's been a while since ${current.text("title").ifEmpty { "this chat" }}. Continue it, or start a new chat?", text)
+                return
+            }
+        }
+        speech.cancelRecognition(); handler.removeCallbacks(listenAgain); origin.draft = text
         background("Sending to $destination…") { ticket ->
             // Every instruction is a turn of the current conversation, so the agent resumes the same session.
             val request = submission.prepare { key ->
@@ -2091,9 +2558,20 @@ class MainActivity : Activity() {
                 JSONObject().put("submission_key", key)
                     .put("project_id", registered!!.getString("project_id")).put("provider", enabled!!.getString("provider"))
                     .put("execution_profile", selectedProfile).put("instruction", text)
-                    .put("conversation_id", chat.getString("conversation_id")).toString() }
+                    .put("conversation_id", chat.getString("conversation_id")).apply { restart?.let { put("restart", it) } }.toString() }
             val response = try { api(origin).call("POST", "/api/v1/tasks", request) } catch (e: ApiFailure) {
                 if (e.status in listOf(400, 413, 422, 501)) submission.rejected()
+                if (e.status == 409 && e.code == "session_unavailable") {
+                    // The chat's agent session can't be resumed: hold the words and ask how to start the next session.
+                    submission.rejected()
+                    val reason = e.details.optString("reason")
+                    ui(ticket) {
+                        if (transcript.text.toString().trim() == text) setTranscript("")
+                        origin.draft = transcript.text.toString()
+                        ask(ResumeAnswer.Question.RECAP_OR_FRESH, sessionLine(reason), text)
+                    }
+                    return@background
+                }
                 if (e.status == 404 || (e.status == 409 && "start a new one" in e.serverMessage)) {
                     // The chat is gone, archived or no longer matches: the next send starts a new one.
                     submission.rejected(); origin.conversation = null
@@ -2111,7 +2589,11 @@ class MainActivity : Activity() {
                 origin.draft = transcript.text.toString(); reviewPending = origin.draft.isNotBlank(); showTask(accepted)
                 if (!reviewPending && !chatOpen) dismissSheet()
                 activityStore().record(accepted); updateActivityBadge()
-                origin.conversation?.let { chat -> if (chat.text("title").isEmpty()) { chat.put("title", shortTitle(text)); origin.conversation = chat } }
+                origin.conversation?.let { chat ->
+                    if (chat.text("title").isEmpty()) chat.put("title", shortTitle(text))
+                    chat.put("active_at", System.currentTimeMillis()); origin.conversation = chat
+                    gapConfirmedFor = chat.optString("conversation_id")
+                }
                 if (chatTurns.any { it.text("conversation_id") != accepted.text("conversation_id") }) { chatTurns.clear(); chatEvents.clear(); chatExpanded.clear() }
                 chatTurns.removeAll { it.getString("task_id") == accepted.getString("task_id") }; chatTurns.add(accepted); renderChat()
                 showStatus(if (quiet.isChecked) "Queued on $destination. The result will appear in Activity."
@@ -2244,6 +2726,7 @@ class MainActivity : Activity() {
         if (::wakeWord.isInitialized && wakeWord.isChecked != wakeEnabled) wakeWord.isChecked = wakeEnabled
         if (preferences.getBoolean(WakeWordService.PREF_ENABLED, false) && !WakeWordService.running &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) WakeWordService.start(this)
+        val wakeLaunchPending = wakeLaunch
         if (wakeLaunch) { wakeLaunch = false; greeted = true; handler.postDelayed({ onWakeWord() }, 700) }
         if (noteMode && !notePaused) { muteRecognizerTones(true); showStatus("Back to your note. Keep talking, or tap ✎ to finish."); handler.postDelayed({ if (noteMode && !notePaused && foreground && !inDialog && !busy && !speech.isListening) requestListen() }, 1500) }
         // A result that arrived while the app was away is spoken once, then forgotten.
@@ -2260,6 +2743,7 @@ class MainActivity : Activity() {
         setTranscript(store.draft); reviewPending = store.draft.isNotBlank()
         if (::audio.isInitialized) { audio.resume(); audioChanged() }
         if (!busy) selectedComputer?.let { if (store.isPaired()) connect(it, false) }
+        if (!wakeLaunchPending) handler.postDelayed({ if (foreground) maybeAskOnOpen(spoken = false) }, 3000)
         if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED &&
             !preferences.getBoolean("audio_permission_asked", false)) {
             preferences.edit().putBoolean("audio_permission_asked", true).apply()
@@ -2287,7 +2771,7 @@ class MainActivity : Activity() {
         if (working) guard.acceptedTaskId()?.let { id ->
             selectedComputer?.let { TaskWatchService.start(this, it.url, id, it.name, workingInstruction) }
         }
-        foreground = false; polling = false; connected = false; epoch++; stopStream()
+        foreground = false; polling = false; connected = false; epoch++; stopStream(); askedOnOpen = false
         waitingForRoute = false; pendingReply = null; handler.removeCallbacks(routeTimeout)
         handler.removeCallbacks(poll); handler.removeCallbacks(listenAgain); handler.removeCallbacks(rotateSuggestion)
         handsFree.isChecked = false; speech.pause(); audio.pause(); muteRecognizerTones(false)
