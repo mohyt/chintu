@@ -83,6 +83,24 @@ class Harness(unittest.TestCase):
 
 
 class ModelAndTagTests(Harness):
+    def test_tags_route_counts_every_tag_beyond_the_first_page(self):
+        for index in range(3):
+            self.create(tags=["release", "r%d" % index])
+        archived, _ = self.create(tags=["gone"])
+        self.call("DELETE", "/api/v1/conversations/" + archived, 204)
+        found = self.call("GET", "/api/v1/tags", schema="ConversationTags")["tags"]
+        self.assertEqual(found, [{"name": "r0", "conversations": 1}, {"name": "r1", "conversations": 1},
+                                 {"name": "r2", "conversations": 1}, {"name": "release", "conversations": 3}])
+
+    def test_each_task_names_the_current_notes_folder(self):
+        conversation_id, _ = self.create()
+        self.done(self.turn(conversation_id, "first")["task"]["task_id"])
+        self.call("POST", "/api/v1/notes/settings", json={"folder": "Documents/Inbox"})
+        self.done(self.turn(conversation_id, "second")["task"]["task_id"])
+        first, second = self.adapter.commands[-2:]
+        self.assertTrue(first.notes_dir)
+        self.assertEqual(second.notes_dir, str((self.home / "Documents" / "Inbox").resolve()))
+
     def test_capabilities_offer_models_and_the_default_is_kept(self):
         providers = {p["provider"]: p for p in self.call("GET", "/api/v1/capabilities")["providers"]}
         self.assertEqual(providers["scripted"]["models"], ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"])

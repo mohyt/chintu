@@ -29,8 +29,10 @@ def _words(text):
 class Manager:
     """Single serialized worker with conservative real-runtime recovery quarantine."""
 
-    def __init__(self, store, contract, adapter, projects):
+    def __init__(self, store, contract, adapter, projects, notes_folder=None):
         self.store, self.contract, self.adapter, self.projects = store, contract, adapter, projects
+        # Returns the current voice-notes folder; the phone can change it while the gateway runs.
+        self.notes_folder = notes_folder
         self.wakeup = asyncio.Event()
         self.scheduler = None
         self.lock = None
@@ -109,7 +111,8 @@ class Manager:
                 raise ValueError("Registered workspace changed after task acceptance")
             command = TaskCommand(task_id, attempt_id, workspace, instruction,
                                   snapshot["execution_profile"], snapshot["provider_session_id"],
-                                  model=snapshot.get("model"), fork=self.store.turn_fork(snapshot))
+                                  model=snapshot.get("model"), fork=self.store.turn_fork(snapshot),
+                                  notes_dir=str(self.notes_folder()) if self.notes_folder else None)
             # INFO carries identifiers and sizes only; instruction/progress/output text is DEBUG.
             log.info("task %s start provider=%s profile=%s project=%s conversation=%s resume=%s instruction_words=%d",
                      task_id[:8], snapshot["provider"], snapshot["execution_profile"], snapshot["project_id"],

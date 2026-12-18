@@ -446,6 +446,8 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         chosen = store.setting("notes_folder")
         return Path(chosen) if chosen else Path(configured_notes)
 
+    manager.notes_folder = notes_dir
+
     def note_trash(folder, name):
         found = trash.note_file(folder, name)
         return trash.move_to_trash(found, owner_home) if found is not None else ""
@@ -639,6 +641,10 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
                     raise ApiError(422, "invalid_request", item["reason"])
                 return {"provider": item["provider"], "session_id": item["session_id"], "title": item["title"]}
         raise ApiError(422, "invalid_request", "That session is not saved for this folder.")
+
+    @api.get("/tags")
+    async def conversation_tags(request: Request):
+        return contract.validate("ConversationTags", store.conversation_tags(request.state.client_id))
 
     @api.get("/sessions")
     async def list_saved_sessions(request: Request):

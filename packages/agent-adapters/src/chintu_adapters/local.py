@@ -187,15 +187,16 @@ class LocalAdapter:
         try:
             # A timeout context must never span a yield: it would cancel the
             # consumer while it persists an event or awaits another operation.
-            deadline = asyncio.get_running_loop().time() + self.timeout_seconds
-
             async def within(awaitable):
                 remaining = max(0, deadline - asyncio.get_running_loop().time())
                 return await asyncio.wait_for(awaitable, remaining)
 
-            await within(self._validate_runtime())
+            # The probes have their own five-second limits; the run's time limit starts once they pass,
+            # so it measures the task, not how long the runtime takes to print its help.
+            await self._validate_runtime()
             if command.fork:
-                await within(self._validate_fork())
+                await self._validate_fork()
+            deadline = asyncio.get_running_loop().time() + self.timeout_seconds
             if command.attempt_id in self._cancelled:
                 yield AdapterEvent("cancelled", result("Cancelled before provider launch."), session)
                 return

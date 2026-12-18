@@ -149,6 +149,12 @@ DEFAULT_PERSONA = (
     "Offer to go deeper only when there is clearly more."
 )
 
+NOTES_HINT = (
+    " Voice notes the owner dictates from the phone are saved, without any processing, as Markdown files in {folder} "
+    "(newest by file name; YAML frontmatter on top, the dictated text below; index.md and log.md are not notes). "
+    "When asked about their notes, read the relevant files there."
+)
+
 
 class ClaudeAgentAdapter:
     provider = PROVIDER
@@ -272,7 +278,9 @@ class ClaudeAgentAdapter:
             options["can_use_tool"] = deny
         if self.persona:
             # Keep Claude Code's own preset (tools, safety, CLAUDE.md loading) and append the voice-assistant persona.
-            options["system_prompt"] = {"type": "preset", "preset": "claude_code", "append": self.persona}
+            # The notes folder is read per task: the owner can change it from the phone while the gateway runs.
+            persona = self.persona + (NOTES_HINT.format(folder=command.notes_dir) if command.notes_dir else "")
+            options["system_prompt"] = {"type": "preset", "preset": "claude_code", "append": persona}
         if command.provider_session_id:
             options["resume"] = command.provider_session_id
             if command.fork:

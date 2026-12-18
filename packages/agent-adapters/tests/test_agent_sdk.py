@@ -263,6 +263,14 @@ class ClaudeAgentAdapterTests(unittest.IsolatedAsyncioTestCase):
         narrow = self.adapter(model="claude-sonnet-5-5", models=("claude-haiku-5-5",))
         self.assertEqual(narrow.capabilities().models, ("claude-sonnet-5-5", "claude-haiku-5-5"))
 
+    def test_persona_names_the_notes_folder_given_with_the_task(self):
+        adapter = self.adapter()
+        plain = adapter.build_options(self.command(), self.root).kwargs["system_prompt"]["append"]
+        self.assertNotIn("Voice notes", plain)
+        named = adapter.build_options(self.command(notes_dir="/home/sam/Notes"), self.root).kwargs["system_prompt"]["append"]
+        self.assertTrue(named.startswith(plain))
+        self.assertIn("Markdown files in /home/sam/Notes ", named)
+
     async def test_fork_copies_the_saved_session_and_reports_the_new_one(self):
         from fake_agent_sdk import FORKED_SESSION
         adapter = self.adapter()

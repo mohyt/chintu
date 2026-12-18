@@ -8,7 +8,7 @@ from pathlib import Path
 from chintu_adapters import ClaudeAdapter, ClaudeAgentAdapter, CodexAdapter, RuntimeEvidence
 from chintu_adapters.agent_sdk import DEFAULT_MODEL, PROFILE_POLICIES
 
-from . import ataria as atarias, okf
+from . import ataria as atarias
 from .app import Settings
 from .auth_env import assert_auth_environment
 from .contract import Contract, DEFAULT_CONTRACT
@@ -112,11 +112,7 @@ class OperatorConfig:
         extra = {key: runtime[key] for key in ("max_turns", "timeout_seconds", "persona") if runtime.get(key) is not None}
         if runtime.get("models") is not None:
             extra["models"] = tuple(runtime["models"])
-        from chintu_adapters.agent_sdk import DEFAULT_PERSONA
-        notes_dir = okf.notes_folder(self.settings.notes_dir, self.settings.database)
-        extra["persona"] = (extra.get("persona") or DEFAULT_PERSONA) + (
-            f" Voice notes the owner dictates from the phone are saved, without any processing, as Markdown files in {notes_dir} "
-            "(newest by file name; YAML frontmatter on top, the dictated text below; index.md and log.md are not notes). When asked about their notes, read the relevant files there.")
+        # The notes folder joins the persona per task (TaskCommand.notes_dir), because the phone can change it.
         adapter = ClaudeAgentAdapter(runtime["executable"], model=runtime["model"],
                                      profiles=tuple(runtime["profiles"]),
                                      load_user_settings=runtime["load_user_settings"], **extra)

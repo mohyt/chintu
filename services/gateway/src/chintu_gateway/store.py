@@ -707,6 +707,14 @@ class Store:
                 "next_cursor": rows[limit - 1]["updated_at"] + "|" + rows[limit - 1]["conversation_id"]
                 if len(rows) > limit else None}
 
+    def conversation_tags(self, client_id):
+        """Every tag on the client's conversations that are not archived, with its count, by name."""
+        with self.connection() as db:
+            rows = db.execute("SELECT tag.value AS name, COUNT(*) AS n FROM conversations, json_each(conversations.tags) AS tag "
+                              "WHERE client_id=? AND archived=0 GROUP BY tag.value ORDER BY tag.value LIMIT 1000",
+                              (client_id,)).fetchall()
+        return {"tags": [{"name": row["name"], "conversations": row["n"]} for row in rows]}
+
     def update_conversation(self, client_id, conversation_id, title=None, tags=None):
         """Rename and/or replace the tag set; neither changes the agent session."""
         with self.transaction() as db:

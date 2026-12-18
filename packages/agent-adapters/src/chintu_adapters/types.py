@@ -37,6 +37,8 @@ class TaskCommand:
     model: str | None = None
     # With True, `provider_session_id` names a saved session to copy into a new one; the saved one is never written.
     fork: bool = False
+    # The computer's current voice-notes folder, named in the persona so the agent can read the owner's notes.
+    notes_dir: str | None = None
 
 
 @dataclass(frozen=True)
