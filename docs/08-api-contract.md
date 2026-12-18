@@ -46,6 +46,7 @@ All enrolled clients belong to the one configured owner and may access that owne
 | `GET /api/v1/conversations/{conversation_id}/tasks` | Turns of one conversation, oldest first | Conversations |
 | `GET /api/v1/directories` | Subfolders of a registered workspace, for choosing a working directory | Conversations |
 | `GET /api/v1/tools` | Tools, MCP servers and skills under one profile | Conversations |
+| `GET /api/v1/tags` | Every tag on the client's conversations with its count, for the Chats filter | API 1.1.0 |
 | `GET /api/v1/sessions` | Claude Code and Codex sessions saved for a workspace folder, and whether each can be forked | API 1.1.0 |
 | `POST /api/v1/notes` | Start a note, optionally titled | Notes |
 | `GET /api/v1/notes` | Page through notes, open ones first | API 1.1.0 |
@@ -77,7 +78,7 @@ A `Conversation` reports `state` (`working` while any turn is unfinished), `turn
 
 ### Models, tags, restarts and forks (API 1.1.0)
 
-`GET /api/v1/capabilities` reports each provider's `models` (the first is the default; empty for runtimes that take none) and `fork`. `POST /api/v1/conversations` accepts `model`, `tags` (up to ten lowercase labels) and `from_session` (`{provider, session_id}`); the model is pinned for the conversation's life, and a model the provider does not offer is `422` with `details.models`. `from_session` must name a session that `GET /api/v1/sessions?project_id=…&working_directory=…` lists as available for the same folder and provider; the conversation then records `forked_from` and its first turn forks that session, after which later turns resume the fork. `GET /api/v1/conversations?tag=…` filters by tag, and `PATCH` takes `title`, `tags` or both.
+`GET /api/v1/capabilities` reports each provider's `models` (the first is the default; empty for runtimes that take none) and `fork`. `POST /api/v1/conversations` accepts `model`, `tags` (up to ten lowercase labels) and `from_session` (`{provider, session_id}`); the model is pinned for the conversation's life, and a model the provider does not offer is `422` with `details.models`. `from_session` must name a session that `GET /api/v1/sessions?project_id=…&working_directory=…` lists as available for the same folder and provider; the conversation then records `forked_from` and its first turn forks that session, after which later turns resume the fork. `GET /api/v1/conversations?tag=…` filters by tag, `GET /api/v1/tags` lists every tag in use with its count, and `PATCH` takes `title`, `tags` or both.
 
 A `Conversation` also reports `session_available` and `session_reason`. When the session cannot be resumed, `POST /api/v1/tasks` on the conversation returns `409 session_unavailable` with `details.reason`: `interrupted` (the last turn was interrupted), `no_session` (turns succeeded but no session was saved) or `session_missing` (the saved session file is gone). The client resends with `restart: "recap"`, which starts a new session whose first prompt carries up to 6,000 characters of the conversation's recent turns, or `restart: "fresh"`. The turn's `instruction` stays the owner's words either way. `GET /api/v1/info` reports `api_version` `1.1.0`; every addition is optional for older clients.
 
