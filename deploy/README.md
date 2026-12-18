@@ -97,6 +97,11 @@ Deny rules and hooks from the owner's Claude Code settings still apply. The gate
 start and again per desktop task. Enable it only for workspaces where that is acceptable,
 and keep `inspect` for everything else.
 
+The tray's **Allow Full access** item (with a confirmation) and `chintu-desktop full-access on|off|status`
+make that edit for every project, write the config atomically with mode 0600 and restart the
+gateway the tray started, after any running tasks finish. A gateway started elsewhere (launchd,
+systemd, a terminal) must be restarted there. The phone cannot change this setting.
+
 ## Connectors and MCP servers
 
 With `load_user_settings: true`, the connectors available to a task are the MCP servers

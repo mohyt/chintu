@@ -143,9 +143,10 @@ Pair each computer separately. After the first one, the other computers on your 
 
 - Tap the mic and speak. Chintu sends the final transcript to the selected computer and speaks the reply. The orb shows what is happening: listening, thinking (while the computer works) and speaking.
 - **Chats remember.** Everything you say or type joins the current chat, and the agent keeps the context of that chat: follow-ups like "and the one before?" work. Tap the chat name under the computer selector (or hold the mic) to see the thread: every step the agent takes and its full reply stream in as it works. Type there, stop a running request, or tap a reply to hear it again.
-- **New chat** (＋ on the home screen or in the chat, or say "Chintu, new chat") starts a fresh session. Pick the folder the agent works in; say "Chintu, new chat in Downloads" to choose one by name. **Chats** lists earlier conversations on that computer, and **Tools** shows the tools, MCP servers and skills the agent can use in the current chat.
+- **New chat** (＋ on the home screen or in the chat, or say "Chintu, new chat") starts a fresh session. Pick the folder the agent works in, the permission, the model and tags; say "Chintu, new chat in Downloads with sonnet" to choose by voice. **Continue a saved session** starts the chat from a copy of a Claude Code or Codex session saved in that folder. **Chats** lists earlier conversations on that computer and filters them by tag ("Chintu, tag this release", or **#** in the chat), and **Tools** shows the tools, MCP servers and skills the agent can use in the current chat.
+- **Resuming safely.** After a quiet spell Chintu asks whether to continue the current chat or start a new one, and if the computer can't resume a chat's session it asks whether to start again with a recap of the chat or fresh. Answer by voice or with the buttons.
 - **Stop speaking** stops the audio only. The task on the computer keeps running.
-- **Note mode** (✎ on the home screen) dictates into a Markdown note on the computer (by default `~/Documents/Chintu Notes`). Tap ✎ again to finish; Chintu confirms the word count.
+- **Notes** (✎ on the home screen, or "Chintu, new note called standup") dictate into a Markdown file on the computer, updated after every phrase. Say "finish note", or just "Chintu", or tap ✎ or the banner to save. Hold ✎ for your notes: tap one to continue it ("Chintu, continue note standup" also works) or hold it to move its file to the computer's Trash. Notes go to `notes/` in the Chintu folder; change the folder from the notes list.
 - **Quiet mode** (Settings) mutes spoken output and queues instructions; read the results in **Activity** (☰ on the home screen).
 - **Automatic sending** is on by default. Turn it off in Settings to review each transcript before it is sent.
 - **Hands-free while the app is open** (Settings) keeps listening between turns while Chintu is in the foreground.
@@ -173,7 +174,7 @@ Each task runs under a permission profile that decides what the agent may do on 
 | --- | --- | --- |
 | `inspect` (default) | Read and search files inside the workspace. Nothing is changed. | Always |
 | `develop` | Also create and edit files and run commands, confined to the workspace. | Always |
-| `desktop` | Everything Claude Code can do on the whole computer, including connectors (mail, calendar, Slack), MCP servers and web search. | Only when enabled in that computer's `gateway.local.json` |
+| `desktop` (Full access) | Everything Claude Code can do on the whole computer, including connectors (mail, calendar, Slack), MCP servers and web search. | Only when allowed on that computer: **Allow Full access** in the tray, or `chintu-desktop full-access on` |
 
 `inspect` and `develop` allow only file tools (and commands in `develop`), so connectors, MCP servers and web tools are refused there. The confinement is enforced by a hook before every tool call; its exact guarantees and gaps are in [deploy/README.md](deploy/README.md#execution-profiles), which also explains [how to enable `desktop`](deploy/README.md#enabling-the-desktop-profile).
 
