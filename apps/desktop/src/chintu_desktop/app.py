@@ -94,6 +94,8 @@ class DesktopApp:
         # poll-time watcher (which notices `chintu-desktop full-access on|off`) from both restarting.
         self._full_access_lock = threading.Lock()
         self.full_access = full_access.read_status(self.layout.config)
+        # A Full access change waits to restart the gateway while tasks run: a restart would interrupt them.
+        self._restart_waiting = False
 
         from .icons import icon_set
         self.images = icon_set(size=64, mono=args.mono)
@@ -108,7 +110,7 @@ class DesktopApp:
         self._poll_count += 1
         if self._poll_count % SERVE_REFRESH_EVERY_POLLS == 1:
             self._refresh_tailscale()
-        self._check_full_access()
+        self._check_full_access(new_state.active_tasks)
         self._call_on_main(self._apply_state, new_state)
 
     def _refresh_tailscale(self):
@@ -342,23 +344,36 @@ class DesktopApp:
                 self._say("Could not switch Full access: %s" % error)
                 return
             self.full_access = enabled
-            restarted = self.supervisor.restart()
+            restarted = self._restart_when_idle(self.state.active_tasks)
         self._say("Full access is %s. %s" % ("on" if enabled else "off", restarted))
         self.poller.poll_soon()
 
-    def _check_full_access(self):
-        """Runs on the poller thread: apply a switch made with the CLI by restarting our gateway."""
+    def _restart_when_idle(self, active_tasks):
+        """Restart the gateway now, or note that it restarts once the running tasks finish."""
+        if active_tasks:
+            self._restart_waiting = True
+            return ("The gateway restarts to apply it when the %d running task%s finish%s."
+                    % (active_tasks, "" if active_tasks == 1 else "s", "es" if active_tasks == 1 else ""))
+        self._restart_waiting = False
+        return self.supervisor.restart()
+
+    def _check_full_access(self, active_tasks=0):
+        """Runs on the poller thread: apply a switch made with the CLI, and a restart left waiting for tasks."""
         if not self._full_access_lock.acquire(blocking=False):
             return
         try:
             current = full_access.read_status(self.layout.config)
             if current == self.full_access:
-                return
-            self.full_access = current
-            restarted = self.supervisor.restart()
+                if not self._restart_waiting or active_tasks:
+                    return
+                self._restart_waiting = False
+                message = "Full access is %s now. %s" % ("on" if current else "off", self.supervisor.restart())
+            else:
+                self.full_access = current
+                message = "Full access was turned %s. %s" % ("on" if current else "off", self._restart_when_idle(active_tasks))
         finally:
             self._full_access_lock.release()
-        self._say("Full access was turned %s. %s" % ("on" if current else "off", restarted))
+        self._say(message)
 
     def _ask_revoke(self, client_id, name, icon, item):
         self._ask("revoke", client_id, "Revoking %s signs the phone out of this computer for good. Open Paired "

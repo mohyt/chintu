@@ -1,6 +1,7 @@
 """Menu and CLI logic exercised with a stand-in for pystray, so no display is needed."""
 
 import contextlib
+import dataclasses
 import io
 import json
 import stat
@@ -469,6 +470,23 @@ class FullAccessMenuTests(_AppCase):
         self.assertTrue(self.app.full_access)
         self.assertIn("Full access was turned on", self.app.notice)
         self.app._on_state(self.app.state)
+        self.assertEqual(self.restarts, [1])
+
+    def test_running_tasks_delay_the_restart_until_they_finish(self):
+        busy = dataclasses.replace(self.app.state, active_tasks=2)
+        self.app.state = busy
+        _find(self._menu(), "Allow Full access").click()
+        _find(self._menu(), "Confirm: allow Full access").click()
+        self._run_pending_threads()
+        self.assertTrue(self._on())
+        self.assertEqual(self.restarts, [])
+        self.assertIn("when the 2 running tasks finish", self.app.notice)
+        self.app._on_state(busy)
+        self.assertEqual(self.restarts, [])
+        self.app._on_state(dataclasses.replace(busy, active_tasks=0))
+        self.assertEqual(self.restarts, [1])
+        self.assertIn("Full access is on now", self.app.notice)
+        self.app._on_state(dataclasses.replace(busy, active_tasks=0))
         self.assertEqual(self.restarts, [1])
 
 
