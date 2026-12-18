@@ -24,6 +24,7 @@ import ai.chintu.core.VoiceCommand
 import ai.chintu.core.DestinationMatcher
 import ai.chintu.core.ChatTranscript
 import ai.chintu.core.AtariaBoard
+import ai.chintu.core.ChatLabels
 import ai.chintu.core.ConversationPolicy
 import ai.chintu.core.ResumeAnswer
 import org.json.JSONArray
@@ -629,6 +630,7 @@ class MainActivity : Activity() {
         if (!notesReady()) return
         val origin = store
         speech.pause(); handler.removeCallbacks(listenAgain)
+        if (title != null && needsUpdate("Naming a note")) return
         val body = JSONObject().apply { title?.trim()?.take(120)?.takeIf { it.isNotEmpty() }?.let { put("title", it) } }
         background("Starting a note…") { ticket ->
             val created = api(origin).call("POST", "/api/v1/notes", body.toString())
@@ -656,11 +658,16 @@ class MainActivity : Activity() {
     }
     /** "Chintu, continue note [TITLE]": the title is matched like a computer name; without one, the latest note. */
     private fun continueNoteByVoice(title: String?) {
-        if (!notesReady()) return
+        if (!notesReady() || needsUpdate("Continuing a note")) return
         val origin = store
         background("Looking for your note…") { ticket ->
-            val array = api(origin).call("GET", "/api/v1/notes?limit=50").getJSONArray("notes")
-            val notes = (0 until array.length()).map { array.getJSONObject(it) }
+            val notes = mutableListOf<JSONObject>(); var next: String? = null
+            do {
+                val page = api(origin).call("GET", "/api/v1/notes?limit=100" + (next?.let { "&cursor=${enc(it)}" } ?: ""))
+                val array = page.getJSONArray("notes")
+                for (i in 0 until array.length()) notes.add(array.getJSONObject(i))
+                next = if (page.isNull("next_cursor")) null else page.getString("next_cursor")
+            } while (next != null && notes.size < 300)
             val match = if (title == null) null else DestinationMatcher.match(title, notes.filter { VoiceCommand.normalize(it.text("title")).isNotEmpty() }
                 .map { DestinationMatcher.Destination(it.getString("note_id"), it.text("title"), "") })
             ui(ticket) {
@@ -676,14 +683,16 @@ class MainActivity : Activity() {
         }
     }
     /** Notes on this computer: open first, then the most recent. Tap to continue, hold to move one to the Trash. */
-    private fun showNotes() {
+    private fun showNotes(cursor: String? = null, earlier: List<JSONObject> = emptyList()) {
         if (!connected || !store.isPaired()) { showStatus("Connect a computer to see its notes."); return }
+        if (needsUpdate("The notes list")) return
         val origin = store
         background("Loading notes…") { ticket ->
-            val page = api(origin).call("GET", "/api/v1/notes?limit=50")
+            val page = api(origin).call("GET", "/api/v1/notes?limit=50" + (cursor?.let { "&cursor=${enc(it)}" } ?: ""))
             val folder = api(origin).call("GET", "/api/v1/notes/settings")
             val array = page.getJSONArray("notes")
-            val rows = (0 until array.length()).map { array.getJSONObject(it) }
+            val rows = earlier + (0 until array.length()).map { array.getJSONObject(it) }
+            val next = if (page.isNull("next_cursor")) null else page.getString("next_cursor")
             ui(ticket) {
                 val scroller = ScrollView(this); val body = column(scroller, 20)
                 lateinit var dialog: android.app.Dialog
@@ -703,6 +712,7 @@ class MainActivity : Activity() {
                     row.setOnLongClickListener { confirmDeleteNote(note, dialog); true }
                     body.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
                 }
+                if (next != null) { button(body, "Load more notes") { dialog.dismiss(); handler.post { showNotes(next, rows) } }; gap(body, 8) }
                 label(body, "Tap a note to continue it. Hold a note to move its file to the computer's Trash.", 12f, muted); gap(body)
                 label(body, "Notes folder", 15f, ink, true)
                 label(body, folder.text("path"), 13f, muted)
@@ -1272,7 +1282,7 @@ class MainActivity : Activity() {
     private fun maybeAskOnOpen(spoken: Boolean): Boolean {
         val chat = store.conversation?.takeIf { it.optBoolean("created") } ?: return false
         if (resumeQuestion != null || noteMode || !connected) return false
-        if (!ConversationPolicy.askOnOpen(chat.optString("conversation_id"), chat.optLong("active_at"), System.currentTimeMillis(), askedOnOpen)) return false
+        if (!ConversationPolicy.askOnOpen(chat.optString("conversation_id"), activeAt(chat), System.currentTimeMillis(), askedOnOpen)) return false
         askedOnOpen = true
         ask(ResumeAnswer.Question.CONTINUE_OR_NEW, "Continue ${chat.text("title").ifEmpty { "your last chat" }}, or start a new chat?", null, spoken)
         return true
@@ -1480,13 +1490,16 @@ class MainActivity : Activity() {
                 onError("Couldn't scan: ${failure.message ?: failure.javaClass.simpleName}. Fill the frame with the code, or enter the details manually.")
             }
     }
-    private data class Catalog(val projects: List<JSONObject>, val providers: List<JSONObject>, val tasks: List<JSONObject>)
+    private data class Catalog(val projects: List<JSONObject>, val providers: List<JSONObject>, val tasks: List<JSONObject>, val api: String)
+    /** The connected gateway's api_version, from /api/v1/info; empty when unknown. */
+    private var gatewayApi = ""
     private fun loadCatalog(target: ClientStore): Catalog {
         val client = api(target)
         val p = client.call("GET", "/api/v1/projects").getJSONArray("projects")
         val c = client.call("GET", "/api/v1/capabilities").getJSONArray("providers")
+        val api = try { client.call("GET", "/api/v1/info").optString("api_version") } catch (e: ApiFailure) { "" }
         return Catalog((0 until p.length()).map { p.getJSONObject(it) },
-            (0 until c.length()).map { c.getJSONObject(it) }.filter { it.getBoolean("available") }, loadTasks(client))
+            (0 until c.length()).map { c.getJSONObject(it) }.filter { it.getBoolean("available") }, loadTasks(client), api)
     }
     private fun connect(target: Computer, announce: Boolean) {
         if (busy) { showStatus("One request is still in progress. I'll keep the current destination until it finishes."); scheduleListening(); return }
@@ -1514,6 +1527,7 @@ class MainActivity : Activity() {
         handler.postDelayed({ autoDiscover() }, 300)
         store = candidate; selectedComputer = target; guard = SubmissionGuard(store); cursor = EventCursor(store.cursor)
         cursor.reconnect(); connected = true; projects = catalog.projects; capabilities = catalog.providers; tasks = emptyList()
+        gatewayApi = catalog.api
         chatTurns.clear(); chatEvents.clear(); chatExpanded.clear()
         setTranscript(store.draft); reviewPending = store.draft.isNotBlank()
         lastReply = ""; output.text = "Connected to ${target.name}. Ready for your next instruction."
@@ -1804,14 +1818,27 @@ class MainActivity : Activity() {
         .put("tags", value.optJSONArray("tags") ?: JSONArray()).put("active_at", stamp(value.optString("updated_at")))
         .apply { value.optJSONObject("forked_from")?.let { put("forked_from", it) } }
     private fun tagsOf(chat: JSONObject?): List<String> = chat?.optJSONArray("tags")?.let { array -> (0 until array.length()).map { array.getString(it) } }.orEmpty()
-    /** A spoken or typed tag as the gateway stores it: lowercase, words joined by hyphens, at most 32 characters. */
-    private fun tagName(value: String) = value.trim().lowercase(java.util.Locale.ROOT).replace(Regex("[^a-z0-9]+"), "-").trim('-').take(32).trimEnd('-')
-    private fun profileName(profile: String) = when (profile) {
-        "inspect" -> "Read-only"; "develop" -> "Read and write"; "desktop" -> "Full access"; else -> profile
+    private fun tagName(value: String): String = ChatLabels.tagName(value)
+    private fun profileName(profile: String): String = ChatLabels.profileName(profile)
+    private fun modelName(model: String): String = ChatLabels.modelName(model)
+    /** True when the connected computer speaks API 1.1.0: notes list, tags, saved sessions, models and restarts. */
+    private fun gatewayCurrent() = ChatLabels.apiAtLeast(gatewayApi, "1.1.0")
+    private fun needsUpdate(what: String): Boolean {
+        if (gatewayCurrent()) return false
+        respond("$what needs a newer Chintu on ${selectedComputer?.name ?: "this computer"}. Update it from the Chintu menu or the installer.")
+        return true
     }
-    /** "claude-sonnet-5-5" reads as "Sonnet 5.5". */
-    private fun modelName(model: String) = Regex("^claude-([a-z]+)-(\\d+)-(\\d+)$").find(model)?.destructured
-        ?.let { (family, major, minor) -> family.replaceFirstChar { it.uppercase() } + " $major.$minor" } ?: model
+    /** The chat was just used: the resume questions count quiet time from here. */
+    private fun touchChat(id: String? = null) {
+        val chat = store.conversation ?: return
+        if (id != null && chat.optString("conversation_id") != id) return
+        chat.put("active_at", System.currentTimeMillis()); store.conversation = chat
+    }
+    /** Last activity; a chat saved by an older app has none, so it starts counting now instead of asking at once. */
+    private fun activeAt(chat: JSONObject): Long {
+        if (!chat.has("active_at")) { chat.put("active_at", System.currentTimeMillis()); store.conversation = chat }
+        return chat.optLong("active_at")
+    }
     private fun modelsOf(provider: String): List<String> = capabilities.firstOrNull { it.getString("provider") == provider }
         ?.optJSONArray("models")?.let { array -> (0 until array.length()).map { array.getString(it) } }.orEmpty()
     /**
@@ -1990,7 +2017,9 @@ class MainActivity : Activity() {
                 .map { it.getString("task_id") }.distinct().takeLast(5).associateWith { fetchTurnEvents(client, it) }
             ui(ticket) {
                 if (origin.conversation?.optString("conversation_id") == id) {
-                    origin.conversation = chatFromServer(fresh); chatTurns = kept.toMutableList()
+                    val local = origin.conversation?.optLong("active_at") ?: 0L
+                    origin.conversation = chatFromServer(fresh).apply { put("active_at", maxOf(local, optLong("active_at"))) }
+                    chatTurns = kept.toMutableList()
                     backfill.forEach { (task, events) -> addTurnEvents(task, events); chatExpanded.add(task) }
                     renderChat()
                 }
@@ -2023,15 +2052,20 @@ class MainActivity : Activity() {
         showSheet(dialog, tall = true)
         return dialog
     }
-    private fun showChats(tag: String? = null) {
+    private fun showChats(tag: String? = null, cursor: String? = null, earlier: List<JSONObject> = emptyList()) {
         if (!connected || !store.isPaired()) { showStatus("Connect a computer to see its chats."); return }
-        val origin = store
+        val origin = store; val current = gatewayCurrent()
         background("Loading chats…") { ticket ->
-            val page = api(origin).call("GET", "/api/v1/conversations?limit=50" + (tag?.let { "&tag=${enc(it)}" } ?: ""))
+            val page = api(origin).call("GET", "/api/v1/conversations?limit=50" + (tag?.let { "&tag=${enc(it)}" } ?: "") +
+                (cursor?.let { "&cursor=${enc(it)}" } ?: ""))
             val array = page.getJSONArray("conversations")
-            val rows = (0 until array.length()).map { array.getJSONObject(it) }
+            val rows = earlier + (0 until array.length()).map { array.getJSONObject(it) }
+            val next = if (page.isNull("next_cursor")) null else page.getString("next_cursor")
+            // Every tag on this computer's chats, not only those on the first page.
+            val tags = if (current && cursor == null) api(origin).call("GET", "/api/v1/tags").getJSONArray("tags")
+                .let { list -> (0 until list.length()).map { list.getJSONObject(it).getString("name") } } else null
             ui(ticket) {
-                if (tag == null) knownTags = rows.flatMap { tagsOf(it) }.distinct().sorted()
+                if (tags != null) knownTags = tags
                 val scroller = ScrollView(this); val body = column(scroller, 20)
                 lateinit var dialog: android.app.Dialog
                 button(body, "＋ New chat", true) { dialog.dismiss(); showNewChat() }; gap(body)
@@ -2066,7 +2100,8 @@ class MainActivity : Activity() {
                     row.setOnLongClickListener { confirmArchive(value, dialog); true }
                     body.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
                 }
-                label(body, if (page.isNull("next_cursor")) "Hold a chat to archive it." else "Showing the 50 most recent chats. Hold a chat to archive it.", 12f, muted)
+                if (next != null) { button(body, "Load more chats") { dialog.dismiss(); handler.post { showChats(tag, next, rows) } }; gap(body, 8) }
+                label(body, "Hold a chat to archive it.", 12f, muted)
                 dialog = openOverlay("Chats · ${selectedComputer?.name.orEmpty()}" + (tag?.let { " · #$it" } ?: ""), scroller)
             }
         }
@@ -2145,7 +2180,7 @@ class MainActivity : Activity() {
             choiceRow(body, models.map { it to modelName(it) }, modelChoice) { modelChoice = it }
             gap(body)
         }
-        val tagsField = field(body, "Tags, e.g. release, research", "", true)
+        val tagsField = field(body, "Tags, e.g. release, research", "", true).apply { visibility = if (gatewayCurrent()) View.VISIBLE else View.GONE }
         gap(body)
         val where = label(body, folderLabel(""), 16f, accent, true); gap(body, 8)
         var current = store.conversation?.takeIf { it.optString("project_id") == choice.first }?.text("working_directory").orEmpty()
@@ -2159,7 +2194,7 @@ class MainActivity : Activity() {
             val chosen = picked() ?: return@button
             dialog.dismiss(); startChat(chosen, current, announce = false, model = modelChoice, tags = tags())
         }; gap(body, 8)
-        if (capabilities.any { it.getString("provider") == choice.second && it.optBoolean("fork") })
+        if (gatewayCurrent() && capabilities.any { it.getString("provider") == choice.second && it.optBoolean("fork") })
             button(body, "Continue a saved session from this folder  ›") {
                 val chosen = picked() ?: return@button
                 showSavedSessions(chosen, current, modelChoice, tags())
@@ -2220,19 +2255,23 @@ class MainActivity : Activity() {
         background("Looking for saved sessions…") { ticket ->
             val page = api(origin).call("GET", "/api/v1/sessions?project_id=${enc(choice.first)}&working_directory=${enc(folder)}")
             val array = page.getJSONArray("sessions")
-            val rows = (0 until array.length()).map { array.getJSONObject(it) }
+            val all = (0 until array.length()).map { array.getJSONObject(it) }
+            // A chat runs one agent, so only that agent's sessions can be continued; the rest are only counted.
+            val rows = all.filter { it.getString("provider") == choice.second }
+            val others = all.size - rows.size
             ui(ticket) {
                 val scroller = ScrollView(this); val body = column(scroller, 20)
                 label(body, "The new chat starts from a copy of the session; the original stays as it was.", 13f, muted); gap(body)
+                if (others > 0) { label(body, "$others saved session${if (others == 1) " belongs" else "s belong"} to another agent and can't continue here.", 12f, muted); gap(body, 8) }
                 lateinit var dialog: android.app.Dialog
                 if (rows.isEmpty()) label(body, "No saved sessions for ${folderSpoken(page.text("working_directory"))}.", 14f, muted)
                 rows.forEach { session ->
-                    val usable = session.optBoolean("available") && session.getString("provider") == choice.second
+                    val usable = session.optBoolean("available")
                     val row = column(padding = 14).apply { background = shape(surface, 18); isClickable = usable; isFocusable = usable; alpha = if (usable) 1f else .55f }
                     label(row, session.text("title").ifEmpty { session.getString("session_id").take(8) }, 15f, ink, true).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
                     label(row, listOf(if (session.getString("provider") == "codex") "Codex" else "Claude Code", "${session.optInt("messages")} messages",
                         timeAgo(stamp(session.optString("updated_at")))).joinToString(" · "), 12f, muted)
-                    if (!usable) label(row, session.text("reason").ifEmpty { "Another agent's session; choose that agent in Settings." }, 12f, muted)
+                    if (!usable) label(row, session.text("reason").ifEmpty { "This session can't be continued here." }, 12f, muted)
                     if (usable) row.setOnClickListener {
                         dialog.dismiss()
                         val from = JSONObject().put("provider", session.getString("provider")).put("session_id", session.getString("session_id"))
@@ -2265,6 +2304,7 @@ class MainActivity : Activity() {
         val origin = store
         val chat = origin.conversation?.takeIf { it.optBoolean("created") }
             ?: run { respond("Send a first message, then tag the chat."); return }
+        if (needsUpdate("Tagging a chat")) return
         val id = chat.getString("conversation_id")
         background("Saving tags…") { ticket ->
             val saved = api(origin).call("PATCH", "/api/v1/conversations/$id", JSONObject().put("tags", JSONArray(tags)).toString())
@@ -2284,6 +2324,7 @@ class MainActivity : Activity() {
     private fun showTagChat() {
         val chat = store.conversation?.takeIf { it.optBoolean("created") }
         if (chat == null) { showStatus("Send a first message, then tag the chat."); return }
+        if (needsUpdate("Tagging a chat")) return
         val body = column(padding = 20)
         var tags = tagsOf(chat)
         label(body, "Tags group chats in the Chats list. Tap a tag to remove it.", 13f, muted); gap(body, 8)
@@ -2321,7 +2362,7 @@ class MainActivity : Activity() {
             respond(if (!connected) "Connect a computer first, then ask me for a new chat." else "Choose a workspace and permission profile in Settings first.")
             return
         }
-        val model = family?.let { name -> modelsOf(choice.second).firstOrNull { "-$name-" in "-$it-" || it.contains(name) } }
+        val model = family?.let { ChatLabels.modelForFamily(modelsOf(choice.second), it) }
         if (family != null && model == null) { respond("This agent doesn't offer $family on ${selectedComputer?.name ?: "this computer"}."); return }
         val keep = store.conversation?.takeIf { it.optString("project_id") == choice.first }?.text("working_directory").orEmpty()
         if (folder == null) { startChat(choice, keep, announce = true, model = model.orEmpty()); return }
@@ -2544,7 +2585,7 @@ class MainActivity : Activity() {
         val current = origin.conversation
         if (restart == null && submission.pending() == null && current != null && current.optBoolean("created") && choice != null && sameChoice(current, choice)) {
             val id = current.optString("conversation_id")
-            if (ConversationPolicy.askBeforeSend(id, current.optLong("active_at"), System.currentTimeMillis(), gapConfirmedFor == id)) {
+            if (ConversationPolicy.askBeforeSend(id, activeAt(current), System.currentTimeMillis(), gapConfirmedFor == id)) {
                 setTranscript(""); origin.draft = ""
                 ask(ResumeAnswer.Question.CONTINUE_OR_NEW, "It's been a while since ${current.text("title").ifEmpty { "this chat" }}. Continue it, or start a new chat?", text)
                 return
@@ -2681,6 +2722,7 @@ class MainActivity : Activity() {
                         chatSnapshots.forEach { fresh ->
                             val index = chatTurns.indexOfFirst { it.getString("task_id") == fresh.getString("task_id") }
                             if (index >= 0) chatTurns[index] = fresh
+                            if (fresh.getString("state") !in activeStates) touchChat(fresh.text("conversation_id"))
                         }
                         renderChat()
                     }

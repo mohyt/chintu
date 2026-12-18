@@ -1,3 +1,4 @@
+import ai.chintu.core.ChatLabels;
 import ai.chintu.core.ConversationPolicy;
 import ai.chintu.core.ResumeAnswer;
 import ai.chintu.core.ResumeAnswer.Answer;
@@ -42,6 +43,22 @@ public final class ConversationTest {
         answer(Question.RECAP_OR_FRESH, "start fresh", Answer.FRESH);
         answer(Question.RECAP_OR_FRESH, "no recap", Answer.FRESH);
         answer(Question.RECAP_OR_FRESH, "recap the meeting notes", Answer.OTHER);
+        // Labels: tags, models, permissions and gateway versions.
+        check(ChatLabels.tagName("  1byz Launch!! ").equals("1byz-launch"), "Tag words joined");
+        check(ChatLabels.tagName("--").isEmpty() && ChatLabels.tagName(null).isEmpty(), "Nothing left");
+        check(ChatLabels.tagName("a".repeat(31) + " b").equals("a".repeat(31)), "Trimmed to 32 without a trailing hyphen");
+        check(ChatLabels.tagName("İstanbul").equals("i-stanbul"), "Locale-independent lowercase");
+        check(ChatLabels.modelName("claude-sonnet-5-5").equals("Sonnet 5.5"), "Model label");
+        check(ChatLabels.modelName("gpt-5").equals("gpt-5"), "Other model shown as is");
+        java.util.List<String> models = java.util.List.of("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5");
+        check("claude-haiku-5-5".equals(ChatLabels.modelForFamily(models, "haiku")), "Family match");
+        check(ChatLabels.modelForFamily(models, "son") == null, "Whole family name only");
+        check(ChatLabels.modelForFamily(java.util.List.of(), "opus") == null, "No models offered");
+        check(ChatLabels.profileName("desktop").equals("Full access") && ChatLabels.profileName("x").equals("x"), "Profiles");
+        check(ChatLabels.apiAtLeast("1.1.0", "1.1.0") && ChatLabels.apiAtLeast("1.10.0", "1.2.0"), "Numeric compare");
+        check(ChatLabels.apiAtLeast("2.0.0-rc1", "1.1.0"), "Suffix ignored");
+        check(!ChatLabels.apiAtLeast("1.0.0", "1.1.0") && !ChatLabels.apiAtLeast(null, "1.1.0") && !ChatLabels.apiAtLeast("new", "1.1.0"),
+                "Older, missing or malformed");
         System.out.println("ConversationTest: " + assertions + " assertions passed; resume policy and answers");
     }
 }
