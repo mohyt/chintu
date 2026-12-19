@@ -1367,7 +1367,7 @@ class MainActivity : Activity() {
         speech.pause(); handler.removeCallbacks(listenAgain)
         val body = column(padding = 20)
         label(body, "A name you can say", 13f, muted)
-        val name = field(body, "Cobra Ubuntu", existing?.name ?: discoveredName, true); gap(body)
+        val name = field(body, "My computer", existing?.name ?: discoveredName, true); gap(body)
         val aliases = field(body, "Voice aliases, separated by commas", existing?.aliases.orEmpty(), true); gap(body)
         val url = field(body, "https://computer.tailnet.ts.net", existing?.url ?: discoveredUrl, true).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
