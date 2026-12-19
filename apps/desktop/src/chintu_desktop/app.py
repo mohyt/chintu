@@ -171,7 +171,9 @@ class DesktopApp:
         yield MenuItem("Show pairing QR", self._show_qr, enabled=state.daemon_running, default=True)
         yield MenuItem("Open pairing page in browser", self._open_pair_page, enabled=state.daemon_running)
         yield MenuItem("Open console", self._open_console, enabled=state.daemon_running)
-        yield MenuItem("Change Ataria settings\u2026" if self.engine.enabled() else "Set up Ataria\u2026", self._show_setup)
+        # A computer that shows another one's board is not offered a second Ataria.
+        if self.engine.enabled() or not remote.remote_file(self.layout).is_file():
+            yield MenuItem("Change Ataria settings\u2026" if self.engine.enabled() else "Set up Ataria\u2026", self._show_setup)
         dashboard = self._dashboard_title(state)
         if dashboard:
             yield MenuItem(dashboard, self._open_ataria)
