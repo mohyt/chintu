@@ -104,7 +104,7 @@ class AtariaSupervisor:
 
     def __init__(self, layout, listening=port_is_listening):
         self.layout = layout
-        self.log_path = Path(layout.home) / "ataria-engine.log"
+        self.log_path = Path(getattr(layout, "logs", layout.home)) / "ataria-engine.log"
         self._listening = listening
         self._process = None
         self._log = None
@@ -154,6 +154,7 @@ class AtariaSupervisor:
         command = self.command()
         with self._lock:
             self._close_log()
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
             self._log = open(self.log_path, "ab")
             self._log.write(("\n=== %s chintu-desktop start: %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"),
                              " ".join(shlex.quote(part) for part in command))).encode())

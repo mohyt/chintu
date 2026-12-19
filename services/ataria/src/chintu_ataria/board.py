@@ -226,11 +226,11 @@ class Merge:
                     LANE_RANK[e["lane"]], e["kind"] != "item", e["title"].lower())
 
         entries.sort(key=key)
-        p0 = 0
+        p0, limit = 0, (self.profile.get("engine") or {}).get("max_p0", 3)
         for e in entries:
             if e["group"] == "open" and e["p"] == "P0" and not e["nested"]:
                 p0 += 1
-                if p0 > 3:
+                if p0 > limit:
                     e["p"], e["capped"] = "P1", True
         entries.sort(key=key)
         return entries, errors
@@ -240,7 +240,10 @@ class Merge:
         today = today or now
         slot = slot or ("morning" if now.hour < 12 else "midday")
         entries, errors = self.build(today)
-        lanes = {lane: self.last_run(lane, today) for lane in okf.LANES + ["google", "interviews", "review"]}
+        jobs = self.profile.get("jobs") or {}
+        off = {"result": "off", "at": None, "sources_health": []}    # switched off in the profile: nothing to look at
+        lanes = {lane: off if jobs and not (jobs.get(lane) or {}).get("enabled") else self.last_run(lane, today)
+                 for lane in okf.LANES + ["google", "interviews", "review"]}
         c = counts_of(entries)
         front = {
             "type": "Ataria Today", "title": f"Ataria today {today:%Y-%m-%d}", "date": f"{today:%Y-%m-%d}",

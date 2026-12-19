@@ -45,6 +45,8 @@
             "enabled": {"type": "boolean"},
             "currency": {"type": "string", "pattern": "^[A-Z]{3}$"},
             "banks": {"$ref": "#/$defs/names"},
+            "monthly_budget": {"type": "number", "minimum": 0},
+            "budgets": {"type": "object", "description": "Monthly budget per category", "maxProperties": 60, "additionalProperties": {"type": "number", "minimum": 0}},
             "statements_folder": {"$ref": "#/$defs/short"}
           }
         },
@@ -54,6 +56,20 @@
           "properties": {
             "region_name": {"$ref": "#/$defs/short"},
             "region_tag": {"type": "string", "pattern": "^[a-z0-9-]{1,40}$"},
+            "habit": {"$ref": "#/$defs/short", "description": "The daily habit to tick in Your focus"},
+            "topics": {
+              "type": "array", "maxItems": 20,
+              "description": "Groups in the Growth view: items with this tag. `draft` offers the newest one as today's draft.",
+              "items": {
+                "type": "object", "required": ["name", "tag"],
+                "properties": {
+                  "name": {"$ref": "#/$defs/short"},
+                  "tag": {"type": "string", "pattern": "^[a-z0-9-]{1,40}$"},
+                  "draft": {"type": "boolean"},
+                  "instructions": {"$ref": "#/$defs/long"}
+                }
+              }
+            },
             "course": {
               "type": "object", "required": ["name", "lessons"],
               "properties": {
@@ -98,7 +114,11 @@
           "enabled": {"type": "boolean"},
           "agent": {"enum": ["codex", "claude"]},
           "model": {"type": ["string", "null"], "maxLength": 100},
-          "web_search": {"type": "boolean"}
+          "web_search": {"type": "boolean"},
+          "instructions": {"$ref": "#/$defs/long", "description": "Your own words added to this job's prompt"},
+          "slots": {"type": "array", "uniqueItems": true, "items": {"enum": ["morning", "midday"]}},
+          "minutes": {"type": "integer", "minimum": 1, "maximum": 180},
+          "connectors": {"type": "array", "maxItems": 20, "description": "Words in the names of the connectors this job may read, instead of the bundled ones", "items": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{3,60}$"}}
         }
       }
     },
@@ -107,7 +127,9 @@
       "properties": {
         "morning": {"$ref": "#/$defs/clock"},
         "midday": {"$ref": "#/$defs/clock"},
-        "catch_up": {"type": "boolean"}
+        "enabled": {"type": "boolean", "description": "Let this computer's engine run the jobs at these times"},
+        "catch_up": {"type": "boolean"},
+        "catch_up_hours": {"type": "number", "minimum": 0.1, "maximum": 24, "description": "How late a missed run may still start (default 6)"}
       }
     },
     "delivery": {
@@ -147,8 +169,17 @@
       "properties": {
         "state_dir": {"type": "string", "maxLength": 1024, "description": "Run reports, logs, locks and the outbox (default: an ataria folder beside this file)"},
         "layout": {"enum": ["vault", "data"], "description": "vault: content in the vault's sections (default); data: everything in state_dir"},
+        "folders": {
+          "type": "object",
+          "description": "Where each section lives inside the vault, instead of the bundled folder names",
+          "propertyNames": {"enum": ["work", "meetings", "finance", "ledger", "personal", "notes", "app", "inbox/google/personal", "inbox/google/finance", "inbox/whatsapp", "inbox/notes"]},
+          "additionalProperties": {"type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.\\.?(/|$))[^\\u0000\\\\]{1,200}$"}
+        },
         "port": {"type": "integer", "minimum": 1024, "maximum": 65535},
         "base": {"type": "string", "pattern": "^/[a-z0-9-]{1,40}$"},
+        "prompts_dir": {"type": "string", "maxLength": 1024, "description": "Your own versions of the bundled prompts, by the same file names (default: prompts in the state folder)"},
+        "parallel_jobs": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Jobs running at the same time (default 3)"},
+        "max_p0": {"type": "integer", "minimum": 1, "maximum": 20, "description": "How many P0 items the board shows before the rest become P1 (default 3)"},
         "token_sha256_file": {"type": "string", "maxLength": 1024, "description": "The SHA-256 of the gateway's engine token, one hex line"},
         "allowed_logins": {"$ref": "#/$defs/names"},
         "dashboard_url": {"type": "string", "pattern": "^https://", "maxLength": 1024}

@@ -19,7 +19,7 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(self.render("{{ work.clients | join }}"), "Northwind Bank, Contoso Telecom")
         self.assertEqual(self.render("{{ personal.family | names }}"), "Alex, Robin")
         self.assertEqual(self.render("{{ work.team | bullets }}"), "- Priya\n- Tom")
-        self.assertEqual(self.render("{{ schedule | json }}"), '{"morning": "07:00", "midday": "13:30", "catch_up": true}')
+        self.assertEqual(self.render("{{ schedule | json }}"), '{"morning": "07:00", "midday": "13:30", "enabled": true, "catch_up": true}')
         self.assertEqual(self.render("{{ATARIA_ROOT}}/data and {{UNSET}}", runtime={"ATARIA_ROOT": "/srv/a"}),
                          "/srv/a/data and {{UNSET}}")
 

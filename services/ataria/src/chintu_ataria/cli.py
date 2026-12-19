@@ -7,7 +7,10 @@
   chintu-ataria leaks [ROOT] [--deny FILE]
   chintu-ataria merge [--date YYYY-MM-DD] [--slot morning|midday] [--no-outbox]   build today's board
   chintu-ataria month-review                    the month-in-review message, once per lane and month
-  chintu-ataria serve [--port N]                the engine API and dashboard on loopback
+  chintu-ataria run [JOB ...] [--slot morning|midday] [--no-outbox]   run the jobs now, then merge
+  chintu-ataria prompt JOB [--slot S]           print the prompt a job would get
+  chintu-ataria schedule                        the schedule, its jobs and the last runs
+  chintu-ataria serve [--port N] [--no-schedule]   the engine API, the dashboard and the schedule
 """
 
 import argparse
@@ -47,6 +50,18 @@ def main(argv=None):
     serve = sub.add_parser("serve", help="serve the engine API and the dashboard on loopback")
     serve.add_argument("--profile")
     serve.add_argument("--port", type=int)
+    serve.add_argument("--no-schedule", action="store_true", help="do not run the scheduled jobs")
+    run = sub.add_parser("run", help="run the jobs now (all of the slot's, or the ones named), then merge")
+    run.add_argument("jobs", nargs="*", metavar="JOB")
+    run.add_argument("--slot", choices=["morning", "midday"])
+    run.add_argument("--no-outbox", action="store_true", help="write the board only, no messages")
+    run.add_argument("--profile")
+    prompt = sub.add_parser("prompt", help="print the prompt a job would get, without running it")
+    prompt.add_argument("job")
+    prompt.add_argument("--slot", choices=["morning", "midday"], default="morning")
+    prompt.add_argument("--profile")
+    schedule = sub.add_parser("schedule", help="show the schedule and the last runs")
+    schedule.add_argument("--profile")
     args = parser.parse_args(argv)
 
     try:
@@ -67,14 +82,29 @@ def main(argv=None):
             runtime = dict(item.split("=", 1) for item in args.set)
             sys.stdout.write(templates.render_file(args.template, value, runtime))
             return 0
-        if args.command in ("merge", "month-review", "serve"):
-            from . import board, server, vault
+        if args.command in ("merge", "month-review", "serve", "run", "prompt", "schedule"):
+            from . import board, runner, scheduler, server, vault
             path = Path(args.profile) if args.profile else profile.default_path()
             value = profile.load(path)
             v = vault.Vault(value, path)
+            say = lambda text: print(text, flush=True)
             if args.command == "serve":
-                server.serve(value, v, args.port)
+                if not args.no_schedule:
+                    scheduler.Scheduler(path, say=say).start()
+                server.serve(value, v, args.port, announce=say)
                 return 0
+            if args.command == "schedule":
+                print("\n".join(scheduler.Scheduler(path).status()))
+                return 0
+            if args.command in ("run", "prompt"):
+                jobs = runner.Runner(value, v, path.parent, say=say)
+                if args.command == "prompt":
+                    if args.job not in jobs.flow or args.job not in (value.get("jobs") or {}):
+                        raise profile.ProfileError(f"no job called {args.job} in ataria.json")
+                    sys.stdout.write(jobs.prompt(args.job, args.slot))
+                    return 0
+                reports = jobs.run(args.slot, args.jobs or None, outbox=not args.no_outbox)
+                return 1 if any(r["result"] == "failed" for r in reports.values()) else 0
             merger = board.Merge(value, v)
             if args.command == "month-review":
                 lanes = merger.month_review()
@@ -91,7 +121,7 @@ def main(argv=None):
             print(f"{leak.path}:{leak.line}: {leak.kind}: {leak.text}")
         print(f"{len(found)} possible personal values found" if found else "ok: no personal values found")
         return 1 if found else 0
-    except (profile.ProfileError, templates.TemplateError, OSError, EOFError, KeyboardInterrupt) as error:
+    except (ValueError, RuntimeError, OSError, EOFError, KeyboardInterrupt) as error:
         print(f"chintu-ataria: {error}", file=sys.stderr)
         return 2
 

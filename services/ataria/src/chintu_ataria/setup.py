@@ -252,8 +252,8 @@ def interview(current=None, ask=None):
     finance["enabled"] = p.yes("Should Ataria track your bank statements, bills and budget?", finance.get("enabled", False),
                                why="turns on the finance and ledger jobs")
     if finance["enabled"]:
-        finance["currency"] = p.ask("Currency (3 letters)", finance.get("currency", "INR" if owner["timezone"] == "Asia/Kolkata" else "USD"),
-                                    check=lambda v: None if len(v) == 3 and v.isalpha() and v.isupper() else "Use a code like INR or SGD.")
+        finance["currency"] = p.ask("Currency (3 letters)", finance.get("currency", "USD"),
+                                    check=lambda v: None if len(v) == 3 and v.isalpha() and v.isupper() else "Use a three-letter code such as USD or EUR.")
         finance["banks"] = p.items("Banks and cards", finance.get("banks", ()), why="to recognise statements and alerts")
         finance["statements_folder"] = p.ask("Folder where statements are saved", finance.get("statements_folder"),
                                              why="the finance job reads PDFs from here")
@@ -322,6 +322,8 @@ def interview(current=None, ask=None):
                                 why="the full refresh")
     schedule["midday"] = p.ask("Midday update (HH:MM)", schedule.get("midday", "13:30"), required=True, check=valid_clock,
                                why="what changed since the morning")
+    schedule["enabled"] = p.yes("Run the jobs on this computer at these times?", schedule.get("enabled", True),
+                                why="say no if another setup still runs them, so they never run twice")
     schedule["catch_up"] = p.yes("Run a missed step when the computer wakes up?", schedule.get("catch_up", True))
     out["schedule"] = schedule
 
@@ -468,6 +470,12 @@ def doctor(path=None, out=None, which=shutil.which, home=None):
         jobs = enabled_jobs(value)
         if not jobs:
             note("warn", "jobs", "no job is switched on; the board will be empty")
+        schedule = value.get("schedule") or {}
+        note("ok" if schedule.get("enabled") else "warn", "schedule",
+             f"jobs run at {schedule.get('morning', '07:00')} and {schedule.get('midday', '13:30')}" if schedule.get("enabled")
+             else "off; this computer runs the jobs only with: chintu-desktop ataria run")
+        if jobs.get("work") and (((value.get("work") or {}).get("sources") or {}).get("github") or {}).get("enabled"):
+            note("ok" if which("gh") else "warn", "github", "gh is installed" if which("gh") else "gh is not installed; pull requests are skipped")
         for agent in sorted({job["agent"] for job in jobs.values()}):
             users = ", ".join(sorted(name for name, job in jobs.items() if job["agent"] == agent))
             if not which(agent):

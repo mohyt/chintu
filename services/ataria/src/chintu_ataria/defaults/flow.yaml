@@ -1,0 +1,21 @@
+# The bundled flow: which jobs run in each slot, in what order, and what each may touch.
+# The profile switches jobs on or off and picks their agent; it cannot add commands or folders.
+#
+#   folder      the job's own folder (a logical path, see vault.py); the only place it writes
+#   reads       other folders it may read; names in capitals are prepared by the engine
+#   connectors  words the name of a connector must contain; only its reading tools are allowed
+#   web         may search the web (never together with connectors)
+#   after       jobs that must have finished first
+version: 1
+jobs:
+  google:     {folder: inbox/google, connectors: [gmail, google_calendar], slots: [morning, midday], minutes: 20}
+  work:       {folder: work, reads: [GITHUB], connectors: [microsoft, outlook, office, teams, sharepoint, atlassian, jira],
+               slots: [morning, midday], minutes: 30}
+  meetings:   {folder: meetings, connectors: [microsoft, outlook, office, teams], slots: [morning, midday], minutes: 25}
+  interviews: {folder: meetings, connectors: [microsoft, outlook, office, teams], slots: [morning], minutes: 20, after: [meetings]}
+  notes:      {folder: notes, reads: [NOTES], slots: [morning, midday], minutes: 15}
+  personal:   {folder: personal, reads: [inbox/google/personal, FEEDS], web: true, slots: [morning, midday], minutes: 25, after: [google]}
+  finance:    {folder: finance, reads: [inbox/google/finance, STATEMENTS], slots: [morning], minutes: 20, after: [google]}
+  ledger:     {folder: ledger, reads: [finance, STATEMENTS], slots: [morning], minutes: 20, after: [finance]}
+  review:     {folder: review, writes: [work, meetings, notes, personal, finance], slots: [morning, midday], minutes: 15,
+               after: [google, work, meetings, interviews, notes, personal, finance, ledger]}

@@ -54,7 +54,7 @@
     "ledger": {"enabled": true, "agent": "codex", "model": "gpt-6.1-sol", "web_search": false},
     "review": {"enabled": true, "agent": "codex", "model": "gpt-6.1-sol", "web_search": false}
   },
-  "schedule": {"morning": "07:00", "midday": "13:30", "catch_up": true},
+  "schedule": {"morning": "07:00", "midday": "13:30", "enabled": true, "catch_up": true},
   "delivery": {
     "phone": true,
     "recipients": [

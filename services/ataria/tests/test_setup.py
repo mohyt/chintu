@@ -42,7 +42,7 @@ def first_run_answers(vault, work=True, finance=True):
     answers += ["", "", "-", ""]                              # review: codex, no model, no web
     answers += [
         # schedule: a bad time is asked again
-        "7am", "07:00", "", "n",
+        "7am", "07:00", "", "y", "n",
         # delivery: phone; add Alex on WhatsApp for family, evening only (an unknown digest is dropped)
         "y", "y", "Alex", "whatsapp", "-", "family", "evening, weekly", "n",
         # secrets: one file reference, stop
@@ -97,7 +97,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(jobs["personal"], {"enabled": True, "agent": "codex", "model": "gpt-6.1-sol", "web_search": True})
         self.assertEqual(jobs["google"]["web_search"], False)
         self.assertEqual(jobs["review"], {"enabled": True, "agent": "codex", "model": None, "web_search": False})
-        self.assertEqual(saved["schedule"], {"morning": "07:00", "midday": "13:30", "catch_up": False})
+        self.assertEqual(saved["schedule"], {"morning": "07:00", "midday": "13:30", "enabled": True, "catch_up": False})
         self.assertEqual(saved["delivery"]["recipients"],
                          [{"name": "Alex", "channel": "whatsapp", "areas": ["family"], "digests": ["evening"]}])
         text = self.out.getvalue()
