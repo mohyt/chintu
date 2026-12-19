@@ -269,6 +269,12 @@ class FolderTests(_AppCase):
         self.assertEqual(self.opened, [self.app.layout.home])
         self.assertTrue(self.app.layout.home.is_dir())
 
+    def test_a_computer_connected_to_another_ataria_is_not_offered_a_second(self):
+        self.assertIn("Set up Ataria\u2026", _texts(self._menu()))
+        self.app.layout.home.mkdir(parents=True, exist_ok=True)
+        (self.app.layout.home / "ataria-remote.json").write_text("{}")
+        self.assertNotIn("Set up Ataria\u2026", _texts(self._menu()))
+
     def test_installed_layout_starts_the_daemon_with_the_tray(self):
         with tempfile.TemporaryDirectory() as home:
             layout = Layout("bundle", Path(home), ("/app/Chintu", "gateway"), Path("/app/contracts/openapi.json"))

@@ -335,20 +335,30 @@ start_tray() {
   esac
 }
 
+# This computer only shows the board of the one that runs Ataria.
+ataria_elsewhere() {
+  [ -z "${CHINTU_ATARIA_PROFILE:-}" ] || die "--ataria-profile and --no-ataria-runtime contradict each other"
+  [ ! -f "$PROFILE" ] || warn "$PROFILE exists, so Ataria can also run here; remove it if another computer runs Ataria"
+  if [ -f "$(dirname "$PROFILE")/ataria-remote.json" ]; then
+    say "This computer shows the Ataria dashboard of the computer it is connected to (tray: Open Ataria dashboard)"
+  else
+    say "Ataria runs on another computer. To show its dashboard here, run this here (replace that-computer):"
+    say "  ssh that-computer chintu-desktop pairing-code | $APP_BIN ataria connect -"
+  fi
+}
+
 # Ataria, the daily board: use a profile you name, keep an existing one, or ask the setup questions.
 # Whenever a profile exists the questions are never asked; `chintu-desktop ataria init` edits it later.
 setup_ataria() {
   local cli="$APP_BIN"
   [ -x "$cli" ] || { warn "cannot find $cli; skipping Ataria"; return 0; }
+  # A computer already connected to the one that runs Ataria is not asked again.
+  if [ ! -f "$PROFILE" ] && [ -z "${CHINTU_ATARIA:-}${CHINTU_ATARIA_PROFILE:-}" ] \
+     && [ -f "$(dirname "$PROFILE")/ataria-remote.json" ]; then
+    CHINTU_ATARIA_RUNTIME=0
+  fi
   if [ "${CHINTU_ATARIA_RUNTIME:-1}" = 0 ]; then
-    [ -z "${CHINTU_ATARIA_PROFILE:-}" ] || die "--ataria-profile and --no-ataria-runtime contradict each other"
-    [ ! -f "$PROFILE" ] || warn "$PROFILE exists, so Ataria can also run here; remove it if another computer runs Ataria"
-    if [ -f "$(dirname "$PROFILE")/ataria-remote.json" ]; then
-      say "This computer shows the Ataria dashboard of the computer it is connected to (tray: Open Ataria dashboard)"
-    else
-      say "Ataria runs on another computer. To show its dashboard here, run this here (replace that-computer):"
-      say "  ssh that-computer chintu-desktop pairing-code | chintu-desktop ataria connect -"
-    fi
+    ataria_elsewhere
     return 0
   fi
   if [ -n "${CHINTU_ATARIA_PROFILE:-}" ]; then
@@ -373,10 +383,24 @@ setup_ataria() {
   local want="${CHINTU_ATARIA:-}"
   if [ -z "$want" ]; then
     if [ -r /dev/tty ] && [ -w /dev/tty ]; then
-      printf '\nAtaria builds a daily board from your mail, calendar, work and news, and shows it in the\nChintu phone app. Set it up now? It asks about you, your personal life, your work (optional) and which agent runs each job. [y/N]: ' > /dev/tty
+      cat > /dev/tty <<'ASK'
+
+Ataria builds a daily board from your mail, calendar, work and news, and shows it in the
+Chintu phone app. Only one of your computers should run it.
+
+  1  Run Ataria on this computer (asks about you, your life and work, and which agents to use)
+  2  Ataria runs on another computer; only show its board here
+  3  Not now
+
+ASK
+      printf 'Choose 1, 2 or 3 [3]: ' > /dev/tty
       local answer=""
       read -r answer < /dev/tty || true
-      case "$answer" in [Yy]*) want=1 ;; *) want=0 ;; esac
+      case "$answer" in
+        1) want=1 ;;
+        2) ataria_elsewhere; return 0 ;;
+        *) want=0 ;;
+      esac
     else
       want=0
     fi

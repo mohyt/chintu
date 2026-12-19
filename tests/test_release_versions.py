@@ -1,7 +1,10 @@
 """The one version in VERSION, spelt the way each package format wants it, and the installer's choices."""
 
+import os
+import pty
 import re
 import subprocess
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
@@ -83,6 +86,48 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             sh("OS=Linux ARCH=amd64; WORK=$(mktemp -d); f=$WORK/other.deb; : > $f; CHINTU_PACKAGE=$f; package_from_file")
 
+    def ask(self, answer, connected=False):
+        """Run setup_ataria on a terminal of its own. Returns (was the question asked, output)."""
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            (home / "cli").write_text('#!/bin/sh\necho "CALLED $*"\n')
+            (home / "cli").chmod(0o755)
+            if connected:
+                (home / "ataria-remote.json").write_text("{}")
+            pid, terminal = pty.fork()
+            if pid == 0:
+                os.chdir(ROOT)
+                for name in ("CHINTU_ATARIA", "CHINTU_ATARIA_PROFILE", "CHINTU_ATARIA_RUNTIME"):
+                    os.environ.pop(name, None)
+                os.environ["CHINTU_INSTALL_SOURCED"] = "1"
+                os.execvp("bash", ["bash", "-c", f". ./install.sh; APP_BIN={home}/cli; PROFILE={home}/ataria.json; setup_ataria"])
+            output, asked = b"", False
+            while True:
+                try:
+                    chunk = os.read(terminal, 4096)
+                except OSError:     # Linux reports the closed terminal this way
+                    break
+                if not chunk:
+                    break
+                output += chunk
+                if b"[3]: " in output and not asked:
+                    asked = True
+                    os.write(terminal, answer.encode() + b"\n")
+            os.close(terminal)
+            self.assertEqual(os.waitpid(pid, 0)[1], 0)
+            return asked, output.decode()
+
+    def test_asks_which_computer_runs_ataria(self):
+        self.assertIn("CALLED ataria init", self.ask("1")[1])
+        elsewhere = self.ask("2")[1]
+        self.assertIn("ataria connect -", elsewhere)
+        self.assertNotIn("CALLED", elsewhere)
+        self.assertNotIn("CALLED", self.ask("")[1])
+        # Already connected to the one that runs it: not asked again.
+        asked, output = self.ask("1", connected=True)
+        self.assertFalse(asked)
+        self.assertNotIn("CALLED", output)
+
     def test_an_existing_or_given_profile_means_no_questions(self):
         # A fake chintu-desktop records what the installer asked it to do.
         script = ("T=$(mktemp -d); APP_BIN=$T/cli; printf '#!/bin/sh\\necho \"$*\" >> %s/calls\\n' $T > $APP_BIN; "
@@ -106,7 +151,7 @@ class InstallerTests(unittest.TestCase):
         script = ("T=$(mktemp -d); APP_BIN=$T/cli; printf '#!/bin/sh\\necho \"$*\" >> %s/calls\\n' $T > $APP_BIN; "
                   "chmod +x $APP_BIN; PROFILE=$T/home/ataria.json; CHINTU_ATARIA_RUNTIME=0; ")
         out = sh(script + "CHINTU_ATARIA=1; setup_ataria; [ -f $T/calls ] && cat $T/calls || echo none")
-        self.assertIn("pairing-code | chintu-desktop ataria connect -", out)
+        self.assertIn("/cli ataria connect -", out)
         self.assertTrue(out.endswith("none"))
         out = sh(script + "mkdir -p $T/home; echo '{}' > $T/home/ataria-remote.json; setup_ataria")
         self.assertIn("Open Ataria dashboard", out)
