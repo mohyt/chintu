@@ -87,6 +87,7 @@ class DesktopApp:
         self.tailscale_binary = tailscale.find_binary()
         self._poll_count = 0
         self._qr_process = None
+        self._setup_process = None
         self._lock = threading.Lock()
         self.notice = getattr(args, "port_notice", None)  # last action result, shown as a menu line
         self.no_daemon = bool(getattr(args, "no_daemon", False))
@@ -170,6 +171,7 @@ class DesktopApp:
         yield MenuItem("Show pairing QR", self._show_qr, enabled=state.daemon_running, default=True)
         yield MenuItem("Open pairing page in browser", self._open_pair_page, enabled=state.daemon_running)
         yield MenuItem("Open console", self._open_console, enabled=state.daemon_running)
+        yield MenuItem("Change Ataria settings\u2026" if self.engine.enabled() else "Set up Ataria\u2026", self._show_setup)
         dashboard = self._dashboard_title(state)
         if dashboard:
             yield MenuItem(dashboard, self._open_ataria)
@@ -439,6 +441,17 @@ class DesktopApp:
             except OSError as error:
                 self._say("Could not open the pairing window: %s" % error)
 
+    def _show_setup(self, icon, item):
+        with self._lock:
+            if self._setup_process is not None and self._setup_process.poll() is None:
+                self._say("The Ataria setup window is already open.")
+                return
+            command = window_command(self.layout, self.port, "setup-window")
+            try:
+                self._setup_process = subprocess.Popen(command, cwd=str(self.layout.home), stdin=subprocess.DEVNULL)
+            except OSError as error:
+                self._say("Could not open the Ataria setup: %s" % error)
+
     def _open_pair_page(self, icon, item):
         # Built here from the port and the layout's local.secret; a URL from the server is never trusted.
         try:
@@ -545,7 +558,11 @@ def is_frozen():
 
 
 def qr_window_command(layout, port, frozen=None, executable=None):
-    """The child process that shows the pairing window, resolving the same layout as the tray."""
+    return window_command(layout, port, "qr-window", frozen, executable)
+
+
+def window_command(layout, port, window, frozen=None, executable=None):
+    """The child process that shows a window, resolving the same layout as the tray."""
     frozen = is_frozen() if frozen is None else frozen
     executable = executable or sys.executable
     command = [executable] if frozen else [executable, "-m", "chintu_desktop.app"]
@@ -554,7 +571,7 @@ def qr_window_command(layout, port, frozen=None, executable=None):
         command += ["--repo", str(layout.repo)]
     if layout.owns_config:
         command += ["--home", str(layout.home)]
-    return command + ["qr-window"]
+    return command + [window]
 
 
 def _shared_options(parser, defaults):
@@ -593,6 +610,7 @@ def build_parser():
     for name, help_text in (("run", "show the tray icon (default)"),
                             ("status", "print one status snapshot as JSON and exit (no tray)"),
                             ("qr-window", "open the pairing QR window on its own (used by the tray)"),
+                            ("setup-window", "open the Ataria setup window on its own (used by the tray)"),
                             ("pairing-code", "print a one-time code that pairs another computer with this one "
                                              "(for `chintu-desktop ataria connect` there)"),
                             ("init", "create the Chintu folder and its default gateway.local.json when missing, "
@@ -800,6 +818,13 @@ def main(argv=None):
     if command == "uninstall-autostart":
         target, removed = autostart.uninstall()
         print("Removed %s" % target if removed else "Nothing to remove at %s" % target)
+        return 0
+    if command == "setup-window":
+        if not _display_available():
+            print("chintu-desktop: no display available; use `chintu-desktop ataria init`.", file=sys.stderr)
+            return 2
+        from . import engine, setup_window
+        setup_window.show_window(engine.profile_path(args.layout))
         return 0
     if command == "qr-window":
         if not _display_available():
