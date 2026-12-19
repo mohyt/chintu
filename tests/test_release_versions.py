@@ -128,6 +128,51 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(asked)
         self.assertNotIn("CALLED", output)
 
+    def test_first_install_asks_for_the_folder_and_uses_the_answer(self):
+        # The fake `setup` records a folder, as the real one does, and the installer then looks there.
+        # The last line reports PROFILE; `: < /dev/tty` fails without a terminal, so this needs one.
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            (home / "cli").write_text('#!/bin/sh\n[ "$2" = --help ] && exit 0\nmkdir -p "$HOME/.config/chintu"\n'
+                                      'echo "$HOME/my chintu" > "$HOME/.config/chintu/home"\necho ASKED\n')
+            (home / "cli").chmod(0o755)
+            script = ("CHINTU_INSTALL_SOURCED=1 . ./install.sh; APP_BIN=$HOME/cli; DEFAULT_PROFILE=$HOME/default/ataria.json; "
+                      "PROFILE=$DEFAULT_PROFILE; setup_chintu; echo \"PROFILE=$PROFILE\"")
+
+            def run(**extra):
+                pid, terminal = pty.fork()
+                if pid == 0:
+                    os.chdir(ROOT)
+                    for name in ("CHINTU_HOME", "CHINTU_SETUP"):
+                        os.environ.pop(name, None)
+                    os.environ.update(HOME=folder, **extra)
+                    os.execvp("bash", ["bash", "-c", script])
+                output = b""
+                while True:
+                    try:
+                        chunk = os.read(terminal, 4096)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    output += chunk
+                os.close(terminal)
+                self.assertEqual(os.waitpid(pid, 0)[1], 0)
+                return output.decode()
+
+            skipped = run(CHINTU_SETUP="0")
+            self.assertNotIn("ASKED", skipped)
+            self.assertIn("PROFILE=%s/default/ataria.json" % folder, skipped)
+            asked = run(CHINTU_HOME=folder + "/from-shell")
+            self.assertIn("ASKED", asked)
+            self.assertIn("PROFILE=%s/my chintu/ataria.json" % folder, asked)
+            # Configured now: an upgrade finds the recorded folder and asks nothing.
+            (home / "my chintu").mkdir()
+            (home / "my chintu" / "gateway.local.json").write_text("{}")
+            again = run()
+            self.assertNotIn("ASKED", again)
+            self.assertIn("PROFILE=%s/my chintu/ataria.json" % folder, again)
+
     def test_an_existing_or_given_profile_means_no_questions(self):
         # A fake chintu-desktop records what the installer asked it to do.
         script = ("T=$(mktemp -d); APP_BIN=$T/cli; printf '#!/bin/sh\\necho \"$*\" >> %s/calls\\n' $T > $APP_BIN; "

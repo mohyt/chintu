@@ -1,0 +1,106 @@
+import json
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+
+from chintu_desktop import full_access, setup_questions
+from chintu_desktop.layout import Layout, data_home
+
+from chintu_gateway.config import load_config
+
+CONTRACT = Path(__file__).resolve().parents[3] / "contracts" / "openapi.json"
+
+
+class SetupTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name).resolve()
+        self.env = {"HOME": str(self.home)}
+        self.code = self.home / "Code Work"
+        self.code.mkdir()
+        self.said = []
+
+    def layout(self):
+        return Layout("installed", data_home(env=self.env, platform="linux"), ("/opt/chintu/venv/bin/chintu-gateway",), CONTRACT)
+
+    def run_setup(self, answers, **kwargs):
+        """Answer the questions whose text contains each key; Enter for every other one."""
+        def ask(prompt):
+            for key, value in answers.items():
+                if key in prompt:
+                    if isinstance(value, list):
+                        value = value.pop(0)
+                    if isinstance(value, type):
+                        raise value
+                    return value
+            return ""
+        return setup_questions.run(self.layout(), env=self.env, ask=ask, say=self.said.append, platform="linux", **kwargs)
+
+    def test_answers_become_a_config_the_gateway_accepts(self):
+        vault, chosen, logins = self.home / "vault", self.home / "My Chintu", []
+        layout = self.run_setup({"CHINTU_HOME": "~/My Chintu", "DATA_HOME": "~/vault", "Folders the agent": str(self.code),
+                                 "Choose": ["1", "2"], "Full access": "y", "Days a": ["0", "90"]}, login_item=logins.append)
+        self.assertEqual(layout.home, chosen)
+        self.assertEqual(logins, [layout])
+        self.assertTrue(vault.is_dir())
+        self.assertEqual(stat.S_IMODE(layout.config.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(chosen.stat().st_mode), 0o700)
+        config = json.loads(layout.config.read_text())
+        self.assertNotIn("notes_dir", config)  # so the gateway uses the vault's inbox
+        self.assertEqual(config["token_ttl_days"], 90)
+        self.assertTrue(full_access.status(config))
+        self.assertEqual([(p["project_id"], p["path"]) for p in config["projects"]], [("code-work", str(self.code))])
+        load_config(layout.config, CONTRACT)
+        self.assertEqual((self.home / ".config/ataria/data.env").read_text(), "DATA_HOME=%s\n" % vault)
+        # Found again without CHINTU_HOME, and CHINTU_HOME still wins.
+        self.assertEqual(data_home(env=self.env, platform="linux"), chosen)
+        self.assertEqual(data_home(env=dict(self.env, CHINTU_HOME="/else"), platform="linux"), Path("/else").resolve())
+
+    def test_pressing_enter_keeps_the_defaults_and_full_access_off(self):
+        layout = self.run_setup({"Folders the agent": str(self.code)})
+        config = json.loads(layout.config.read_text())
+        self.assertEqual(layout.home, self.home / ".local/share/chintu")
+        self.assertFalse(full_access.status(config))
+        self.assertEqual(config["projects"][0]["execution_profiles"], ["inspect", "develop"])
+        self.assertEqual(config["notes_dir"], "notes")
+        self.assertFalse((self.home / ".config").exists())
+        load_config(layout.config, CONTRACT)
+
+    def test_nothing_is_written_before_confirmation(self):
+        for answer in ("n", EOFError, KeyboardInterrupt):
+            with self.subTest(answer=answer), self.assertRaises(setup_questions.Cancelled):
+                self.run_setup({"CHINTU_HOME": "~/new", "DATA_HOME": "~/vault", "Folders the agent": str(self.code), "Save these": answer})
+        self.assertEqual([path.name for path in self.home.iterdir()], ["Code Work"])
+
+    def test_running_again_keeps_ids_other_settings_and_other_lines(self):
+        layout = self.run_setup({"Folders the agent": str(self.code)})
+        config = json.loads(layout.config.read_text())
+        config["queue_limit"] = 7
+        config["projects"][0].update(project_id="mine", display_name="Mine")
+        layout.config.write_text(json.dumps(config))
+        self.run_setup({})
+        self.assertEqual(json.loads(layout.config.read_text()), config)
+        env_file = self.home / ".config/ataria/data.env"
+        env_file.parent.mkdir(parents=True)
+        env_file.write_text("OTHER=1\nDATA_HOME=%s\n" % self.code)
+        other = self.home / "other"
+        other.mkdir()
+        self.run_setup({"DATA_HOME": "none", "Folders the agent": "%s, %s" % (self.code, other), "Choose": ["1"]})
+        saved = json.loads(layout.config.read_text())
+        self.assertEqual([p["project_id"] for p in saved["projects"]], ["mine", "other"])
+        self.assertEqual([p["execution_profiles"] for p in saved["projects"]], [["inspect"], ["inspect"]])
+        self.assertEqual(saved["queue_limit"], 7)
+        self.assertEqual(env_file.read_text(), "OTHER=1\n")
+
+    def test_refuses_the_home_folder_relative_paths_and_a_checkout(self):
+        self.run_setup({"CHINTU_HOME": ["~", "relative", "~/ok"], "Folders the agent": ["/no/such/folder", str(self.code)]})
+        self.assertEqual(data_home(env=self.env, platform="linux"), self.home / "ok")
+        self.assertIn("Not a folder: /no/such/folder", self.said)
+        with self.assertRaises(ValueError):
+            setup_questions.run(Layout.for_repo(self.home), env=self.env, ask=lambda _: "", say=self.said.append)
+
+
+if __name__ == "__main__":
+    unittest.main()
