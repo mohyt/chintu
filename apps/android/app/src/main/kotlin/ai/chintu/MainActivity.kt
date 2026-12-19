@@ -604,6 +604,8 @@ class MainActivity : Activity() {
         gap(settings, 8)
         label(settings, "CHINTU · Conversational Hands-free Interface to Networked Terminals & Utilities", 12f, muted).apply { gravity = Gravity.CENTER; letterSpacing = .02f }
         label(settings, "Your voice. Your computers.", 12f, muted).apply { gravity = Gravity.CENTER }
+        gap(settings, 8)
+        button(settings, "Open-source licences") { showLicences() }
         gap(settings, 16)
         setContentView(root)
     }
@@ -2037,6 +2039,12 @@ class MainActivity : Activity() {
                 renderChat(); showStatus("Asked ${selectedComputer?.name ?: "the computer"} to stop that request.")
             }
         }
+    }
+    private fun showLicences() {
+        val text = try { assets.open("licenses.txt").bufferedReader().use { it.readText() } } catch (_: java.io.IOException) { return }
+        val body = column(null, 20)
+        label(body, text, 12f, muted).setTextIsSelectable(true)
+        openOverlay("Open-source licences", android.widget.ScrollView(this).apply { addView(body) })
     }
     /** A sheet over the chat (chats list, new chat, tools); voice pauses while it is open. */
     private fun openOverlay(title: String, body: View): android.app.Dialog {

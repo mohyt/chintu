@@ -15,6 +15,7 @@ time travels as data: the shared contract, the autostart templates, jsonschema's
 format metadata and the Claude Code CLI the claude-agent-sdk package ships.
 """
 
+import importlib.metadata
 import importlib.util
 import os
 import sys
@@ -68,6 +69,16 @@ for distribution in ("claude-agent-sdk", "mcp", "fastapi", "starlette", "uvicorn
         datas += copy_metadata(distribution)
     except Exception:  # noqa: BLE001 - metadata is a convenience for importlib.metadata.version() lookups
         pass
+
+# The licence of everything in the bundle, in Contents/Resources/licenses/<package>/.
+datas.append((str(ROOT / "LICENSE"), "licenses/chintu"))
+for distribution in importlib.metadata.distributions():
+    for file in distribution.files or ():
+        if file.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "AUTHORS")) and ".dist-info" in str(file):
+            datas.append((str(file.locate()), "licenses/" + distribution.metadata["Name"].lower()))
+python_licence = Path(sys.base_prefix) / "lib" / ("python%d.%d" % sys.version_info[:2]) / "LICENSE.txt"
+if python_licence.is_file():
+    datas.append((str(python_licence), "licenses/python"))
 
 hiddenimports = (
     collect_submodules("chintu_desktop")
