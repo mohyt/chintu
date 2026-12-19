@@ -19,7 +19,7 @@ from pathlib import Path
 
 import yaml
 
-from . import board, sources, templates, vault as okf
+from . import board, delivery, sources, templates, vault as okf
 
 SLOTS = ("morning", "midday")
 RESULTS = ("ok", "partial", "failed")
@@ -243,4 +243,9 @@ class Runner:
             if outbox and slot == "morning":
                 merger.month_review()
             self.say(f"merge: {self.v.logical(out)} · {front['summary']}")
+        if outbox:
+            try:
+                delivery.Delivery(self.profile, self.v, self.say).send()
+            except Exception as error:     # the board is written; a message must never undo a run
+                self.say(f"delivery: {type(error).__name__}: {error}")
         return reports

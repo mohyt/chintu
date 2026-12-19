@@ -127,6 +127,7 @@
       "properties": {
         "morning": {"$ref": "#/$defs/clock"},
         "midday": {"$ref": "#/$defs/clock"},
+        "evening": {"$ref": "#/$defs/clock", "description": "The evening digest (default 20:00); no jobs run"},
         "enabled": {"type": "boolean", "description": "Let this computer's engine run the jobs at these times"},
         "catch_up": {"type": "boolean"},
         "catch_up_hours": {"type": "number", "minimum": 0.1, "maximum": 24, "description": "How late a missed run may still start (default 6)"}
@@ -135,6 +136,26 @@
     "delivery": {
       "type": "object",
       "properties": {
+        "enabled": {"type": "boolean", "description": "Send the digests by WhatsApp and email from this computer (default false)"},
+        "max_age_hours": {"type": "number", "minimum": 0.1, "maximum": 24, "description": "How late a digest may still be sent (default 6)"},
+        "email": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "host": {"$ref": "#/$defs/short"},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "security": {"enum": ["starttls", "ssl"]},
+            "username": {"$ref": "#/$defs/short"},
+            "from": {"$ref": "#/$defs/short"},
+            "secret": {"$ref": "#/$defs/short", "description": "The name in `secrets` of the mail password"}
+          }
+        },
+        "whatsapp": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "url": {"type": "string", "pattern": "^http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]{1,5})?/[A-Za-z0-9/_-]*$", "description": "The bridge on this computer (default http://127.0.0.1:8790/send)"},
+            "secret": {"$ref": "#/$defs/short", "description": "The name in `secrets` of the bridge token"}
+          }
+        },
         "phone": {"type": "boolean"},
         "recipients": {
           "type": "array", "maxItems": 20,

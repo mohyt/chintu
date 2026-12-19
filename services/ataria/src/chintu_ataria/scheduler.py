@@ -12,12 +12,19 @@ import threading
 from contextlib import closing
 from datetime import timedelta
 
-from . import profile as profiles, vault
+from . import delivery, profile as profiles, vault
 from .runner import SLOTS, Busy, Runner
 
 ON_TIME = timedelta(minutes=10)
 CATCH_UP_HOURS = 6
-DEFAULTS = {"morning": "07:00", "midday": "13:30"}
+DEFAULTS = {"morning": "07:00", "midday": "13:30", "evening": "20:00"}
+
+
+def slots_of(value):
+    """The day's slots. The evening one runs no jobs: it rebuilds the board for those who get an evening digest."""
+    delivery = value.get("delivery") or {}
+    evening = delivery.get("enabled") and any("evening" in (r.get("digests") or []) for r in delivery.get("recipients") or [])
+    return SLOTS + (("evening",) if evening else ())
 
 
 class Scheduler:
@@ -45,7 +52,7 @@ class Scheduler:
         schedule = value.get("schedule") or {}
         if not schedule.get("enabled"):
             return None
-        passed = [(self.slot_time(value, slot, now), slot) for slot in SLOTS if self.slot_time(value, slot, now) <= now]
+        passed = [(self.slot_time(value, slot, now), slot) for slot in slots_of(value) if self.slot_time(value, slot, now) <= now]
         if not passed:
             return None
         at, slot = max(passed)
@@ -67,6 +74,7 @@ class Scheduler:
         now = self.clock() if self.clock else v.now()
         slot = self.due(value, v, now)
         if slot is None:
+            self.resend(value, v)
             return None
         day = f"{now:%Y-%m-%d}"
         with closing(self._open(v)) as db, db:
@@ -86,6 +94,11 @@ class Scheduler:
         self.say(f"schedule: {slot} run {result}")
         return slot
 
+    def resend(self, value, v):
+        """Between runs: messages that could not go out earlier."""
+        if (value.get("schedule") or {}).get("enabled"):
+            delivery.Delivery(value, v, self.say).send()
+
     def status(self):
         value = profiles.load(self.path)
         v = vault.Vault(value, self.path)
@@ -93,8 +106,9 @@ class Scheduler:
         schedule = value.get("schedule") or {}
         lines = ["schedule: " + ("on" if schedule.get("enabled") else "off (set schedule.enabled, or run: chintu-desktop ataria init)")]
         runner = self.make_runner(value, v)
-        for slot in SLOTS:
-            lines.append(f"{slot} {self.slot_time(value, slot, now):%H:%M}: {', '.join(runner.enabled(slot)) or 'no jobs'}")
+        for slot in slots_of(value):
+            jobs = "the evening digest" if slot == "evening" else ", ".join(runner.enabled(slot)) or "no jobs"
+            lines.append(f"{slot} {self.slot_time(value, slot, now):%H:%M}: {jobs}")
         with closing(self._open(v)) as db:
             for day, slot, started, _, result in db.execute("SELECT * FROM slots ORDER BY started_at DESC LIMIT 6"):
                 lines.append(f"{day} {slot}: {result} (started {started[11:16]})")

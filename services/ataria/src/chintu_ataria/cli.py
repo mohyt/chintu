@@ -10,6 +10,7 @@
   chintu-ataria run [JOB ...] [--slot morning|midday] [--no-outbox]   run the jobs now, then merge
   chintu-ataria prompt JOB [--slot S]           print the prompt a job would get
   chintu-ataria schedule                        the schedule, its jobs and the last runs
+  chintu-ataria send [--test NAME | --status]   send the waiting digests again, or one test message
   chintu-ataria serve [--port N] [--no-schedule]   the engine API, the dashboard and the schedule
 """
 
@@ -62,6 +63,10 @@ def main(argv=None):
     prompt.add_argument("--profile")
     schedule = sub.add_parser("schedule", help="show the schedule and the last runs")
     schedule.add_argument("--profile")
+    send = sub.add_parser("send", help="send today's waiting digests, retrying the ones that failed")
+    send.add_argument("--test", metavar="NAME", help="send this recipient one short test message")
+    send.add_argument("--status", action="store_true", help="show the last messages, without sending")
+    send.add_argument("--profile")
     args = parser.parse_args(argv)
 
     try:
@@ -82,8 +87,8 @@ def main(argv=None):
             runtime = dict(item.split("=", 1) for item in args.set)
             sys.stdout.write(templates.render_file(args.template, value, runtime))
             return 0
-        if args.command in ("merge", "month-review", "serve", "run", "prompt", "schedule"):
-            from . import board, runner, scheduler, server, vault
+        if args.command in ("merge", "month-review", "serve", "run", "prompt", "schedule", "send"):
+            from . import board, delivery, runner, scheduler, server, vault
             path = Path(args.profile) if args.profile else profile.default_path()
             value = profile.load(path)
             v = vault.Vault(value, path)
@@ -96,6 +101,19 @@ def main(argv=None):
             if args.command == "schedule":
                 print("\n".join(scheduler.Scheduler(path).status()))
                 return 0
+            if args.command == "send":
+                post = delivery.Delivery(value, v, say)
+                if args.test:
+                    post.test(args.test)
+                    return 0
+                if args.status:
+                    print("\n".join(post.status()))
+                    return 0
+                if not (value.get("delivery") or {}).get("enabled"):
+                    raise ValueError("sending is off; switch it on with: chintu-desktop ataria init")
+                results = post.send(again=True)
+                print(f"{sum(r == 'sent' for r in results.values())} sent" if results else "nothing is waiting")
+                return 1 if set(results.values()) - {"sent"} else 0
             if args.command in ("run", "prompt"):
                 jobs = runner.Runner(value, v, path.parent, say=say)
                 if args.command == "prompt":
