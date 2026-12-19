@@ -159,8 +159,7 @@ verify() {  # verify <release.json> <file>
     expected="$(awk -v f="$ASSET" '$2 == f || $2 == "*" f { print $1 }' "$WORK/SHA256SUMS")"
   fi
   if [ -z "$expected" ]; then
-    warn "release $TAG publishes no checksum for $ASSET; skipping verification"
-    return
+    die "release $TAG publishes no checksum for $ASSET, so it cannot be verified; nothing was installed"
   fi
   if command -v sha256sum > /dev/null 2>&1; then
     actual="$(sha256sum "$2" | awk '{print $1}')"
