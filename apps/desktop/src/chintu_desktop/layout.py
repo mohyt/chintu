@@ -12,7 +12,8 @@
   to the per-user Chintu folder.
 
 The per-user Chintu folder is `CHINTU_HOME` (or `--home`) when set, which may be
-any folder and also replaces `<repo>/var` in a checkout; else
+any folder and also replaces `<repo>/var` in a checkout; else the folder recorded
+in `~/.config/chintu/home` by `chintu-desktop setup` (not used in a checkout); else
 `~/Library/Application Support/Chintu` on macOS and `$XDG_DATA_HOME/chintu`
 (default `~/.local/share/chintu`) elsewhere. It is created owner-only (0700) on
 first use because it holds the local secret and the operator config:
@@ -263,11 +264,25 @@ def default_config(layout):
     }
 
 
-def data_home(home=None, env=None, platform=None):
-    """The per-user Chintu folder for the bundle and installed layouts."""
+def home_file(env=None):
+    """Where `chintu-desktop setup` records a Chintu folder other than the default one."""
+    env = os.environ if env is None else env
+    return Path(env.get("HOME") or Path.home()) / ".config" / "chintu" / "home"
+
+
+def data_home(home=None, env=None, platform=None, remembered=True):
+    """The per-user Chintu folder for the bundle and installed layouts.
+
+    `--home`, then CHINTU_HOME, then the recorded folder, then the platform's default.
+    """
     env = os.environ if env is None else env
     platform = platform or sys.platform
     chosen = home or env.get(HOME_ENV)
+    if not chosen and remembered:
+        try:
+            chosen = home_file(env).read_text().strip()
+        except (OSError, ValueError):
+            chosen = None
     if chosen:
         return Path(chosen).expanduser().resolve()
     user_home = Path(env.get("HOME") or Path.home())

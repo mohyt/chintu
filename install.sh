@@ -11,6 +11,7 @@
 #   --pre                  newest release, test releases included    CHINTU_PRE=1
 #   --file PATH            install a package you already have        CHINTU_PACKAGE
 #   --force                reinstall the same version, or downgrade  CHINTU_FORCE=1
+#   --no-setup             skip the questions, use the defaults      CHINTU_SETUP=0
 #   --ataria / --no-ataria set up Ataria now / skip the question     CHINTU_ATARIA=1|0
 #   --ataria-profile PATH  use this ataria.json; no setup questions   CHINTU_ATARIA_PROFILE
 #   --no-ataria-runtime    Ataria runs on another computer; this one  CHINTU_ATARIA_RUNTIME=0
@@ -37,10 +38,11 @@ usage() {
 Install or upgrade Chintu (and its Ataria daily board).
 
   install.sh [--version X.Y.Z[-rcN] | --pre | --file PATH] [--force]
-             [--ataria | --no-ataria | --ataria-profile PATH | --no-ataria-runtime] [--no-start]
+             [--ataria | --no-ataria | --ataria-profile PATH | --no-ataria-runtime] [--no-setup] [--no-start]
 
   --version   install that release            --pre        newest release, test releases included
   --file      install a package you have      --force      reinstall the same version, or downgrade
+  --no-setup  skip the setup questions and use the defaults (chintu-desktop setup asks them later)
   --ataria    set up Ataria now               --no-ataria  skip the Ataria question
   --ataria-profile PATH   use an ataria.json you already have; no setup questions
   --no-ataria-runtime     Ataria runs on another computer: no profile here, just its dashboard
@@ -122,13 +124,15 @@ detect_platform() {
         *) warn "packages are tested on Ubuntu 24.04 and 26.04 and Debian 13; this is $pretty" ;;
       esac
       APP_BIN=/opt/chintu/venv/bin/chintu-desktop
-      PROFILE="${CHINTU_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/chintu}/ataria.json"
+      DEFAULT_PROFILE="${XDG_DATA_HOME:-$HOME/.local/share}/chintu/ataria.json"
+      PROFILE="${CHINTU_HOME:+$CHINTU_HOME/ataria.json}"; PROFILE="${PROFILE:-$DEFAULT_PROFILE}"
       ;;
     Darwin)
       ARCH="$(uname -m)"
       [ "$ARCH" = "arm64" ] || die "only Apple silicon builds are published; build Intel with scripts/package/build-dmg.sh"
       APP_BIN=/Applications/Chintu.app/Contents/MacOS/chintu-desktop
-      PROFILE="${CHINTU_HOME:-$HOME/Library/Application Support/Chintu}/ataria.json"
+      DEFAULT_PROFILE="$HOME/Library/Application Support/Chintu/ataria.json"
+      PROFILE="${CHINTU_HOME:+$CHINTU_HOME/ataria.json}"; PROFILE="${PROFILE:-$DEFAULT_PROFILE}"
       ;;
     *) die "unsupported system: $OS (Chintu desktop runs on Ubuntu and macOS)" ;;
   esac
@@ -269,6 +273,7 @@ install_linux() {
     warn "ran as root: log in as your user and run 'chintu-desktop install-autostart' and 'chintu-desktop run'"
     return
   fi
+  setup_chintu
   chintu-desktop init > /dev/null
   chintu-desktop install-autostart > /dev/null
   case "${XDG_CURRENT_DESKTOP:-}" in
@@ -333,6 +338,38 @@ start_tray() {
         say "No desktop session found. Start it with: chintu-desktop run (it also starts at your next login)"
       fi ;;
   esac
+}
+
+# The folder `chintu-desktop setup` recorded, unless CHINTU_HOME already names one.
+use_recorded_home() {
+  local record="$HOME/.config/chintu/home"
+  if [ -z "${CHINTU_HOME:-}" ] && [ -s "$record" ]; then
+    CHINTU_HOME="$(head -n 1 "$record")"
+    export CHINTU_HOME
+  fi
+  [ -z "${CHINTU_HOME:-}" ] || PROFILE="$CHINTU_HOME/ataria.json"
+}
+
+# First install: ask for the Chintu folder, vault, notes, agent folders and permissions. An existing
+# configuration is never asked about; `chintu-desktop setup` changes it later.
+setup_chintu() {
+  use_recorded_home
+  [ "${CHINTU_SETUP:-1}" != 0 ] || return 0
+  [ ! -f "$(dirname "$PROFILE")/gateway.local.json" ] || return 0
+  # Releases before 0.7.0-rc2 have no such command.
+  "$APP_BIN" setup --help > /dev/null 2>&1 || return 0
+  if ! { : < /dev/tty; } 2> /dev/null; then
+    say "No terminal, so Chintu uses its default settings. Change them any time with: $APP_BIN setup"
+    return 0
+  fi
+  if "$APP_BIN" setup < /dev/tty > /dev/tty 2>&1; then
+    # The answer wins over a CHINTU_HOME this script was started with.
+    unset CHINTU_HOME
+    PROFILE="$DEFAULT_PROFILE"
+    use_recorded_home
+  else
+    warn "setup did not finish, so Chintu uses its default settings; run it again with: $APP_BIN setup"
+  fi
 }
 
 # This computer only shows the board of the one that runs Ataria.
@@ -446,6 +483,7 @@ parse_args() {
       --file) [ $# -ge 2 ] || die "--file needs a path"; CHINTU_PACKAGE="$2"; shift ;;
       --file=*) CHINTU_PACKAGE="${1#*=}" ;;
       --force) CHINTU_FORCE=1 ;;
+      --no-setup) CHINTU_SETUP=0 ;;
       --ataria) CHINTU_ATARIA=1 ;;
       --no-ataria) CHINTU_ATARIA=0 ;;
       --ataria-profile) [ $# -ge 2 ] || die "--ataria-profile needs a path"; CHINTU_ATARIA_PROFILE="$2"; shift ;;
@@ -480,7 +518,7 @@ main() {
   if [ -n "$current" ] && [ "${CHINTU_FORCE:-0}" != 1 ]; then
     case "$(vercmp "$current" "$VERSION")" in
       0) say "Chintu $VERSION is already installed"
-         setup_ataria; check_prerequisites; return 0 ;;
+         setup_chintu; setup_ataria; check_prerequisites; return 0 ;;
       1) say "Chintu $current is installed, newer than $VERSION; nothing to do (--force installs $VERSION anyway)"
          return 0 ;;
     esac
@@ -500,6 +538,7 @@ main() {
     Darwin) install_macos ;;
   esac
   trap 'rm -rf "$WORK"' EXIT
+  if [ "$OS" = Darwin ]; then setup_chintu; fi
   setup_ataria
   start_tray
   check_prerequisites

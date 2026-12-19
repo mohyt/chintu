@@ -26,6 +26,7 @@ Outside a repo checkout the desktop app uses a per-user data folder (see
 - macOS: `~/Library/Application Support/Chintu`
 - Linux: `$XDG_DATA_HOME/chintu` or `~/.local/share/chintu`
 - Override with `CHINTU_HOME` or `--home`: any folder, also in a checkout, where it replaces `var/`.
+- Otherwise the folder chosen in `chintu-desktop setup`, recorded in `~/.config/chintu/home`.
 
 It holds `gateway.local.json` (written on first start with one `home` project in
 `inspect`/`develop`) and `desktop.json` at the top, `data/` (`chintu.sqlite3`, `local.secret`),
@@ -82,6 +83,9 @@ The same assets can be published by hand from local builds with
   (`--ataria` / `--no-ataria` answer that question). `--ataria-profile PATH` installs an existing `ataria.json` instead, with mode 0600 and a dated backup of any different profile already in place; whenever a profile exists, no setup questions are asked. It then downloads the asset for the OS and CPU, checks
   it against the SHA-256 digest GitHub records for the asset (or the release's `SHA256SUMS`), then
   installs with `apt-get` or copies `Chintu.app` into `/Applications` and clears quarantine. On
+  a first install with a terminal it runs `chintu-desktop setup`, which asks for the Chintu folder,
+  the vault (`DATA_HOME`), where voice notes go, the agent's folders and permissions, Full access
+  and how long a phone stays paired (`--no-setup` keeps the defaults). On
   Linux it also runs `chintu-desktop init` and `install-autostart` and starts the tray when a
   graphical session is present (`CHINTU_NO_START=1` skips that). It ends with Tailscale and Claude
   Code sign-in hints. The release workflow attaches `install.sh` and `SHA256SUMS` to each release.

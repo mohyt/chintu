@@ -91,6 +91,8 @@ Packages are published on [GitHub Releases](https://github.com/mohyt/chintu/rele
    ```
 
    The installer downloads the disk image from the latest release, verifies its SHA-256, copies `Chintu.app` into `/Applications`, clears the quarantine flag (the app is ad-hoc signed, not notarized) and starts it in the menu bar. It ends with hints if Tailscale or the Claude Code sign-in is missing.
+
+   On a first install it asks for the Chintu folder, your vault, where voice notes go, the folders and permissions the agent gets, and whether to start at login. `--no-setup` keeps the defaults, and `chintu-desktop setup` asks again later.
 3. To start Chintu at login, run `/Applications/Chintu.app/Contents/MacOS/chintu-desktop install-autostart` once.
 
 Manual alternative: download `Chintu-<version>-arm64.dmg` from [Releases](https://github.com/mohyt/chintu/releases/latest), open it, drag Chintu to Applications, and open it the first time with right-click, **Open**.

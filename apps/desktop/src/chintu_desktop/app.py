@@ -18,7 +18,8 @@ import time
 import webbrowser
 from dataclasses import asdict
 
-from . import __version__, autostart, daemon, engine, full_access, local, notify, pairing, remote, status, tailscale
+from . import __version__, autostart, daemon, engine, full_access, local, notify, pairing, remote, setup_questions, status, \
+    tailscale
 from .layout import Layout
 
 SERVE_REFRESH_EVERY_POLLS = 6  # with a 5 s poll that is every 30 s
@@ -617,6 +618,8 @@ def build_parser():
                                              "(for `chintu-desktop ataria connect` there)"),
                             ("init", "create the Chintu folder and its default gateway.local.json when missing, "
                                      "then print the config path (no tray)"),
+                            ("setup", "ask for the Chintu folder, vault, notes, agent folders and permissions, "
+                                      "then write them (no tray)"),
                             ("install-autostart", "install the login item for this user"),
                             ("uninstall-autostart", "remove the login item for this user")):
         _shared_options(commands.add_parser(name, help=help_text), {})
@@ -680,6 +683,20 @@ def _init(layout):
     layout.migrate()
     layout.ensure_config()
     return layout.config
+
+
+def _setup(layout):
+    """`chintu-desktop setup`. Exit code 0 saved, 1 refused, 3 left without saving."""
+    on_mac = layout.kind == "bundle" and sys.platform == "darwin"
+    try:
+        setup_questions.run(layout, login_item=autostart.install if on_mac else None)
+    except setup_questions.Cancelled:
+        print("\nNothing was saved.")
+        return 3
+    except (OSError, ValueError) as error:
+        print("chintu-desktop: %s" % error, file=sys.stderr)
+        return 1
+    return 0
 
 
 def _full_access(layout, action, port, out=None, err=None):
@@ -799,6 +816,8 @@ def main(argv=None):
     if command == "init":
         print(_init(args.layout))
         return 0
+    if command == "setup":
+        return _setup(args.layout)
     if command == "full-access":
         return _full_access(args.layout, args.action, args.port)
     if command == "pairing-code":
