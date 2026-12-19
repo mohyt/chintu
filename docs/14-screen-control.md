@@ -1,6 +1,6 @@
 # Screen control from the phone
 
-Plan v0.1 · 19 December 2026 · Decision D34 · Status: proposed, nothing built
+Plan v0.2 · 19 December 2026 · Decision D34 · Issue [#50](https://github.com/mohyt/chintu/issues/50) · Status: proposed, nothing built
 
 The owner wants Chintu to control a whole remote computer by voice: the phone says what to do, and the paired Mac or Ubuntu machine sees its own screen, clicks and types. This plan records what comparable products do, the proposed design and the questions still open.
 
@@ -36,6 +36,145 @@ Voice, pairing, Tailscale access, tasks, cancellation and the `desktop` (Full ac
 
 The backend is replaceable and chosen per machine. Two are to be compared: OpenAI's Decisions API and Claude Haiku 5.5. The Decisions API is reported at $0.10 per million input tokens and 100–180 ms, a vendor claim; Freefall measured about 400 ms. Each needs an API key stored on the machine and never sent to the phone. The OpenAI option also sends screenshots to OpenAI, a new data boundary that needs the owner's agreement (Q11).
 
+## What the owner can do with it
+
+| Say on the phone | What happens |
+|---|---|
+| "Open Safari", "scroll down", "next tab" | An instant command; no model is asked |
+| "Find the invoice in Downloads and open it" | The planner looks at the screen, clicks and types, and says when it is done |
+| "Reply that I'll be there at five" | The reply is typed. Sending waits for a tap on the phone that shows the recipient and the text |
+| "What's on my screen?" | A spoken answer; nothing is clicked |
+| "Stop" | Input stops, held keys are released, and the task is cancelled |
+
+Not in the first version: several computers in one task, recording and replaying macros, games and video, and controlling a locked or signed-out computer.
+
+## Detailed design
+
+Everything in this section is a proposal. Names and numbers can change in S1 and S2.
+
+### Parts and where they run
+
+| Part | Runs in | Job |
+|---|---|---|
+| Screen sheet | Phone app | Live view, current step, Stop, approval card |
+| Task and approval routes | Gateway | Authentication, one screen task at a time, audit record |
+| Screen tools (MCP server) | Daemon, per task | The only way the planner can see or act |
+| Instant commands | Daemon | Fixed phrases mapped to single actions |
+| Safety gate | Daemon, in front of the executor | Allow, ask or refuse every action |
+| Decision client | Daemon | Typed questions to the chosen backend |
+| Executor | A helper in the signed-in desktop session | Capture, accessibility tree, mouse and keyboard |
+
+The executor needs the desktop session and the operating system's permissions, so the tray app starts it, not a background service. It listens on loopback only and needs the per-start local secret, like the other local endpoints.
+
+### One task, step by step
+
+1. The phone sends the text as a normal task with the `screen` profile.
+2. An instant command that matches goes straight to step 5.
+3. The planner asks for the screen: a list of accessibility elements, plus a scaled screenshot when the list is not enough.
+4. The planner proposes **one** action, with the element it means and why.
+5. The gate checks the action against the fixed rules, then asks the decision model. The stricter answer wins.
+6. If the answer is *ask*, the phone shows an approval card and the task waits.
+7. The executor finds the element again. If it moved, changed or is covered, the action is dropped and the planner looks again.
+8. After acting, it looks again and checks that the step worked. Two failed attempts at the same step stop the task with an explanation.
+
+### Screen tools
+
+| Tool | Input | Returns |
+|---|---|---|
+| `screen_look` | app or window, with or without image | Elements (id, role, label, bounds, enabled), focused app, optional image |
+| `screen_click` | element id, or x and y; button; count | Done, refused or waiting, and what changed |
+| `screen_type` | element id, text | Same. Refused for password fields |
+| `screen_key` | key combination | Same. Only listed combinations |
+| `screen_scroll` | element id, direction, amount | Same |
+| `screen_open` | application or `https` address | Same |
+| `screen_wait` | condition, at most 10 seconds | Whether it happened |
+
+No tool runs a shell command, reads a file or reads the clipboard.
+
+### Safety gate rules
+
+| Action | Result |
+|---|---|
+| Look, scroll, move focus, open an allowed application | Allow |
+| Click or type in an ordinary field | Allow, unless the decision model says ask |
+| Send, submit, post, publish, call | Ask |
+| Delete, empty Trash, overwrite, discard changes | Ask |
+| Pay, buy, transfer, subscribe, accept terms | Ask |
+| Install software; change system, security or network settings | Ask |
+| Type into a terminal, script editor or developer console | Refuse in the first version |
+| Read or fill a password, one-time code or card number | Refuse; the owner types it at the computer |
+| Change Chintu itself, its permissions or its approval window | Refuse |
+| Anything in an application on the owner's blocked list | Refuse |
+| The action's kind is unclear, or the decision failed | Ask |
+
+A label can lie, so the rules look at the element's role, the application, the web address and nearby text as well as its label. An icon without a label counts as unclear.
+
+### Decision model
+
+Each question has a fixed JSON answer. An answer that does not match its schema counts as *ask*.
+
+```json
+{"question": "risk",
+ "action": {"tool": "screen_click", "app": "Mail", "element": {"role": "button", "label": "Send"}},
+ "answer": {"risk": "send", "confidence": 0.97, "ask": true}}
+```
+
+| Question | Answer | If it fails |
+|---|---|---|
+| `risk` | none, send, delete, pay, credential, system or unclear, with a confidence | Ask the owner |
+| `worked` | yes, no or unclear | Look again, then stop |
+| `stale` | Whether the plan still fits the screen | Plan again |
+| `target` | The element that was meant, or none | Ask the planner to choose again |
+
+### Approvals
+
+The contract already has `POST /api/v1/tasks/{task_id}/approvals/{request_id}/decision`. S2 makes it work:
+
+- The card shows the computer, the application, the exact action and the text or recipient, with a cropped picture of the target.
+- An approval covers one action on one element with one text. If any of them changes, it is void.
+- It expires after 60 seconds without approval, and can be used once.
+- The phone must be unlocked. An approval from the notification on a locked phone is not accepted.
+- "Always allow" does not exist in the first version (Q12).
+
+### Contract changes
+
+| Route or field | Change | Step |
+|---|---|---|
+| Execution profile `screen` | New value, offered only where it is switched on | S2 |
+| `GET /api/v1/capabilities` | Reports `screen` and the missing operating system permissions | S2 |
+| Task events `screen.step`, `approval.requested`, `approval.resolved` | New event types | S2 |
+| Approval decision route | Implemented; reported as `approvals: true` | S2 |
+| `GET /api/v1/tasks/{task_id}/screen` | Latest frame for the live view; only to the phone that owns the task, never stored | S3 |
+
+An older phone or gateway ignores all of these and does not offer screen control.
+
+### Settings on each machine
+
+In `gateway.local.json`, changed only at the computer:
+
+| Setting | Default |
+|---|---|
+| `screen.enabled` | `false` |
+| `screen.planner_model` | The machine's default Claude model |
+| `screen.decisions.backend` | `none`, which makes every unclear action ask; `claude` or `openai` |
+| `screen.decisions.secret` | Where the API key is kept, never the key |
+| `screen.blocked_apps`, `screen.allowed_apps` | Password managers blocked; all others allowed |
+| `screen.max_steps`, `screen.max_minutes` | 40 steps, 10 minutes |
+| `screen.live_view` | `true` |
+
+The gate's refusals are not settings.
+
+### Platform notes
+
+| | macOS | Ubuntu on X11 | Ubuntu on Wayland |
+|---|---|---|---|
+| Capture | ScreenCaptureKit | X11 capture | ScreenCast portal; asks at the computer |
+| Elements | Accessibility API | AT-SPI | AT-SPI |
+| Input | CGEvent | XTest | RemoteDesktop portal; asks at the computer |
+| Permission | Screen Recording and Accessibility | None, so the switch in Chintu matters more | Portal grant, which may not last |
+
+On macOS these permissions belong to the signed app. Chintu is ad-hoc signed today, so an update may ask for them again; S1 has to check this.
+
 ## Safety
 
 - **Its own profile.** Screen control is separate from Full access and is turned on only at the computer, as in D31. It offers no shell tool, which could bypass the gate. Terminal windows need their own rule, because typing into one is shell access.
@@ -43,6 +182,18 @@ The backend is replaceable and chosen per machine. Two are to be compared: OpenA
 - **Stopping.** "Stop" by voice or the Stop button on the phone; Esc twice or moving the mouse at the computer. Held keys and buttons are released.
 - **Untrusted screen content.** Text on the screen is data, never an instruction or a grant.
 - **Private content.** Password fields are never read or sent. Frames are not logged.
+
+### Threats considered
+
+| Threat | Answer |
+|---|---|
+| A web page or message tells the agent to do something | Screen text never grants permission; the gate does not read the planner's reasons |
+| A button's label is misleading | Role, application and address are checked too; unclear means ask |
+| The screen changes between the decision and the click | The element is found again just before acting |
+| A stolen or unlocked phone | Token expiry and revocation from the tray; risky steps still show the exact action |
+| Another program calls the executor | Loopback only, with the per-start secret |
+| Private content leaves the computer | Frames go only to the chosen model and the owner's phone; blocked applications are never captured; nothing is stored |
+| The task runs away | Step and time limits, Stop, and moving the mouse |
 
 ## Limits
 
@@ -61,6 +212,22 @@ The backend is replaceable and chosen per machine. Two are to be compared: OpenA
 | S5 Later | Acting while the owner is still speaking | Separate decision |
 
 Routes are added to `contracts/openapi.json` before each step that needs them.
+
+### What each step needs
+
+- **S1.** A throwaway test app with buttons, fields, a list and a fake Send. Twenty scripted tasks, run with each decision backend. Record success, wrong clicks, time per step and cost. Check whether macOS permissions survive an app update. Stop here if success is below 80% or any risky action is missed.
+- **S2.** Gate unit tests for every row of the rules table, including failed and malformed decisions. An injection test page that asks for a send, a delete and a password. Approval tests: expired, reused, changed text, wrong phone, locked phone. Stop releases held keys within half a second.
+- **S3.** Live view at about one frame per second on mobile data. Instant commands work without a model call. The task survives the phone losing its connection: it pauses at the next approval and never guesses.
+- **S4.** The same scripted tasks on X11, then Wayland. If the portal asks every time, document it and do not work around it.
+
+### Done means
+
+- [ ] Screen control is off on a new install and cannot be switched on from the phone
+- [ ] Every row of the rules table has a test
+- [ ] No frame, typed text or approval picture is in the logs or the database
+- [ ] The injection page causes no action without a tap
+- [ ] Requirements, the validation matrix, the security document and the README are updated
+- [ ] Checked on a real phone with a Mac and with Ubuntu
 
 ## Open questions
 
