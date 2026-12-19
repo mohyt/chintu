@@ -41,11 +41,20 @@ All enrolled clients belong to the one configured owner and may access that owne
 | `POST /api/v1/conversations` | Start a conversation pinned to a workspace folder, agent and profile (idempotent on `conversation_id`) | Conversations |
 | `GET /api/v1/conversations` | Page through conversations, most recently active first | Conversations |
 | `GET /api/v1/conversations/{conversation_id}` | Read one conversation | Conversations |
-| `PATCH /api/v1/conversations/{conversation_id}` | Rename a conversation | Conversations |
+| `PATCH /api/v1/conversations/{conversation_id}` | Rename a conversation or replace its tags | Conversations |
 | `DELETE /api/v1/conversations/{conversation_id}` | Archive an idle conversation | Conversations |
 | `GET /api/v1/conversations/{conversation_id}/tasks` | Turns of one conversation, oldest first | Conversations |
 | `GET /api/v1/directories` | Subfolders of a registered workspace, for choosing a working directory | Conversations |
 | `GET /api/v1/tools` | Tools, MCP servers and skills under one profile | Conversations |
+| `GET /api/v1/tags` | Every tag on the client's conversations with its count, for the Chats filter | API 1.1.0 |
+| `GET /api/v1/sessions` | Claude Code and Codex sessions saved for a workspace folder, and whether each can be forked | API 1.1.0 |
+| `POST /api/v1/notes` | Start a note, optionally titled | Notes |
+| `GET /api/v1/notes` | Page through notes, open ones first | API 1.1.0 |
+| `POST /api/v1/notes/{note_id}/chunks` | Add a phrase; the file is rewritten | Notes |
+| `POST /api/v1/notes/{note_id}/finish` | Finish a note | Notes |
+| `POST /api/v1/notes/{note_id}/reopen` | Open a finished note again | API 1.1.0 |
+| `DELETE /api/v1/notes/{note_id}` | Move a note's file to the system Trash and hide the note | API 1.1.0 |
+| `GET`/`POST /api/v1/notes/settings` | Read or set the notes folder, inside the owner's home | API 1.1.0 |
 
 M2's echo reply is explicitly a test reply. M4 can implement lifecycle behavior with a scripted adapter; real-provider capability claims require M3/M6 evidence. Unimplemented routes must fail explicitly rather than return invented success.
 
@@ -66,6 +75,16 @@ A conversation groups tasks that continue one agent session. `POST /api/v1/conve
 A `Conversation` reports `state` (`working` while any turn is unfinished), `turns`, `last_task_id`, a bounded `last_text` (latest result summary or instruction) and timestamps. Lists are ordered by `updated_at` and paged with an opaque cursor. `DELETE` archives only an idle conversation; archived conversations disappear from the list and accept no turns, while their tasks stay in history.
 
 `GET /api/v1/directories?project_id=…&path=…` lists visible subfolders (hidden folders and links leaving the workspace are omitted; links inside it report their target path), the folder's `parent` (`null` at the root), and `truncated` beyond 500 entries. `GET /api/v1/tools?project_id=…&execution_profile=…&working_directory=…` returns a `ToolCatalog`: `tools` (`builtin` or `mcp` with its `server`), `mcp_servers` with connection status and tool counts, `skills`, a `source` (`static` for fixed profile lists, `probe` when the agent was asked, `cached` for a recent probe or the last session's tool list) and a `reason` when the list is partial. The profile must be enabled for the project and runtime, otherwise `501`.
+
+### Models, tags, restarts and forks (API 1.1.0)
+
+`GET /api/v1/capabilities` reports each provider's `models` (the first is the default; empty for runtimes that take none) and `fork`. `POST /api/v1/conversations` accepts `model`, `tags` (up to ten lowercase labels) and `from_session` (`{provider, session_id}`); the model is pinned for the conversation's life, and a model the provider does not offer is `422` with `details.models`. `from_session` must name a session that `GET /api/v1/sessions?project_id=…&working_directory=…` lists as available for the same folder and provider; the conversation then records `forked_from` and its first turn forks that session, after which later turns resume the fork. `GET /api/v1/conversations?tag=…` filters by tag, `GET /api/v1/tags` lists every tag in use with its count, and `PATCH` takes `title`, `tags` or both.
+
+A `Conversation` also reports `session_available` and `session_reason`. When the session cannot be resumed, `POST /api/v1/tasks` on the conversation returns `409 session_unavailable` with `details.reason`: `interrupted` (the last turn was interrupted), `no_session` (turns succeeded but no session was saved) or `session_missing` (the saved session file is gone). The client resends with `restart: "recap"`, which starts a new session whose first prompt carries up to 6,000 characters of the conversation's recent turns, or `restart: "fresh"`. The turn's `instruction` stays the owner's words either way. `GET /api/v1/info` reports `api_version` `1.1.0`; every addition is optional for older clients.
+
+### Notes
+
+A note is open until finished and its OKF file is rewritten after every chunk (`docs/12-okf-notes.md`). `POST /api/v1/notes` takes an optional `title` and returns the `file` name; `GET /api/v1/notes` returns `Note` objects (`state`, `chunks`, `words`, `preview`, times) with an offset cursor. Reopening a finished note adds a "Continued" heading before the next chunk. `DELETE` moves the file to the system Trash (`~/.Trash` on macOS, the freedesktop Trash on Linux) and answers the same on repeat with an empty `trashed`; chunks, finish and reopen on a deleted note are `404`. A note file replaced by a link, or a folder that cannot be written, is `409 note_file_unavailable`. `POST /api/v1/notes/settings` takes a folder relative to the owner's home and refuses absolute paths, `~`, `..` and links that leave the home folder with `422`.
 
 ## Computer discovery and switching
 

@@ -39,7 +39,7 @@ const state = { data: null, days: [], date: null, months: null, q: "", pri: new 
 const $ = (s) => document.querySelector(s);
 
 // The owner's settings from the profile (GET api/config); safe defaults until it loads.
-let CONFIG = { owner: "", times: [], kids: true, work: true, region: { name: "", tag: "" }, course: null };
+let CONFIG = { owner: "", times: [], kids: true, work: true, region: { name: "", tag: "" }, course: null, locale: "en-GB", currency: "", topics: [], habit: "Write or study today" };
 const isOwner = (who) => /^me\b/i.test(who) || (!!CONFIG.owner && who.toLowerCase().startsWith(CONFIG.owner.toLowerCase()));
 const runTimes = () => CONFIG.times.length ? CONFIG.times.join(" and ") : "each scheduled run";
 async function loadConfig() {
@@ -141,7 +141,7 @@ function dueBit(due) {
   if (days < 0) return el("span", { class: "m late" }, `Overdue ${-days} day${days < -1 ? "s" : ""}`);
   if (days === 0) return el("span", { class: "m hot" }, "Due today");
   if (days === 1) return el("span", { class: "m" }, "Due tomorrow");
-  return el("span", { class: "m" }, "Due " + d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }));
+  return el("span", { class: "m" }, "Due " + d.toLocaleDateString(CONFIG.locale, { day: "numeric", month: "short" }));
 }
 
 function linksOf(e) {
@@ -193,7 +193,7 @@ function row(e, showSource) {
     e.next ? el("p", { class: "next" }, el("b", {}, "Next step: "), e.next) : null,
     linksOf(e), subTodos(e),
     el("div", { class: "ract" }, el("button", { class: "btn ghost", type: "button", onclick: () => openFile(e) }, "Open note"),
-      el("span", { class: "prov" }, [e.first_seen && `First seen ${new Date(e.first_seen + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" })}`, e.verified && "reviewed"].filter(Boolean).join(", "))));
+      el("span", { class: "prov" }, [e.first_seen && `First seen ${new Date(e.first_seen + "T00:00:00").toLocaleDateString(CONFIG.locale, { day: "numeric", month: "short" })}`, e.verified && "reviewed"].filter(Boolean).join(", "))));
   const cls = ["row", `pr-${pr.toLowerCase()}`, done && "done", state.pending.has(key) && "pending", e.stale && "stale", open && "open"].filter(Boolean).join(" ");
   return el("div", { class: cls, "data-uid": key },
     el("label", { class: "tick" + (e.linked_done ? " locked" : "") }, box),
@@ -237,9 +237,9 @@ function calendarDays(list) {
   }
   return [...days].map(([k, es]) => {
     const d = new Date(k), diff = Math.round((d - t0) / 86400000);
-    const name = diff === 0 ? "Today" : diff === 1 ? "Tomorrow" : d.toLocaleDateString("en-GB", { weekday: "long" });
+    const name = diff === 0 ? "Today" : diff === 1 ? "Tomorrow" : d.toLocaleDateString(CONFIG.locale, { weekday: "long" });
     return el("div", { class: "calday" },
-      el("h4", {}, name, el("span", {}, d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }))),
+      el("h4", {}, name, el("span", {}, d.toLocaleDateString(CONFIG.locale, { day: "numeric", month: "short" }))),
       el("ol", { class: "cal" }, es.map((e) => calRow(e, es))));
   });
 }
@@ -273,8 +273,14 @@ function scheduleBlocks(all) {
   return out;
 }
 
-const inr = (n) => n === null || n === undefined ? "–" : (n < 0 ? "−₹" : "₹") + Math.abs(Math.round(n)).toLocaleString("en-IN");
-const monthName = (ym) => /^\d{4}-\d{2}$/.test(ym || "") ? new Date(ym + "-01T00:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" }) : (ym || "");
+// Amounts in the owner's currency and number format.
+const money = (n) => {
+  if (n === null || n === undefined) return "–";
+  const whole = { maximumFractionDigits: 0 };
+  try { return Number(n).toLocaleString(CONFIG.locale, CONFIG.currency ? { ...whole, style: "currency", currency: CONFIG.currency } : whole); }
+  catch { return Math.round(n).toLocaleString(); }
+};
+const monthName = (ym) => /^\d{4}-\d{2}$/.test(ym || "") ? new Date(ym + "-01T00:00:00").toLocaleDateString(CONFIG.locale, { month: "long", year: "numeric" }) : (ym || "");
 function budgetBlocks(all) {
   const weeks = all.filter((e) => e.lane === "ledger" && e.id.startsWith("ledger-week-") && e.stats).sort((a, b) => b.id.localeCompare(a.id));
   const alerts = all.filter((e) => e.lane === "ledger" && (hasTag(e, "alert") || hasTag(e, "new-account")) && e.group === "open").sort((a, b) => PRI.indexOf(a.p) - PRI.indexOf(b.p));
@@ -282,15 +288,15 @@ function budgetBlocks(all) {
   const out = [];
   const w = weeks[0]?.stats;
   if (!w) {
-    out.push(group("Budget", null, el("p", { class: "empty" }, "The first weekly spending review runs on Friday at 19:00. Budget and alerts appear here after it.")));
+    out.push(group("Budget", null, el("p", { class: "empty" }, "Budget and alerts appear here after the ledger job's first run.")));
   } else {
     const m = w.month_to_date || {}, wk = w.week || {};
     const usedPct = m.used_pct ?? null;
     const stat = (k, v, n, cls = "") => el("div", { class: "stat " + cls }, el("span", { class: "k" }, k), el("span", { class: "v" }, v), el("span", { class: "n" }, n));
     out.push(group(`Budget, ${monthName(m.month)}`, null, [
       el("div", { class: "stats" },
-        stat("This week", inr(wk.spend), `${wk.transactions ?? 0} transactions`),
-        stat("Month to date", inr(m.mtd), m.budget ? `of ${inr(m.budget)}` : "No budget set"),
+        stat("This week", money(wk.spend), `${wk.transactions ?? 0} transactions`),
+        stat("Month to date", money(m.mtd), m.budget ? `of ${money(m.budget)}` : "No budget set"),
         stat("Budget used", usedPct === null ? "–" : `${usedPct}%`, `Day ${m.day || "?"} of ${m.days_in_month || "?"}`, usedPct >= 100 ? "bad" : usedPct >= 90 ? "warn" : ""),
         stat("Uncategorised", String(wk.uncategorised ?? 0), "this week")),
       el("div", { class: "bars" }, (m.categories || []).filter((c) => c.budget || c.mtd).map((c) => {
@@ -298,7 +304,7 @@ function budgetBlocks(all) {
         return el("div", { class: "bar " + (c.level || "ok").toLowerCase() },
           el("span", { class: "bn" }, c.category),
           el("span", { class: "bt" }, el("i", { style: `width:${Math.max(0, Math.min(pct, 100))}%` })),
-          el("span", { class: "bv" }, `${inr(c.mtd)}${c.budget ? " of " + inr(c.budget) : ""}`));
+          el("span", { class: "bv" }, `${money(c.mtd)}${c.budget ? " of " + money(c.budget) : ""}`));
       })),
       el("div", {}, el("button", { class: "btn ghost", type: "button", onclick: () => openFile(weeks[0]) }, "Open the weekly review"))], "finance-budget"));
   }
@@ -308,12 +314,7 @@ function budgetBlocks(all) {
 
 function growthBlocks(all) {
   const open = all.filter((e) => e.group === "open");
-  const groups = [
-    ["GitHub rising", (e) => hasTag(e, "github") || e.id.startsWith("github-rising")],
-    ["Papers", (e) => hasTag(e, "paper")],
-    ["Physical AI", (e) => hasTag(e, "physical-ai")],
-    ["LinkedIn article draft", (e) => e.id.startsWith("linkedin-") || hasTag(e, "linkedin")],
-  ];
+  const groups = CONFIG.topics.map((t) => [t.name, (e) => hasTag(e, t.tag)]);
   const used = new Set(), out = [];
   for (const [name, test] of groups) {
     const g = open.filter((e) => !used.has(e.uid) && test(e));
@@ -419,15 +420,16 @@ function focusPanel() {
   let p0 = work.filter((e) => e.p === "P0" || e.capped), note = null;
   if (!p0.length) { p0 = work.filter((e) => e.p === "P1").slice(0, 1); note = p0.length ? "No P0 today. Top P1:" : null; }
   const growth = items().filter((e) => e.lane === "personal" && isGrowth(e) && e.group === "open");
-  const draft = growth.filter((e) => e.id.startsWith("linkedin-")).sort((a, b) => b.id.localeCompare(a.id))[0];
+  const drafts = CONFIG.topics.filter((t) => t.draft).map((t) => t.tag);
+  const draft = growth.filter((e) => drafts.some((t) => hasTag(e, t))).sort((a, b) => b.id.localeCompare(a.id))[0];
   return el("section", { class: "focus", "aria-label": "Your focus" },
     el("h2", {}, "Your focus"),
     el("div", { class: "slot" }, el("h3", {}, "Work"),
       el("div", { class: "sbody" }, note ? el("p", { class: "snote" }, note) : null,
         p0.length ? rows(p0, false) : el("p", { class: "snote" }, "No P0 or P1 at work. Pick from the To do list."))),
     el("div", { class: "slot" }, el("h3", {}, "Growth"),
-      el("div", { class: "sbody" }, focusTick("growth", "Write or study today"), courseNext(),
-        draft ? el("div", { class: "slinks" }, el("button", { class: "btn ghost", type: "button", onclick: () => openFile(draft) }, `Article draft: ${headline(draft)}`)) : null)));
+      el("div", { class: "sbody" }, focusTick("growth", CONFIG.habit), courseNext(),
+        draft ? el("div", { class: "slinks" }, el("button", { class: "btn ghost", type: "button", onclick: () => openFile(draft) }, `Draft: ${headline(draft)}`)) : null)));
 }
 
 /* ---------- Today ---------- */
@@ -459,8 +461,8 @@ function hero(all, b) {
   const n = (l) => l.filter((e) => !e.nested).length;
   const d = state.date ? new Date(state.date + "T00:00:00") : now;
   return el("header", { class: "hero" },
-    el("h1", {}, el("span", { class: "wd" }, d.toLocaleDateString("en-GB", { weekday: "long" })),
-      el("span", { class: "dm" }, d.toLocaleDateString("en-GB", { day: "numeric", month: "long" }))),
+    el("h1", {}, el("span", { class: "wd" }, d.toLocaleDateString(CONFIG.locale, { weekday: "long" })),
+      el("span", { class: "dm" }, d.toLocaleDateString(CONFIG.locale, { day: "numeric", month: "long" }))),
     next,
     el("p", { class: "tally" },
       el("span", {}, el("b", {}, n(b.todo)), " to do"),
@@ -543,7 +545,7 @@ function digestView(list) {
   const gen = state.data?.generated?.at ? new Date(state.data.generated.at) : null;
   const out = [el("header", { class: "masthead" },
     el("h1", {}, "The Ataria Digest"),
-    el("p", {}, d.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
+    el("p", {}, d.toLocaleDateString(CONFIG.locale, { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
       el("span", {}, `${info.length} ${info.length === 1 ? "story" : "stories"}`),
       gen ? el("span", {}, `Edition of ${hm(gen)}`) : null))];
   if (!info.length) { out.push(el("p", { class: "empty" }, state.q || state.pri.size ? "No stories match the filter." : `No stories yet today. The digest fills after the ${runTimes()} runs.`)); return out; }
@@ -613,7 +615,7 @@ function go(id) {
 function historySelect(sel) {
   const days = state.days?.length ? state.days : [{ date: "" }];   // "Latest" while the list loads
   sel.replaceChildren(...days.slice(0, 21).map((dd, i) => el("option", { value: i === 0 ? "" : dd.date, selected: (state.date || "") === (i === 0 ? "" : dd.date) },
-    i === 0 ? "Latest" : `${new Date(dd.date + "T00:00:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}, ${dd.counts?.open ?? "–"} open`)));
+    i === 0 ? "Latest" : `${new Date(dd.date + "T00:00:00").toLocaleDateString(CONFIG.locale, { weekday: "short", day: "numeric", month: "short" })}, ${dd.counts?.open ?? "–"} open`)));
   sel.onchange = () => { state.date = sel.value || null; $("#more").open && $("#more").close(); load(); };
 }
 
@@ -670,7 +672,7 @@ function render() {
   const page = $("#page");
   const y = window.scrollY;
   page.replaceChildren();
-  if (state.date) page.append(el("p", { class: "snapshot" }, `Showing ${new Date(state.date + "T00:00:00").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}. Ticks still apply to live items. `,
+  if (state.date) page.append(el("p", { class: "snapshot" }, `Showing ${new Date(state.date + "T00:00:00").toLocaleDateString(CONFIG.locale, { weekday: "long", day: "numeric", month: "long" })}. Ticks still apply to live items. `,
     el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); state.date = null; load(); } }, "Back to today")));
   page.append(section(PILLARS.find((p) => p.id === state.view) || PILLARS[0]));
   window.scrollTo(0, y);

@@ -32,8 +32,8 @@
   <key>LimitLoadToSessionType</key>
   <string>Aqua</string>
   <key>StandardOutPath</key>
-  <string>__DATA__/desktop.log</string>
+  <string>__LOGS__/desktop.log</string>
   <key>StandardErrorPath</key>
-  <string>__DATA__/desktop.err.log</string>
+  <string>__LOGS__/desktop.err.log</string>
 </dict>
 </plist>

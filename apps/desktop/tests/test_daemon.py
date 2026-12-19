@@ -40,7 +40,7 @@ class ArgSelectionTests(unittest.TestCase):
     def test_scripted_fallback_omits_unknown_contract(self):
         layout = Layout("installed", Path("/data"), ("/venv/bin/chintu-gateway",), None)
         args = select_gateway_args(layout, None, 8765, config_exists=False)
-        self.assertEqual(args, ["--database", "/data/chintu.sqlite3", "serve", "--scripted", "--port", "8765"])
+        self.assertEqual(args, ["--database", "/data/data/chintu.sqlite3", "serve", "--scripted", "--port", "8765"])
 
     def test_explicit_args_are_shell_split_and_port_added(self):
         layout = Layout("installed", Path("/nowhere"), ("/nowhere/chintu-gateway",), None)
@@ -74,6 +74,13 @@ def _write_script(path, script=None):
 
 
 class SupervisorTests(unittest.TestCase):
+    def test_restart_leaves_a_gateway_started_elsewhere_alone(self):
+        layout = Layout("installed", Path("/nowhere"), ("/nowhere/chintu-gateway",), None)
+        elsewhere = GatewaySupervisor(layout, 8790, None, listening=lambda port: True)
+        self.assertIn("not started here", elsewhere.restart())
+        stopped = GatewaySupervisor(layout, 8790, None, listening=lambda port: False)
+        self.assertIn("applies when it starts", stopped.restart())
+
     def _supervisor(self, root, listening=False, script=None, layout=None):
         layout = layout or repo_layout(root)
         _write_script(layout.gateway_executable, script)
@@ -108,9 +115,9 @@ class SupervisorTests(unittest.TestCase):
         supervisor = GatewaySupervisor(layout, 8790, None, listening=lambda port: False)
         self.assertEqual(supervisor.executable, Path("/Applications/Chintu.app/Contents/MacOS/Chintu"))
         self.assertEqual(supervisor.command()[:2], ["/Applications/Chintu.app/Contents/MacOS/Chintu", "gateway"])
-        self.assertEqual(supervisor.command()[2:], ["--database", "/data/chintu.sqlite3", "serve", "--scripted",
+        self.assertEqual(supervisor.command()[2:], ["--database", "/data/data/chintu.sqlite3", "serve", "--scripted",
                                                     "--contract", "/bundle/contracts/openapi.json", "--port", "8790"])
-        self.assertEqual(supervisor.log_path, Path("/data/desktop-gateway.log"))
+        self.assertEqual(supervisor.log_path, Path("/data/logs/desktop-gateway.log"))
 
     @unittest.skipIf(sys.platform == "win32", "POSIX process groups")
     def test_start_logs_and_stop_terminates_child(self):

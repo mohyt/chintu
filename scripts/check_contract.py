@@ -94,5 +94,18 @@ for invalid in (
 ):
     assert not validator("ConversationCreate").is_valid(invalid)
 
+for invalid in (
+    {**create, "tags": ["Release"]},
+    {**create, "tags": ["a"] * 11},
+    {**create, "model": "--model=x"},
+    {**create, "from_session": {"provider": "claude-agent", "session_id": "../../etc/passwd"}},
+):
+    assert not validator("ConversationCreate").is_valid(invalid)
+assert validator("ConversationCreate").is_valid(
+    {**create, "from_session": {"provider": "codex", "session_id": "019a1b2c-3d4e-7f00-8a9b-0c1d2e3f4a5b"}})
+assert not validator("SubmitTask").is_valid({**submission, "restart": "summarise"})
+assert not validator("ConversationUpdate").is_valid({})
+assert not validator("NotesSettingsUpdate").is_valid({"folder": ""})
+
 schema_count = len(spec["components"]["schemas"])
-print(f"PASS: contract structure/references, {schema_count} JSON schemas, {len(manifest)} wire examples, and 9 invalid-payload checks")
+print(f"PASS: contract structure/references, {schema_count} JSON schemas, {len(manifest)} wire examples, and 17 invalid-payload checks")

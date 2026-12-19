@@ -24,6 +24,8 @@ if "--help" in sys.argv:
 
 text = sys.stdin.read()
 claude = "--print" in sys.argv
+if "fork" in sys.argv:
+    SESSION = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"  # a fork reports the copy's new thread
 readiness_task = text.startswith("Read only fixture.txt") or text.startswith("Return the exact token from your previous reply")
 
 def emit(record):

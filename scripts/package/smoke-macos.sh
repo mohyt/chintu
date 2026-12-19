@@ -96,7 +96,7 @@ GATEWAY_LOG="$CHINTU_HOME/smoke-gateway.log"
 ( cd "$CHINTU_HOME" && PATH="$FILTERED_PATH" exec "$BIN" gateway --config "$CONFIG" serve --provider claude-agent --port "$PORT" ) \
   > "$GATEWAY_LOG" 2>&1 &
 GATEWAY_PID=$!
-SECRET_FILE="$CHINTU_HOME/local.secret"
+SECRET_FILE="$CHINTU_HOME/data/local.secret"
 for _ in $(seq 1 60); do
   if [ -s "$SECRET_FILE" ] && lsof -nP -iTCP:"$PORT" -sTCP:LISTEN > /dev/null 2>&1; then break; fi
   kill -0 "$GATEWAY_PID" 2> /dev/null || { cat "$GATEWAY_LOG"; fail "the gateway exited early"; }

@@ -13,3 +13,5 @@ JAVA=${JAVA_HOME:+$JAVA_HOME/bin/}java
 "$JAVA" -cp "$TEST_DIR" SseParserTest
 "$JAVAC" -d "$TEST_DIR" app/src/main/java/ai/chintu/core/AtariaBoard.java tests/AtariaBoardTest.java
 "$JAVA" -cp "$TEST_DIR" AtariaBoardTest
+"$JAVAC" -d "$TEST_DIR" app/src/main/java/ai/chintu/core/ConversationPolicy.java app/src/main/java/ai/chintu/core/ResumeAnswer.java app/src/main/java/ai/chintu/core/VoiceCommand.java app/src/main/java/ai/chintu/core/ChatLabels.java tests/ConversationTest.java
+"$JAVA" -cp "$TEST_DIR" ConversationTest

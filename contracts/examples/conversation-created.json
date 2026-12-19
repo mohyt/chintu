@@ -12,7 +12,14 @@
     "last_task_id": null,
     "last_text": null,
     "created_at": "2026-10-27T09:00:00Z",
-    "updated_at": "2026-10-27T09:00:00Z"
+    "updated_at": "2026-10-27T09:00:00Z",
+    "model": "claude-opus-5-5",
+    "tags": [
+      "release"
+    ],
+    "forked_from": null,
+    "session_available": true,
+    "session_reason": null
   },
   "replayed": false
 }

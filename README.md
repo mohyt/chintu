@@ -20,7 +20,7 @@ Chintu is a personal voice assistant in the style of Jarvis. It runs on your And
 Typical asks:
 
 - "What's in my Downloads folder?" or "Find the PDF I saved yesterday."
-- "Take a note" (dictation straight into Markdown files on the computer), then later "Summarise my notes from today."
+- "Chintu, take a note" or the ✎ button (dictation straight into a Markdown file on the computer, kept current as you speak), then later "Summarise my notes from today."
 - Mail, calendar, Slack and quick web research through the connectors and MCP servers set up for Claude Code on that computer. These need the `desktop` profile, see [permission profiles](#permission-profiles).
 
 It is private by design:
@@ -143,9 +143,10 @@ Pair each computer separately. After the first one, the other computers on your 
 
 - Tap the mic and speak. Chintu sends the final transcript to the selected computer and speaks the reply. The orb shows what is happening: listening, thinking (while the computer works) and speaking.
 - **Chats remember.** Everything you say or type joins the current chat, and the agent keeps the context of that chat: follow-ups like "and the one before?" work. Tap the chat name under the computer selector (or hold the mic) to see the thread: every step the agent takes and its full reply stream in as it works. Type there, stop a running request, or tap a reply to hear it again.
-- **New chat** (＋ on the home screen or in the chat, or say "Chintu, new chat") starts a fresh session. Pick the folder the agent works in; say "Chintu, new chat in Downloads" to choose one by name. **Chats** lists earlier conversations on that computer, and **Tools** shows the tools, MCP servers and skills the agent can use in the current chat.
+- **New chat** (＋ on the home screen or in the chat, or say "Chintu, new chat") starts a fresh session. Pick the folder the agent works in, the permission, the model and tags; say "Chintu, new chat in Downloads with sonnet" to choose by voice. **Continue a saved session** starts the chat from a copy of a Claude Code or Codex session saved in that folder. **Chats** lists earlier conversations on that computer and filters them by tag ("Chintu, tag this release", or **#** in the chat), and **Tools** shows the tools, MCP servers and skills the agent can use in the current chat.
+- **Resuming safely.** After a quiet spell Chintu asks whether to continue the current chat or start a new one, and if the computer can't resume a chat's session it asks whether to start again with a recap of the chat or fresh. Answer by voice or with the buttons.
 - **Stop speaking** stops the audio only. The task on the computer keeps running.
-- **Note mode** (✎ on the home screen) dictates into a Markdown note on the computer (by default `~/Documents/Chintu Notes`). Tap ✎ again to finish; Chintu confirms the word count.
+- **Notes** (✎ on the home screen, or "Chintu, new note called standup") dictate into a Markdown file on the computer, updated after every phrase. Say "finish note", or just "Chintu", or tap ✎ or the banner to save. Hold ✎ for your notes: tap one to continue it ("Chintu, continue note standup" also works) or hold it to move its file to the computer's Trash. Notes go to `notes/` in the Chintu folder; change the folder from the notes list.
 - **Quiet mode** (Settings) mutes spoken output and queues instructions; read the results in **Activity** (☰ on the home screen).
 - **Automatic sending** is on by default. Turn it off in Settings to review each transcript before it is sent.
 - **Hands-free while the app is open** (Settings) keeps listening between turns while Chintu is in the foreground.
@@ -173,7 +174,7 @@ Each task runs under a permission profile that decides what the agent may do on 
 | --- | --- | --- |
 | `inspect` (default) | Read and search files inside the workspace. Nothing is changed. | Always |
 | `develop` | Also create and edit files and run commands, confined to the workspace. | Always |
-| `desktop` | Everything Claude Code can do on the whole computer, including connectors (mail, calendar, Slack), MCP servers and web search. | Only when enabled in that computer's `gateway.local.json` |
+| `desktop` (Full access) | Everything Claude Code can do on the whole computer, including connectors (mail, calendar, Slack), MCP servers and web search. | Only when allowed on that computer: **Allow Full access** in the tray, or `chintu-desktop full-access on` |
 
 `inspect` and `develop` allow only file tools (and commands in `develop`), so connectors, MCP servers and web tools are refused there. The confinement is enforced by a hook before every tool call; its exact guarantees and gaps are in [deploy/README.md](deploy/README.md#execution-profiles), which also explains [how to enable `desktop`](deploy/README.md#enabling-the-desktop-profile).
 
@@ -188,9 +189,12 @@ Everything personal it needs (your name and timezone, personal life and work kep
 ```sh
 chintu-desktop ataria init      # about you, personal life, work, and which agent runs each job; re-run to edit
 chintu-desktop ataria doctor    # checks the profile, vault, agent sign-ins and secret references
+chintu-desktop ataria run notes # run one job now (or all of them, without a name), then rebuild the board
+chintu-desktop ataria schedule  # what runs when, and how the last runs went
+chintu-desktop ataria send --test NAME   # try WhatsApp or email delivery to one person
 ```
 
-The installer never asks when a profile already exists: it runs `doctor` instead. To set up a new computer from a profile you already have, pass it to the installer (`… | bash -s -- --ataria-profile ~/ataria.json`); it is copied into place, readable by you alone, and no questions are asked. Otherwise it offers `init` on a first install. Ataria runs on one computer, and the others only show its dashboard. On a computer that should not run it, install with `--no-ataria-runtime`, then pair it with the one that does: `ssh that-computer chintu-desktop pairing-code | chintu-desktop ataria connect -`. Ataria's design is in [docs/13-ataria.md](docs/13-ataria.md); in 0.7.0 test releases the scheduled jobs still come from the owner's existing setup and move into Chintu before 0.7.0.
+The installer never asks when a profile already exists: it runs `doctor` instead. To set up a new computer from a profile you already have, pass it to the installer (`… | bash -s -- --ataria-profile ~/ataria.json`); it is copied into place, readable by you alone, and no questions are asked. Otherwise it offers `init` on a first install. Ataria runs on one computer, and the others only show its dashboard. On a computer that should not run it, install with `--no-ataria-runtime`, then pair it with the one that does: `ssh that-computer chintu-desktop pairing-code | chintu-desktop ataria connect -`. Ataria's design is in [docs/13-ataria.md](docs/13-ataria.md); the schedule and sending digests by WhatsApp or email are both off until you switch them on. You can also answer the questions in a window: **Set up Ataria…** in the tray.
 
 ## Troubleshooting
 
@@ -308,7 +312,7 @@ The Android helper fetches Gradle and the SDK into `apps/android/.tooling/`; see
 
 - **Contract first.** Every HTTP route must exist in [`contracts/openapi.json`](contracts/openapi.json) before it is implemented; the gateway validates payloads against it and [`scripts/check_contract.py`](scripts/check_contract.py) checks it in CI. See the [API guide](docs/08-api-contract.md) and the [adapter protocol](contracts/adapter-protocol.md).
 - **Packaging and releases.** The root `VERSION` file is the single version; tagging `v<version>` builds and publishes the APK, disk image and Debian packages. See [packaging and releases](docs/11-packaging-and-releases.md).
-- **Design documents.** [Requirements](docs/01-requirements.md), [architecture](docs/02-architecture.md), [voice and Android](docs/03-voice-and-android.md), [agents and contracts](docs/04-agents-and-contracts.md), [security and operations](docs/05-security-and-operations.md), [delivery plan](docs/06-delivery-plan.md), [decisions and sources](docs/07-decisions-and-sources.md), [setup and first demo](docs/09-setup-and-first-demo.md), [the Chintu experience](docs/10-chintu-experience.md), [OKF data layer](docs/12-okf-notes.md), [Ataria plan](docs/13-ataria.md). Contributor conventions are in [AGENTS.md](AGENTS.md).
+- **Design documents.** [Requirements](docs/01-requirements.md), [architecture](docs/02-architecture.md), [voice and Android](docs/03-voice-and-android.md), [agents and contracts](docs/04-agents-and-contracts.md), [security and operations](docs/05-security-and-operations.md), [delivery plan](docs/06-delivery-plan.md), [decisions and sources](docs/07-decisions-and-sources.md), [setup and first demo](docs/09-setup-and-first-demo.md), [the Chintu experience](docs/10-chintu-experience.md), [OKF data layer](docs/12-okf-notes.md), [Ataria plan](docs/13-ataria.md), [screen control plan](docs/14-screen-control.md). Contributor conventions are in [AGENTS.md](AGENTS.md).
 
 ## License
 

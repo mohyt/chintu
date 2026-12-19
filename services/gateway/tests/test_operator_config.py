@@ -264,6 +264,31 @@ class OperatorConfigTests(unittest.TestCase):
         self.assertFalse(value["inference_performed"])
         self.assertFalse((self.root / "db.sqlite3").exists())
 
+    def test_agent_models_list_is_optional_and_checked(self):
+        from chintu_gateway.config import agent_runtime
+        base = {"enabled": True, "executable": "claude", "model": "claude-opus-5-5", "profiles": ["inspect"],
+                "load_user_settings": True}
+        agent_runtime(base)
+        agent_runtime({**base, "models": ["claude-opus-5-5", "claude-haiku-5-5"]})
+        for bad in ([], ["x"] * 2, ["--model"], ["A"], "claude-opus-5-5", ["m"] * 21):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                agent_runtime({**base, "models": bad})
+
+    def test_cli_reads_the_config_from_chintu_home(self):
+        self.load()
+        home = self.root / "home"
+        home.mkdir()
+        (home / "gateway.local.json").write_text(self.config_path.read_text().replace('"db.sqlite3"', '"data/chintu.sqlite3"'))
+        with patch.dict(os.environ, {"CHINTU_HOME": str(home)}), \
+                patch("sys.argv", ["chintu-gateway", "check-config"]), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            main()
+        self.assertTrue(json.loads(output.getvalue())["config_valid"])
+        with patch.dict(os.environ, {"CHINTU_HOME": ""}), patch("sys.argv", ["chintu-gateway", "check-config"]), \
+                contextlib.redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+            main()
+        self.assertIn("CHINTU_HOME", errors.getvalue())
+
     def test_auth_environment_override_rejected_for_both_saved_login_methods(self):
         cases = {"codex": ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_IDENTITY_TOKEN_FILE", "CODEX_HOME"),
                  "claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",

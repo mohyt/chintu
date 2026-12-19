@@ -8,5 +8,7 @@
   "tool-catalog.json": "ToolCatalog",
   "ataria-board.json": "AtariaBoard",
   "ataria-status.json": "AtariaStatus",
-  "ataria-done.json": "AtariaDoneRequest"
+  "ataria-done.json": "AtariaDoneRequest",
+  "saved-sessions.json": "SavedSessions",
+  "notes-page.json": "NotesPage"
 }

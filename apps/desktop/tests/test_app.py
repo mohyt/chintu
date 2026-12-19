@@ -1,6 +1,7 @@
 """Menu and CLI logic exercised with a stand-in for pystray, so no display is needed."""
 
 import contextlib
+import dataclasses
 import io
 import json
 import stat
@@ -13,8 +14,8 @@ import unittest
 from pathlib import Path
 
 from chintu_desktop import app as desktop_app
-from chintu_desktop import local, status, tailscale
-from chintu_desktop.layout import Layout
+from chintu_desktop import full_access, local, status, tailscale
+from chintu_desktop.layout import Layout, default_config
 from chintu_desktop.status import Presence
 from fake_gateway import FakeGateway, repo_layout, write_secret
 
@@ -38,8 +39,13 @@ class FakeIcon:
 
 
 class FakeMenuItem:
-    def __init__(self, text, action, enabled=True, visible=True, default=False, **_):
+    def __init__(self, text, action, enabled=True, visible=True, default=False, checked=None, **_):
         self._text, self.action, self.enabled, self.default = text, action, enabled, default
+        self._checked = checked
+
+    @property
+    def checked(self):
+        return self._checked(self) if callable(self._checked) else self._checked
 
     @property
     def text(self):
@@ -395,6 +401,95 @@ class PairedPhonesTests(_AppCase):
             self.assertIn("403", self.app.notice)
 
 
+class FullAccessMenuTests(_AppCase):
+    """The "Allow Full access" switch asks before turning on and restarts the gateway it supervises."""
+
+    def setUp(self):
+        super().setUp()
+        self.layout = self.app.layout
+        self.layout.home.mkdir(parents=True, exist_ok=True)
+        config = default_config(self.layout)
+        config["projects"][0]["path"] = str(self.repo)
+        self.layout.config.write_text(json.dumps(config))
+        self.app = self._make_app()
+        self.restarts = []
+        self.app.supervisor.restart = lambda: self.restarts.append(1) or "Restarted: ok"
+
+    def _on(self):
+        return full_access.read_status(self.layout.config)
+
+    def test_hidden_without_a_config(self):
+        self.layout.config.unlink()
+        self.assertNotIn("Allow Full access", _texts(self._make_app().icon.menu))
+
+    def test_turning_on_asks_then_writes_and_restarts(self):
+        item = _find(self._menu(), "Allow Full access")
+        self.assertFalse(item.checked)
+        item.click()
+        self._run_pending_threads()
+        self.assertFalse(self._on())
+        self.assertIn(full_access.WARNING, self.app.notice)
+        self.assertIn("Cancel", _texts(self._menu()))
+        _find(self._menu(), "Confirm: allow Full access").click()
+        self._run_pending_threads()
+        self.assertTrue(self._on())
+        self.assertEqual(self.restarts, [1])
+        self.assertEqual(stat.S_IMODE(self.layout.config.stat().st_mode), 0o600)
+        self.assertTrue(_find(self._menu(), "Allow Full access").checked)
+        self.assertIn("Full access is on", self.app.notice)
+
+    def test_cancel_and_stale_confirm_change_nothing(self):
+        _find(self._menu(), "Allow Full access").click()
+        _find(self._menu(), "Cancel").click()
+        self.assertFalse(self._on())
+        _find(self._menu(), "Allow Full access").click()
+        confirm = _find(self._menu(), "Confirm: allow Full access")
+        self.app._pending = None
+        confirm.click()
+        self._run_pending_threads()
+        self.assertFalse(self._on())
+        self.assertEqual(self.restarts, [])
+
+    def test_turning_off_needs_no_confirmation(self):
+        full_access.update_file(self.layout.config, True)
+        self.app = self._make_app()
+        self.app.supervisor.restart = lambda: self.restarts.append(1) or "Restarted: ok"
+        item = _find(self._menu(), "Allow Full access")
+        self.assertTrue(item.checked)
+        item.click()
+        self._run_pending_threads()
+        self.assertFalse(self._on())
+        self.assertEqual(self.restarts, [1])
+
+    def test_a_cli_switch_is_noticed_on_the_next_poll(self):
+        self.app._on_state(self.app.state)
+        self.assertEqual(self.restarts, [])
+        full_access.update_file(self.layout.config, True)  # what `chintu-desktop full-access on` does
+        self.app._on_state(self.app.state)
+        self.assertEqual(self.restarts, [1])
+        self.assertTrue(self.app.full_access)
+        self.assertIn("Full access was turned on", self.app.notice)
+        self.app._on_state(self.app.state)
+        self.assertEqual(self.restarts, [1])
+
+    def test_running_tasks_delay_the_restart_until_they_finish(self):
+        busy = dataclasses.replace(self.app.state, active_tasks=2)
+        self.app.state = busy
+        _find(self._menu(), "Allow Full access").click()
+        _find(self._menu(), "Confirm: allow Full access").click()
+        self._run_pending_threads()
+        self.assertTrue(self._on())
+        self.assertEqual(self.restarts, [])
+        self.assertIn("when the 2 running tasks finish", self.app.notice)
+        self.app._on_state(busy)
+        self.assertEqual(self.restarts, [])
+        self.app._on_state(dataclasses.replace(busy, active_tasks=0))
+        self.assertEqual(self.restarts, [1])
+        self.assertIn("Full access is on now", self.app.notice)
+        self.app._on_state(dataclasses.replace(busy, active_tasks=0))
+        self.assertEqual(self.restarts, [1])
+
+
 class ServeConfirmationTests(_AppCase):
     def setUp(self):
         super().setUp()
@@ -522,7 +617,7 @@ class CliTests(unittest.TestCase):
             finally:
                 desktop_app.tailscale.serve_status = real
         self.assertEqual(data["layout"]["kind"], "bundle")
-        self.assertEqual(data["secret_file"], str(Path(home) / "local.secret"))
+        self.assertEqual(data["secret_file"], str(Path(home) / "data" / "local.secret"))
         self.assertEqual(data["gateway_command"][:2], ["/app/Chintu", "gateway"])
 
     def test_main_uses_the_cli_layout(self):
@@ -539,6 +634,9 @@ class CliTests(unittest.TestCase):
         data = json.loads(out.getvalue())
         self.assertEqual(data["layout"], {"kind": "repo", "home": str(Path(repo).resolve() / "var"),
                                           "config": str(Path(repo).resolve() / "var" / "gateway.local.json"),
+                                          "database": str(Path(repo).resolve() / "var" / "chintu.sqlite3"),
+                                          "logs": str(Path(repo).resolve() / "var"),
+                                          "notes": str(Path(repo).resolve() / "var" / "notes"),
                                           "contract": str(Path(repo).resolve() / "contracts" / "openapi.json"),
                                           "gateway_command": [str(Path(repo).resolve() / ".venv/bin/chintu-gateway")]})
 

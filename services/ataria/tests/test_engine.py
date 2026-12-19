@@ -61,6 +61,15 @@ class PathTests(EngineCase):
         legacy = okf.Vault({**self.profile, "engine": {"state_dir": str(self.base / "state"), "layout": "data"}})
         self.assertEqual(legacy.path("work"), self.base / "state/work")
 
+    def test_an_unquoted_colon_does_not_lose_an_item(self):
+        path = self.base / "x.md"
+        path.write_text('---\ntype: Item\ntitle: Idea: paint the hall\ntags: [a, b]\ndue: null\nat: 2026-11-22T07:00:00+08:00\n---\n\nBody')
+        front, body = okf.read(path)
+        self.assertEqual((front["title"], front["tags"], front["due"], body), ("Idea: paint the hall", ["a", "b"], None, "Body"))
+        path.write_text("---\ntitle: [broken\n---\n")
+        with self.assertRaises(ValueError):
+            okf.read(path)
+
     def test_time_is_the_owners(self):
         self.assertEqual(self.v.parse_dt("2026-11-22T07:00:00").utcoffset().total_seconds(), 8 * 3600)
         self.assertEqual(okf.canonical_type("Ataria Item"), "Item")

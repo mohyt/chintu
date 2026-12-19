@@ -1,0 +1,32 @@
+# Feed packs the owner picks in `personal.sources.feeds.packs`. Public RSS or Atom, no login.
+# `regional` has no default. Add or replace packs with `personal.sources.feeds.custom_packs`
+# ({name: [{name, url}]}), or single feeds with `personal.sources.feeds.urls`.
+world:
+  - {name: BBC World, url: "https://feeds.bbci.co.uk/news/world/rss.xml"}
+  - {name: Al Jazeera, url: "https://www.aljazeera.com/xml/rss/all.xml"}
+regional: []
+tech:
+  - {name: Ars Technica, url: "https://feeds.arstechnica.com/arstechnica/index"}
+  - {name: The Verge, url: "https://www.theverge.com/rss/index.xml"}
+  - {name: Hacker News, url: "https://hnrss.org/frontpage"}
+ai:
+  - {name: OpenAI, url: "https://openai.com/news/rss.xml"}
+  - {name: Hugging Face, url: "https://huggingface.co/blog/feed.xml"}
+  - {name: Simon Willison, url: "https://simonwillison.net/atom/everything/"}
+business:
+  - {name: BBC Business, url: "https://feeds.bbci.co.uk/news/business/rss.xml"}
+cloud:
+  - {name: AWS What's New, url: "https://aws.amazon.com/about-aws/whats-new/recent/feed/"}
+  - {name: Azure Blog, url: "https://azure.microsoft.com/en-us/blog/feed/"}
+  - {name: Google Cloud Blog, url: "https://cloudblog.withgoogle.com/rss/"}
+  - {name: Kubernetes, url: "https://kubernetes.io/feed.xml"}
+security:
+  - {name: BleepingComputer, url: "https://www.bleepingcomputer.com/feed/"}
+  - {name: Krebs on Security, url: "https://krebsonsecurity.com/feed/"}
+  - {name: CISA Advisories, url: "https://www.cisa.gov/cybersecurity-advisories/all.xml"}
+regulators:
+  - {name: BIS, url: "https://www.bis.org/doclist/all_pressrels.rss"}
+  - {name: EBA, url: "https://www.eba.europa.eu/rss.xml"}
+  - {name: ESMA, url: "https://www.esma.europa.eu/rss.xml"}
+  - {name: SEC, url: "https://www.sec.gov/news/pressreleases.rss"}
+  - {name: Federal Reserve, url: "https://www.federalreserve.gov/feeds/press_all.xml"}

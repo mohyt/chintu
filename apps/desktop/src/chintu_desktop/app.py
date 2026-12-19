@@ -18,7 +18,7 @@ import time
 import webbrowser
 from dataclasses import asdict
 
-from . import __version__, autostart, daemon, engine, local, notify, pairing, remote, status, tailscale
+from . import __version__, autostart, daemon, engine, full_access, local, notify, pairing, remote, status, tailscale
 from .layout import Layout
 
 SERVE_REFRESH_EVERY_POLLS = 6  # with a 5 s poll that is every 30 s
@@ -87,10 +87,17 @@ class DesktopApp:
         self.tailscale_binary = tailscale.find_binary()
         self._poll_count = 0
         self._qr_process = None
+        self._setup_process = None
         self._lock = threading.Lock()
         self.notice = getattr(args, "port_notice", None)  # last action result, shown as a menu line
         self.no_daemon = bool(getattr(args, "no_daemon", False))
         self._pending = None  # (kind, target, asked_at): an action awaiting its "Confirm" click
+        # Full access as last read from gateway.local.json; the lock keeps the menu switch and the
+        # poll-time watcher (which notices `chintu-desktop full-access on|off`) from both restarting.
+        self._full_access_lock = threading.Lock()
+        self.full_access = full_access.read_status(self.layout.config)
+        # A Full access change waits to restart the gateway while tasks run: a restart would interrupt them.
+        self._restart_waiting = False
 
         from .icons import icon_set
         self.images = icon_set(size=64, mono=args.mono)
@@ -105,6 +112,7 @@ class DesktopApp:
         self._poll_count += 1
         if self._poll_count % SERVE_REFRESH_EVERY_POLLS == 1:
             self._refresh_tailscale()
+        self._check_full_access(new_state.active_tasks)
         self._call_on_main(self._apply_state, new_state)
 
     def _refresh_tailscale(self):
@@ -163,11 +171,18 @@ class DesktopApp:
         yield MenuItem("Show pairing QR", self._show_qr, enabled=state.daemon_running, default=True)
         yield MenuItem("Open pairing page in browser", self._open_pair_page, enabled=state.daemon_running)
         yield MenuItem("Open console", self._open_console, enabled=state.daemon_running)
+        yield MenuItem("Change Ataria settings\u2026" if self.engine.enabled() else "Set up Ataria\u2026", self._show_setup)
         dashboard = self._dashboard_title(state)
         if dashboard:
             yield MenuItem(dashboard, self._open_ataria)
         if state.daemon_running:
             yield MenuItem(self._phones_title(), Menu(self._phones_items))
+        if self.layout.config.is_file():
+            if self._pending_is("full_access"):
+                yield MenuItem("Confirm: allow Full access", self._allow_full_access_confirmed)
+                yield MenuItem("Cancel", self._cancel_pending)
+            else:
+                yield MenuItem("Allow Full access", self._toggle_full_access, checked=lambda item: self.full_access)
         yield Menu.SEPARATOR
         if self.supervisor.child_running():
             yield MenuItem("Stop daemon", self._stop_daemon)
@@ -321,6 +336,61 @@ class DesktopApp:
             self._say(message if ok else "Tailscale Serve: %s" % message)
         self._in_background(work)
 
+    # --- Full access: switched only here or with `chintu-desktop full-access`, never from the phone ---
+
+    def _toggle_full_access(self, icon, item):
+        if self.full_access:
+            self._in_background(lambda: self._set_full_access(False))
+        else:
+            self._ask("full_access", None, full_access.WARNING + " Open the menu again and choose Confirm.")
+
+    def _allow_full_access_confirmed(self, icon, item):
+        if not self._pending_is("full_access"):
+            self._say("That confirmation expired; choose Allow Full access again.")
+            return
+        self._pending = None
+        self._in_background(lambda: self._set_full_access(True))
+
+    def _set_full_access(self, enabled):
+        """Write the config and restart the gateway this tray supervises; runs on a worker thread."""
+        with self._full_access_lock:
+            try:
+                full_access.update_file(self.layout.config, enabled)
+            except (OSError, ValueError) as error:
+                self._say("Could not switch Full access: %s" % error)
+                return
+            self.full_access = enabled
+            restarted = self._restart_when_idle(self.state.active_tasks)
+        self._say("Full access is %s. %s" % ("on" if enabled else "off", restarted))
+        self.poller.poll_soon()
+
+    def _restart_when_idle(self, active_tasks):
+        """Restart the gateway now, or note that it restarts once the running tasks finish."""
+        if active_tasks:
+            self._restart_waiting = True
+            return ("The gateway restarts to apply it when the %d running task%s finish%s."
+                    % (active_tasks, "" if active_tasks == 1 else "s", "es" if active_tasks == 1 else ""))
+        self._restart_waiting = False
+        return self.supervisor.restart()
+
+    def _check_full_access(self, active_tasks=0):
+        """Runs on the poller thread: apply a switch made with the CLI, and a restart left waiting for tasks."""
+        if not self._full_access_lock.acquire(blocking=False):
+            return
+        try:
+            current = full_access.read_status(self.layout.config)
+            if current == self.full_access:
+                if not self._restart_waiting or active_tasks:
+                    return
+                self._restart_waiting = False
+                message = "Full access is %s now. %s" % ("on" if current else "off", self.supervisor.restart())
+            else:
+                self.full_access = current
+                message = "Full access was turned %s. %s" % ("on" if current else "off", self._restart_when_idle(active_tasks))
+        finally:
+            self._full_access_lock.release()
+        self._say(message)
+
     def _ask_revoke(self, client_id, name, icon, item):
         self._ask("revoke", client_id, "Revoking %s signs the phone out of this computer for good. Open Paired "
                                        "phones again and choose Confirm." % name)
@@ -370,6 +440,17 @@ class DesktopApp:
                 self._qr_process = subprocess.Popen(command, cwd=str(self.layout.home), stdin=subprocess.DEVNULL)
             except OSError as error:
                 self._say("Could not open the pairing window: %s" % error)
+
+    def _show_setup(self, icon, item):
+        with self._lock:
+            if self._setup_process is not None and self._setup_process.poll() is None:
+                self._say("The Ataria setup window is already open.")
+                return
+            command = window_command(self.layout, self.port, "setup-window")
+            try:
+                self._setup_process = subprocess.Popen(command, cwd=str(self.layout.home), stdin=subprocess.DEVNULL)
+            except OSError as error:
+                self._say("Could not open the Ataria setup: %s" % error)
 
     def _open_pair_page(self, icon, item):
         # Built here from the port and the layout's local.secret; a URL from the server is never trusted.
@@ -477,16 +558,20 @@ def is_frozen():
 
 
 def qr_window_command(layout, port, frozen=None, executable=None):
-    """The child process that shows the pairing window, resolving the same layout as the tray."""
+    return window_command(layout, port, "qr-window", frozen, executable)
+
+
+def window_command(layout, port, window, frozen=None, executable=None):
+    """The child process that shows a window, resolving the same layout as the tray."""
     frozen = is_frozen() if frozen is None else frozen
     executable = executable or sys.executable
     command = [executable] if frozen else [executable, "-m", "chintu_desktop.app"]
     command += ["--port", str(port)]
     if layout.kind == "repo":
         command += ["--repo", str(layout.repo)]
-    else:
+    if layout.owns_config:
         command += ["--home", str(layout.home)]
-    return command + ["qr-window"]
+    return command + [window]
 
 
 def _shared_options(parser, defaults):
@@ -504,7 +589,7 @@ def _shared_options(parser, defaults):
     parser.add_argument("--home", type=_path, default=defaults.get("home", argparse.SUPPRESS),
                         help="Chintu folder for the database, local secret, gateway.local.json and logs "
                              "(default: CHINTU_HOME, ~/Library/Application Support/Chintu on macOS, "
-                             "$XDG_DATA_HOME/chintu elsewhere; <repo>/var in the repository layout)")
+                             "$XDG_DATA_HOME/chintu elsewhere; <repo>/var in the repository layout unless given)")
     parser.add_argument("--gateway-args", default=defaults.get("gateway_args", argparse.SUPPRESS),
                         help="arguments for chintu-gateway when starting it, as one shell-quoted string "
                              "(default: --config <home>/gateway.local.json serve --provider claude-agent, or the "
@@ -525,6 +610,7 @@ def build_parser():
     for name, help_text in (("run", "show the tray icon (default)"),
                             ("status", "print one status snapshot as JSON and exit (no tray)"),
                             ("qr-window", "open the pairing QR window on its own (used by the tray)"),
+                            ("setup-window", "open the Ataria setup window on its own (used by the tray)"),
                             ("pairing-code", "print a one-time code that pairs another computer with this one "
                                              "(for `chintu-desktop ataria connect` there)"),
                             ("init", "create the Chintu folder and its default gateway.local.json when missing, "
@@ -532,6 +618,10 @@ def build_parser():
                             ("install-autostart", "install the login item for this user"),
                             ("uninstall-autostart", "remove the login item for this user")):
         _shared_options(commands.add_parser(name, help=help_text), {})
+    switch = commands.add_parser("full-access", help="allow or forbid Full access (the desktop profile) on this "
+                                                     "computer, or print whether it is allowed")
+    switch.add_argument("action", choices=("on", "off", "status"))
+    _shared_options(switch, {})
     return parser
 
 
@@ -585,8 +675,44 @@ def _init(layout):
     a repository checkout never gets a generated config. Returns the config path either way.
     """
     layout.ensure_home()
+    layout.migrate()
     layout.ensure_config()
     return layout.config
+
+
+def _full_access(layout, action, port, out=None, err=None):
+    """`chintu-desktop full-access on|off|status`. Returns the exit code.
+
+    The CLI cannot reach the tray's child process; the tray notices the changed config on its
+    next poll and restarts the gateway it supervises (`DesktopApp._check_full_access`).
+    """
+    out = out or (lambda line: print(line))
+    err = err or (lambda line: print(line, file=sys.stderr))
+    if action == "status":
+        out("on" if full_access.read_status(layout.config) else "off")
+        return 0
+    enabled = action == "on"
+    try:
+        layout.ensure_config()  # an installed Chintu gets its default config; a checkout's var/ never does
+        if not layout.config.is_file():
+            err("chintu-desktop: no operator config at %s; create it first." % layout.config)
+            return 1
+        changed = full_access.update_file(layout.config, enabled)
+    except (OSError, ValueError) as error:
+        err("chintu-desktop: %s" % error)
+        return 1
+    if enabled:
+        out("Warning: " + full_access.WARNING)
+    if not changed:
+        out("Full access was already %s in %s." % (action, layout.config))
+        return 0
+    out("Full access is now %s in %s." % (action, layout.config))
+    if daemon.port_is_listening(port):
+        out("The Chintu tray restarts the gateway it manages within a few seconds; a gateway started "
+            "elsewhere must be restarted to apply this.")
+    else:
+        out("It applies when the gateway next starts.")
+    return 0
 
 
 def _run_gateway(argv):
@@ -671,6 +797,8 @@ def main(argv=None):
     if command == "init":
         print(_init(args.layout))
         return 0
+    if command == "full-access":
+        return _full_access(args.layout, args.action, args.port)
     if command == "pairing-code":
         try:
             value = local.LocalClient(args.layout, args.port).post_json("/local/pairing-code")
@@ -690,6 +818,13 @@ def main(argv=None):
     if command == "uninstall-autostart":
         target, removed = autostart.uninstall()
         print("Removed %s" % target if removed else "Nothing to remove at %s" % target)
+        return 0
+    if command == "setup-window":
+        if not _display_available():
+            print("chintu-desktop: no display available; use `chintu-desktop ataria init`.", file=sys.stderr)
+            return 2
+        from . import engine, setup_window
+        setup_window.show_window(engine.profile_path(args.layout))
         return 0
     if command == "qr-window":
         if not _display_available():

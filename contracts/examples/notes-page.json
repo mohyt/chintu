@@ -1,0 +1,17 @@
+{
+  "notes": [
+    {
+      "note_id": "2c0f1591-a2ba-4993-b42e-d4e74373780c",
+      "title": "Standup",
+      "file": "2026-12-17-0930-2c0f1591.md",
+      "state": "open",
+      "chunks": 3,
+      "words": 41,
+      "created_at": "2026-12-17T04:00:19Z",
+      "updated_at": "2026-12-17T04:06:02Z",
+      "finished_at": null,
+      "preview": "Shipped the layout change. Next: notes sessions."
+    }
+  ],
+  "next_cursor": null
+}

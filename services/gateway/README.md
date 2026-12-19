@@ -95,12 +95,19 @@ idle session and creates a new attempt under the same task/session.
 
 ## Voice notes
 
-Authenticated `POST /api/v1/notes` opens a note, `POST /api/v1/notes/{id}/chunks` appends one
-spoken phrase (up to 4000 characters, 500 chunks), and `POST /api/v1/notes/{id}/finish` writes
-`YYYY-MM-DD-HHMM-<id>.md` into the operator's `notes_dir` (top-level config key, `~` allowed;
-default `notes/` beside the database; mode 0600) and returns the file name,
-word count and text. Notes belong to the pairing client; another client gets 404. Finishing is
-idempotent; appending after finish returns 409. No model touches a note; summarising or acting on notes is an ordinary instruction, and the `claude-agent` persona is told where the folder is.
+Authenticated `POST /api/v1/notes` opens a note (optional `title`), `POST /api/v1/notes/{id}/chunks`
+appends one spoken phrase (up to 4000 characters, 500 chunks) and rewrites
+`YYYY-MM-DD-HHMM-<id>.md` (OKF frontmatter with `state: open`, mode 0600), and
+`POST /api/v1/notes/{id}/finish` marks it `finished` and returns the file name, word count and text.
+`GET /api/v1/notes` lists notes, open first; `POST /api/v1/notes/{id}/reopen` continues a finished one
+under a "Continued" heading; `DELETE /api/v1/notes/{id}` moves the file to the system Trash.
+The folder is the one set from the phone (`GET`/`POST /api/v1/notes/settings`, always inside the
+owner's home folder), else the operator's `notes_dir` (top-level config key, `~` allowed; new
+installs use `notes/` in `CHINTU_HOME`), else `notes/` beside the database. Notes belong to the
+pairing client; another client gets 404. Finishing is idempotent; appending after finish returns
+409, and a note file replaced by a link is refused with `409 note_file_unavailable`. No model
+touches a note; summarising or acting on notes is an ordinary instruction, and every
+`claude-agent` task is told the current notes folder.
 
 ## Candidate computer discovery
 
@@ -198,7 +205,10 @@ loop, same-session follow-ups and interrupt-based cancellation. It needs the
 `claude-agent-sdk` package (in `requirements-dev.lock`; also `packages/agent-adapters[agent]`)
 and a signed-in `claude` executable; it never receives an API key. The runtime block has
 `enabled`, `executable`, `model`, `profiles`, `load_user_settings` and optional
-`max_turns`/`timeout_seconds` instead of CLI protocol evidence. `desktop` must be listed
+`max_turns`/`timeout_seconds`/`persona`/`models` instead of CLI protocol evidence. `models`
+lists the models a chat may pick (the runtime's `model` first is the default); a conversation
+pins its model, and a saved Claude Code session can be forked into a new conversation
+(`GET /api/v1/sessions`, `from_session`). `desktop` must be listed
 explicitly in both the runtime and the project to exist, and the adapter logs a one-line
 warning at start when it is. `inspect` and `develop` are confined to the registered
 workspace by a PreToolUse hook with no bare tool allows; `desktop` is unconfined

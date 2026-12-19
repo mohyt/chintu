@@ -89,7 +89,7 @@ class InstallerTests(unittest.TestCase):
                   "chmod +x $APP_BIN; PROFILE=$T/home/ataria.json; ")
         # Given a profile elsewhere: copied into place (private), then only checked.
         out = sh(script + "echo '{}' > $T/mine.json; CHINTU_ATARIA_PROFILE=$T/mine.json; setup_ataria > /dev/null; "
-                 "stat -c %a $PROFILE; cat $T/calls")
+                 "(stat -c %a $PROFILE 2>/dev/null || stat -f %Lp $PROFILE); cat $T/calls")
         self.assertEqual(out.splitlines(), ["600", "ataria doctor"])
         # A profile already in place: checked, never asked about, even with --ataria.
         out = sh(script + "mkdir -p $T/home; echo '{}' > $PROFILE; CHINTU_ATARIA=1; setup_ataria > /dev/null; cat $T/calls")

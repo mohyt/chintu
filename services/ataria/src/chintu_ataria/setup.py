@@ -194,6 +194,13 @@ def _context(p, current, questions):
     return out
 
 
+def _secret(p, secrets, name, question, why):
+    """Ask where one secret is kept. The secret itself is never asked for."""
+    now = secrets.get(name) or {}
+    store = p.choice(question, ("file", "keychain", "secret-service"), now.get("store"), why=why)
+    secrets[name] = {"store": store, "ref": p.ask("File path" if store == "file" else "Name of the entry", now.get("ref"), required=True)}
+
+
 def interview(current=None, ask=None):
     """Ask every part; returns the new profile (not yet saved). `current` supplies the defaults."""
     p = ask or Prompter()
@@ -252,8 +259,8 @@ def interview(current=None, ask=None):
     finance["enabled"] = p.yes("Should Ataria track your bank statements, bills and budget?", finance.get("enabled", False),
                                why="turns on the finance and ledger jobs")
     if finance["enabled"]:
-        finance["currency"] = p.ask("Currency (3 letters)", finance.get("currency", "INR" if owner["timezone"] == "Asia/Kolkata" else "USD"),
-                                    check=lambda v: None if len(v) == 3 and v.isalpha() and v.isupper() else "Use a code like INR or SGD.")
+        finance["currency"] = p.ask("Currency (3 letters)", finance.get("currency", "USD"),
+                                    check=lambda v: None if len(v) == 3 and v.isalpha() and v.isupper() else "Use a three-letter code such as USD or EUR.")
         finance["banks"] = p.items("Banks and cards", finance.get("banks", ()), why="to recognise statements and alerts")
         finance["statements_folder"] = p.ask("Folder where statements are saved", finance.get("statements_folder"),
                                              why="the finance job reads PDFs from here")
@@ -322,6 +329,8 @@ def interview(current=None, ask=None):
                                 why="the full refresh")
     schedule["midday"] = p.ask("Midday update (HH:MM)", schedule.get("midday", "13:30"), required=True, check=valid_clock,
                                why="what changed since the morning")
+    schedule["enabled"] = p.yes("Run the jobs on this computer at these times?", schedule.get("enabled", True),
+                                why="say no if another setup still runs them, so they never run twice")
     schedule["catch_up"] = p.yes("Run a missed step when the computer wakes up?", schedule.get("catch_up", True))
     out["schedule"] = schedule
 
@@ -343,10 +352,34 @@ def interview(current=None, ask=None):
         person["digests"] = [d for d in p.items(f"Which digests ({', '.join(DIGESTS)})", ("morning",)) if d in DIGESTS]
         recipients.append(person)
     delivery["recipients"] = recipients
+    secrets = dict(cur.get("secrets") or {})
+    used = {r["channel"] for r in recipients if r.get("address")} & {"whatsapp", "email"}
+    if used:
+        delivery["enabled"] = p.yes("Send these digests from this computer?", delivery.get("enabled", False),
+                                    why="say no if another setup still sends them, so nobody gets them twice")
+    if used and delivery["enabled"]:
+        if any("evening" in r.get("digests", ()) for r in recipients):
+            schedule["evening"] = p.ask("Evening digest (HH:MM)", schedule.get("evening", "20:00"), required=True, check=valid_clock)
+        if "email" in used:
+            mail = dict(delivery.get("email") or {})
+            mail["host"] = p.ask("Outgoing mail server", mail.get("host"), required=True, why="for example smtp.gmail.com")
+            mail["security"] = p.choice("Encryption", ("starttls", "ssl"), mail.get("security"))
+            mail["port"] = int(p.ask("Port", mail.get("port") or (465 if mail["security"] == "ssl" else 587), required=True,
+                                     check=lambda v: None if v.isdigit() and 0 < int(v) < 65536 else "Use a port number."))
+            mail["username"] = p.ask("Mail user name", mail.get("username"), required=True)
+            mail["secret"] = mail.get("secret") or "mail"
+            _secret(p, secrets, mail["secret"], "Where is the mail password kept", "use an app password; never type the password here")
+            delivery["email"] = mail
+        if "whatsapp" in used:
+            bridge = dict(delivery.get("whatsapp") or {})
+            bridge["url"] = p.ask("WhatsApp bridge on this computer", bridge.get("url") or "http://127.0.0.1:8790/send", required=True,
+                                  why="whatsmcp started with --send-token-file and --send-to")
+            bridge["secret"] = bridge.get("secret") or "whatsapp"
+            _secret(p, secrets, bridge["secret"], "Where is the bridge token kept", "the file given to --send-token-file")
+            delivery["whatsapp"] = bridge
     out["delivery"] = delivery
 
     p.heading("Secrets", "where they are kept, never the secret itself")
-    secrets = dict(cur.get("secrets") or {})
     if secrets:
         p.say("  Current: " + ", ".join(f"{k} in {v['store']}" for k, v in secrets.items()))
     while p.yes("Add a secret reference (for example statement passwords)?", False):
@@ -364,7 +397,7 @@ def interview(current=None, ask=None):
         suggested = Path("~/.config/chintu/ataria-deny.txt").expanduser()
         default_deny = "~/.config/chintu/ataria-deny.txt" if suggested.exists() else ""
     deny = p.ask("Local list of names and hosts that must never be shared (- for none)", default_deny,
-                 why="checked before anything leaves this computer")
+                 why="checked before a digest goes to anyone but you, and by the leaks check")
     privacy["deny_patterns_file"] = deny or None
     out["privacy"] = privacy
     for old in ("agents", "sources", "family", "context"):   # the pre-0.7.0 layout
@@ -468,6 +501,24 @@ def doctor(path=None, out=None, which=shutil.which, home=None):
         jobs = enabled_jobs(value)
         if not jobs:
             note("warn", "jobs", "no job is switched on; the board will be empty")
+        schedule = value.get("schedule") or {}
+        note("ok" if schedule.get("enabled") else "warn", "schedule",
+             f"jobs run at {schedule.get('morning', '07:00')} and {schedule.get('midday', '13:30')}" if schedule.get("enabled")
+             else "off; this computer runs the jobs only with: chintu-desktop ataria run")
+        if jobs.get("work") and (((value.get("work") or {}).get("sources") or {}).get("github") or {}).get("enabled"):
+            note("ok" if which("gh") else "warn", "github", "gh is installed" if which("gh") else "gh is not installed; pull requests are skipped")
+        delivery = value.get("delivery") or {}
+        outside = [r for r in delivery.get("recipients") or [] if r["channel"] in ("whatsapp", "email")]
+        if outside and not delivery.get("enabled"):
+            note("warn", "delivery", "off; WhatsApp and email digests are not sent from this computer")
+        elif outside:
+            without = [r["name"] for r in outside if not r.get("address")]
+            unset = [c for c in sorted({r["channel"] for r in outside})
+                     if (delivery.get(c) or {}).get("secret") not in (value.get("secrets") or {})]
+            if without or unset:
+                note("fail", "delivery", "; ".join([f"{n} has no number or address" for n in without] + [f"{c} is not set up" for c in unset]))
+            else:
+                note("ok", "delivery", f"on for {len(outside)}; try it with: chintu-desktop ataria send --test NAME")
         for agent in sorted({job["agent"] for job in jobs.values()}):
             users = ", ".join(sorted(name for name, job in jobs.items() if job["agent"] == agent))
             if not which(agent):

@@ -7,7 +7,7 @@ Files are named by *logical* paths such as `work/2026/11/22/items/x.md`, so the 
 reports and prompts keep one name for a file wherever it is stored:
 
 - content (items, todos, extracts, summaries, the board, done ticks) lives in the owner's vault,
-  in each section's `Ataria/` folder (`VAULT_HOMES`);
+  in each section's `Ataria/` folder (`VAULT_HOMES`, or the profile's own `engine.folders`);
 - operational files (run reports, logs, locks, the outbox, flow records) stay in the engine's
   state folder, never in the vault.
 
@@ -15,6 +15,7 @@ With `"engine": {"layout": "data"}` in the profile everything stays in the state
 prototype did before its vault move.
 """
 
+import json
 import os
 import re
 import tempfile
@@ -86,6 +87,7 @@ class Vault:
         default_state = (Path(profile_path).parent if profile_path else Path.home() / ".local/share/chintu") / "ataria"
         self.data = Path(engine.get("state_dir") or default_state).expanduser()
         self.layout = engine.get("layout", "vault")
+        self.homes = {**VAULT_HOMES, **(engine.get("folders") or {})}
 
     # --- time ---
     def now(self):
@@ -113,9 +115,9 @@ class Vault:
         if self.layout != "vault":
             return None
         logical = str(logical).strip("/")
-        for prefix in sorted(VAULT_HOMES, key=len, reverse=True):
+        for prefix in sorted(self.homes, key=len, reverse=True):
             if logical == prefix or logical.startswith(prefix + "/"):
-                return prefix, self.home / VAULT_HOMES[prefix]
+                return prefix, self.home / self.homes[prefix]
         return None
 
     def path(self, logical):
@@ -131,7 +133,7 @@ class Vault:
         """The logical path of a real file: the inverse of path()."""
         real = Path(real).resolve()
         if self.layout == "vault":
-            for prefix, rel in sorted(VAULT_HOMES.items(), key=lambda kv: len(kv[1]), reverse=True):
+            for prefix, rel in sorted(self.homes.items(), key=lambda kv: len(kv[1]), reverse=True):
                 base = (self.home / rel).resolve()
                 if real == base or base in real.parents:
                     return (prefix + "/" + str(real.relative_to(base))).rstrip("/.") if real != base else prefix
@@ -143,6 +145,14 @@ class Vault:
         return found if found.exists() else self.data / str(rel).strip("/")
 
 
+def _quoted(head):
+    """Quote plain one-line values such as `title: Idea: paint the hall`, which agents write now and then."""
+    def fix(match):
+        key, value = match.groups()
+        return match.group(0) if value[0] in "\"'[{|>&*!" else f"{key}: {json.dumps(value, ensure_ascii=False)}"
+    return re.sub(r"^([A-Za-z_]+): +(\S.*(?:: | #|:$).*)$", fix, head, flags=re.M)
+
+
 def read(path):
     """(frontmatter, body). Raises ValueError when the frontmatter is missing or not a mapping."""
     text = Path(path).read_text(encoding="utf-8")
@@ -151,7 +161,13 @@ def read(path):
     end = text.find("\n---", 3)
     if end < 0:
         raise ValueError("frontmatter not closed")
-    front = yaml.safe_load(text[3:end]) or {}
+    try:
+        front = yaml.safe_load(text[3:end]) or {}
+    except yaml.YAMLError as error:
+        try:
+            front = yaml.safe_load(_quoted(text[3:end])) or {}
+        except yaml.YAMLError:
+            raise ValueError(f"frontmatter is not valid YAML ({type(error).__name__})") from None
     if not isinstance(front, dict):
         raise ValueError("frontmatter is not a mapping")
     return front, text[end + 4:].lstrip("\n")

@@ -97,6 +97,11 @@ Deny rules and hooks from the owner's Claude Code settings still apply. The gate
 start and again per desktop task. Enable it only for workspaces where that is acceptable,
 and keep `inspect` for everything else.
 
+The tray's **Allow Full access** item (with a confirmation) and `chintu-desktop full-access on|off|status`
+make that edit for every project, write the config atomically with mode 0600 and restart the
+gateway the tray started, after any running tasks finish. A gateway started elsewhere (launchd,
+systemd, a terminal) must be restarted there. The phone cannot change this setting.
+
 ## Connectors and MCP servers
 
 With `load_user_settings: true`, the connectors available to a task are the MCP servers
@@ -204,7 +209,7 @@ Where things live after installation:
 | `/opt/chintu/share/chintu/openapi.json` | the API contract; the launchers export `CHINTU_CONTRACT` pointing here |
 | `/opt/chintu/bin/chintu-desktop`, `/opt/chintu/bin/chintu-gateway` | launchers that `exec` the virtualenv's console scripts; `/usr/bin/chintu-desktop` and `/usr/bin/chintu-gateway` are symlinks to them |
 | `/usr/share/applications/ai.chintu.desktop`, `/usr/share/icons/hicolor/256x256/apps/chintu.png` | the "Chintu" entry in the app grid (`chintu-desktop run`) and its icon |
-| `~/.local/share/chintu/` (or `$XDG_DATA_HOME/chintu`, `CHINTU_HOME`) | per-user data, created on first use: `gateway.local.json`, `chintu.sqlite3`, `local.secret`, logs |
+| `~/.local/share/chintu/` (or `$XDG_DATA_HOME/chintu`, `CHINTU_HOME`) | per-user data, created on first use: `gateway.local.json`, `desktop.json`, `data/` (`chintu.sqlite3`, `local.secret`), `logs/`, `notes/` |
 
 The virtualenv sees the system site-packages so that `gi` from `python3-gi` and the
 AppIndicator typelib (`gir1.2-ayatanaappindicator3-0.1`) are importable; both are in

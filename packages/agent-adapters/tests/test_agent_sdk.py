@@ -250,6 +250,40 @@ class ClaudeAgentAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fake.clients[-1].options.kwargs["resume"], SESSION)
         self.assertEqual(events[0].provider_session_id, SESSION)
 
+    async def test_model_is_chosen_per_task_from_the_allowed_list(self):
+        adapter = self.adapter()
+        self.assertEqual(adapter.capabilities().models, ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"))
+        self.assertTrue(adapter.capabilities().fork)
+        self.assertEqual(adapter.build_options(self.command(), self.root).kwargs["model"], "claude-opus-5-5")
+        events = await self.collect(adapter, self.command("hi", model="claude-haiku-5-5"))
+        self.assertEqual(events[-1].kind, "succeeded")
+        self.assertEqual(fake.clients[-1].options.kwargs["model"], "claude-haiku-5-5")
+        refused = await self.collect(adapter, self.command("hi", model="gpt-9"))
+        self.assertEqual(refused[0].payload["error"]["code"], "unsupported_capability")
+        narrow = self.adapter(model="claude-sonnet-5-5", models=("claude-haiku-5-5",))
+        self.assertEqual(narrow.capabilities().models, ("claude-sonnet-5-5", "claude-haiku-5-5"))
+
+    def test_persona_names_the_notes_folder_given_with_the_task(self):
+        adapter = self.adapter()
+        plain = adapter.build_options(self.command(), self.root).kwargs["system_prompt"]["append"]
+        self.assertNotIn("Voice notes", plain)
+        named = adapter.build_options(self.command(notes_dir="/home/sam/Notes"), self.root).kwargs["system_prompt"]["append"]
+        self.assertTrue(named.startswith(plain))
+        self.assertIn("Markdown files in /home/sam/Notes ", named)
+
+    async def test_fork_copies_the_saved_session_and_reports_the_new_one(self):
+        from fake_agent_sdk import FORKED_SESSION
+        adapter = self.adapter()
+        events = await self.collect(adapter, self.command("go on", provider_session_id=SESSION, fork=True))
+        self.assertEqual(events[-1].kind, "succeeded")
+        options = fake.clients[-1].options.kwargs
+        self.assertEqual((options["resume"], options["fork_session"]), (SESSION, True))
+        self.assertEqual({event.provider_session_id for event in events}, {FORKED_SESSION})
+        missing = await self.collect(adapter, self.command("x", fork=True))
+        self.assertEqual(missing[0].payload["error"]["code"], "invalid_request")
+        plain = adapter.build_options(self.command(provider_session_id=SESSION), self.root).kwargs
+        self.assertNotIn("fork_session", plain)
+
     async def test_invalid_session_rejected_before_launch(self):
         events = await self.collect(self.adapter(), self.command("x", provider_session_id="--continue"))
         self.assertEqual([event.kind for event in events], ["failed"])

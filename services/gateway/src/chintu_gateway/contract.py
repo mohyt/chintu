@@ -55,6 +55,11 @@ class Contract:
             ) for name in self.document["components"]["schemas"]
         }
 
+    @property
+    def version(self):
+        """The API version the contract describes (`info.version`), reported by /api/v1/info."""
+        return self.document["info"]["version"]
+
     def validate(self, name, value):
         self.validators[name].validate(value)
         return value

@@ -49,23 +49,31 @@ that `Layout` instead of a repository path:
 
 | Layout | When | Gateway command | Contract | Chintu folder (data) |
 | --- | --- | --- | --- | --- |
-| `repo` | `--repo`, `CHINTU_REPO`, or the package is imported from a checkout that has `contracts/openapi.json` and `.venv/bin/chintu-gateway` | `<repo>/.venv/bin/chintu-gateway` | `<repo>/contracts/openapi.json` | `<repo>/var/` |
+| `repo` | `--repo`, `CHINTU_REPO`, or the package is imported from a checkout that has `contracts/openapi.json` and `.venv/bin/chintu-gateway` | `<repo>/.venv/bin/chintu-gateway` | `<repo>/contracts/openapi.json` | `<repo>/var/`, or `CHINTU_HOME`/`--home` when given |
 | `bundle` | a PyInstaller build (`sys.frozen`), the macOS `.app` | `<executable> gateway …` (the same binary, see below) | `contracts/openapi.json` inside the bundle (`sys._MEIPASS`) | per-user folder |
 | `installed` | console scripts in a virtualenv, e.g. the Debian package's `/opt/chintu/venv` | `chintu-gateway` next to the running interpreter | first of `$CHINTU_CONTRACT`, `<prefix>/share/chintu/openapi.json`, `<prefix>/../share/chintu/openapi.json` | per-user folder |
 
-The per-user Chintu folder is `--home` or `CHINTU_HOME` when given, otherwise
-`~/Library/Application Support/Chintu` on macOS and `$XDG_DATA_HOME/chintu`
-(default `~/.local/share/chintu`) elsewhere. It is created owner-only (0700) on first
-use and holds:
+The per-user Chintu folder is `--home` or `CHINTU_HOME` when given (any folder; in a checkout
+it replaces `var/`), otherwise `~/Library/Application Support/Chintu` on macOS and
+`$XDG_DATA_HOME/chintu` (default `~/.local/share/chintu`) elsewhere. It and its sub-folders
+are created owner-only (0700) on first use:
 
-| File | Written by |
+| Path | Written by |
 | --- | --- |
-| `gateway.local.json` | this app, once, when missing (never in the `repo` layout): see "Configuration" |
-| `chintu.sqlite3` | the gateway (tasks, paired phones) |
-| `local.secret` | the gateway, fresh on every start (mode 0600) |
-| `desktop-gateway.log` | this app, the output of a gateway it started |
+| `gateway.local.json` | this app, once, when missing (never in a checkout's own `var/`): see "Configuration"; its paths are relative to this folder |
 | `desktop.json` | this app: the gateway port it settled on (`{"port": 8766}`) when 8765 was taken by another program; delete it to go back to 8765 |
-| `desktop.log`, `desktop.err.log` | launchd, when the login item is installed |
+| `data/chintu.sqlite3` | the gateway (tasks, conversations, paired phones), with its WAL files and worker lock |
+| `data/local.secret` | the gateway, fresh on every start (mode 0600), beside its database |
+| `logs/desktop-gateway.log` | this app, the output of a gateway it started |
+| `logs/desktop.log`, `logs/desktop.err.log` | launchd, when the login item is installed |
+| `notes/` | the gateway: the OKF notes bundle ([12](../../docs/12-okf-notes.md)) |
+
+A folder from an earlier release, with the database and logs at the top, is moved into
+`data/` and `logs/` the next time "Start daemon" runs (or `chintu-desktop init`), while the
+gateway is stopped; the config's `database` is rewritten to `data/chintu.sqlite3` and the
+previous config kept as `gateway.local.json.bak-layout`. A config naming any other database
+or notes folder is left as it is. The gateway CLI also reads `CHINTU_HOME`: without
+`--config` or `--database` it uses `$CHINTU_HOME/gateway.local.json`.
 
 Port choice: an explicit `--port` wins, then the port saved in `desktop.json`, then 8765. When
 the tray starts (bundle and installed layouts, no `--port`, no `--no-daemon`) and the port answers
@@ -285,13 +293,13 @@ without `DISPLAY`/`WAYLAND_DISPLAY` it exits the same way instead of raising. Th
 Without `--gateway-args`, "Start daemon" runs
 `chintu-gateway --config <folder>/gateway.local.json serve --provider claude-agent --port <port>`
 when that config exists, otherwise the scripted fixture
-`chintu-gateway --database <folder>/chintu.sqlite3 serve --scripted --contract <contract> --port <port>`.
+`chintu-gateway --database <folder>/data/chintu.sqlite3 serve --scripted --contract <contract> --port <port>`.
 In the `bundle` and `installed` layouts the app first writes a default
 `gateway.local.json` (mode 0600) when there is none, so a fresh install goes straight to
 the real provider: one project `home` (the user's home folder, profiles `inspect` and
 `develop`), the `claude-agent` runtime enabled with model `claude-opus-5-5` and
 `executable: "claude"`, the `claude` and `codex` CLI runtimes disabled, and `notes_dir`
-`~/Documents/Chintu Notes`. It matches `config/gateway.example.json` and passes
+`notes` (the folder's `notes/`). It matches `config/gateway.example.json` and passes
 `chintu-gateway --config <folder>/gateway.local.json check-config`; edit it to add
 workspaces. `executable: "claude"` is looked up on `PATH` and otherwise falls back to the
 Claude Code CLI bundled inside the `claude-agent-sdk` package, so no separate `claude`

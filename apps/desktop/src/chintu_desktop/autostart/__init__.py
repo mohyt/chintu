@@ -7,7 +7,8 @@ PyInstaller bundle and the installed wheel) and use three placeholders:
 
 - `__EXEC__`: the program to launch, from `Layout.desktop_executable` (the frozen
   bundle itself, `<venv>/bin/chintu-desktop`, or `<repo>/.venv/bin/chintu-desktop`);
-- `__DATA__`: the Chintu folder (`Layout.home`), passed as `--home` and used for logs;
+- `__DATA__`: the Chintu folder (`Layout.home`), passed as `--home`;
+- `__LOGS__`: its log folder (`Layout.logs`), where launchd writes the tray's output;
 - `__HOME__`: the user's home directory, for `HOME` and `PATH` in the launchd environment.
 
 The entries never `cd` into a repository; the app resolves its layout from `--home`.
@@ -33,9 +34,9 @@ def target_path(platform=None, home=None):
     return home / ".config" / "autostart" / DESKTOP_NAME
 
 
-def render_template(text, executable, data, home):
-    return (text.replace("__EXEC__", str(executable)).replace("__DATA__", str(data))
-            .replace("__HOME__", str(home)))
+def render_template(text, executable, data, home, logs=None):
+    return (text.replace("__EXEC__", str(executable)).replace("__LOGS__", str(logs or data))
+            .replace("__DATA__", str(data)).replace("__HOME__", str(home)))
 
 
 def install(layout, platform=None, home=None):
@@ -47,7 +48,7 @@ def install(layout, platform=None, home=None):
     target.parent.mkdir(parents=True, exist_ok=True)
     executable = layout.desktop_executable
     layout.ensure_home()  # launchd needs the log directory to exist
-    target.write_text(render_template(source.read_text(), executable, layout.home, home))
+    target.write_text(render_template(source.read_text(), executable, layout.home, home, layout.logs))
     if platform == "darwin":
         hint = "Loads at next login; to start now: launchctl load %s" % target
     else:

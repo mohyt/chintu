@@ -58,6 +58,10 @@ def dashboard_config(profile):
         "kids": any(str(m.get("relation", "")).lower() in ("child", "son", "daughter", "kid") for m in family if isinstance(m, dict)),
         "work": bool((profile.get("work") or {}).get("enabled", True)),
         "region": {"name": growth.get("region_name") or "", "tag": growth.get("region_tag") or ""},
+        "locale": (profile.get("owner") or {}).get("locale") or "en-GB",
+        "currency": (personal.get("finance") or {}).get("currency") or "",
+        "topics": [{"name": t["name"], "tag": t["tag"], "draft": bool(t.get("draft"))} for t in growth.get("topics") or []],
+        **({"habit": growth["habit"]} if growth.get("habit") else {}),
         "course": growth.get("course") if isinstance(growth.get("course"), dict) else None,
     }
 

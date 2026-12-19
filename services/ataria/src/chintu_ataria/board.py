@@ -10,13 +10,13 @@
 4. Write `app/YYYY/MM/DD/today.md`. Lines outside work use the safe short title, so amounts and
    private details never reach the board's titles.
 5. Write messages to the outbox: one summary to the owner, and a home update to each recipient
-   who gets the family area, only when something is new. A delivery plugin sends them.
+   who gets the family area, only when something is new. `delivery.py` sends them.
 """
 
 import json
 from datetime import timedelta
 
-from . import vault as okf
+from . import delivery, vault as okf
 
 VERSION = "merge/1"
 LANE_RANK = {lane: index for index, lane in enumerate(okf.LANES)}
@@ -226,11 +226,11 @@ class Merge:
                     LANE_RANK[e["lane"]], e["kind"] != "item", e["title"].lower())
 
         entries.sort(key=key)
-        p0 = 0
+        p0, limit = 0, (self.profile.get("engine") or {}).get("max_p0", 3)
         for e in entries:
             if e["group"] == "open" and e["p"] == "P0" and not e["nested"]:
                 p0 += 1
-                if p0 > 3:
+                if p0 > limit:
                     e["p"], e["capped"] = "P1", True
         entries.sort(key=key)
         return entries, errors
@@ -240,7 +240,10 @@ class Merge:
         today = today or now
         slot = slot or ("morning" if now.hour < 12 else "midday")
         entries, errors = self.build(today)
-        lanes = {lane: self.last_run(lane, today) for lane in okf.LANES + ["google", "interviews", "review"]}
+        jobs = self.profile.get("jobs") or {}
+        off = {"result": "off", "at": None, "sources_health": []}    # switched off in the profile: nothing to look at
+        lanes = {lane: off if jobs and not (jobs.get(lane) or {}).get("enabled") else self.last_run(lane, today)
+                 for lane in okf.LANES + ["google", "interviews", "review"]}
         c = counts_of(entries)
         front = {
             "type": "Ataria Today", "title": f"Ataria today {today:%Y-%m-%d}", "date": f"{today:%Y-%m-%d}",
@@ -256,25 +259,35 @@ class Merge:
 
     # --- messages ---
     def recipients(self):
-        """(owner's recipient or None, [other recipients who get the family area])."""
-        everyone = [r for r in ((self.profile.get("delivery") or {}).get("recipients") or []) if isinstance(r, dict)]
-        mine = next((r for r in everyone if r.get("name", "").lower() == self.owner.lower()), None)
-        family = [r for r in everyone if r is not mine and "family" in (r.get("areas") or [])]
-        return mine, family
+        """(the owner's recipients, the other recipients who get the family area)."""
+        everyone = [r for r in ((self.profile.get("delivery") or {}).get("recipients") or []) if isinstance(r, dict) and r.get("name")]
+        mine = [r for r in everyone if delivery.is_owner(r, self.owner)]
+        return mine, [r for r in everyone if r not in mine and "family" in (r.get("areas") or [])]
+
+    def owner_digests(self, slot):
+        """{to: areas or None for everything}: the owner's digests due in this slot. `me` is the full one."""
+        mine, _ = self.recipients()
+        due = {delivery.message_to(r, self.owner): delivery.owner_areas(r) for r in mine if delivery.wants(r, slot)}
+        return {"me": None, **due} if due or not mine else {}
 
     def messages(self, entries, c, lanes, slot, today, now):
         state_file = self.state / ".outbox-state.json"
         state = json.loads(state_file.read_text()) if state_file.exists() else {}
-        mine, family = self.recipients()
-        wants = lambda r: slot not in ("morning", "midday", "evening") or slot in (r.get("digests") or [slot])
-        family = [r for r in family if wants(r)]
-        home, home_lines, state["home"] = home_text(entries, today, state, bool(family))
-        names = ", ".join(r["name"] for r in family)
-        if mine is None or wants(mine):
-            self.message("me", slot, today, me_text(entries, c, lanes, slot, home_lines, names, self.dashboard_url()), now)
-        if home:
-            for r in family:
-                self.message(r["name"].lower(), slot, today, home, now)
+        family = [r for r in self.recipients()[1] if delivery.wants(r, slot)]
+        earlier = state.pop("home", {})    # one list for everybody, before each person had their own
+        told, home_lines = [], []
+        people = state.setdefault("people", {})
+        for to, name in {delivery.message_to(r, self.owner): r["name"] for r in family}.items():
+            home, lines, people[to] = home_text(entries, today, {"home": people.get(to, dict(earlier))}, True)
+            if home:
+                self.message(to, slot, today, home, now)
+                told.append(name)
+                home_lines += [line for line in lines if line not in home_lines]
+        for to, areas in self.owner_digests(slot).items():
+            seen = entries if areas is None else [e for e in entries if area_of(e) in areas]
+            home = home_lines if areas is None or "personal" in areas else []
+            text = me_text(seen, c if areas is None else counts_of(seen), lanes, slot, home, ", ".join(told), self.dashboard_url())
+            self.message(to, slot, today, text, now)
         self.state.mkdir(parents=True, exist_ok=True)
         state_file.write_text(json.dumps(state))
 
@@ -320,12 +333,22 @@ class Merge:
                 parts.append((lane, text))
         if not parts:
             return []
-        text = f"Ataria month in review · {previous:%B %Y}\n\n" + "\n\n".join(f"{lane.title()}\n{t}" for lane, t in parts)
-        self.message("me", f"monthly-{now:%d}", now, text, now)
+        for to, areas in self.owner_digests(f"monthly-{now:%d}").items():
+            mine = [(lane, t) for lane, t in parts if areas is None or LANE_AREAS.get(lane, "personal") in areas]
+            if mine:
+                text = f"Ataria month in review · {previous:%B %Y}\n\n" + "\n\n".join(f"{lane.title()}\n{t}" for lane, t in mine)
+                self.message(to, f"monthly-{now:%d}", now, text, now)
         state[month] = sorted(sent | {lane for lane, _ in parts})
         self.state.mkdir(parents=True, exist_ok=True)
         state_file.write_text(json.dumps(state))
         return [lane for lane, _ in parts]
+
+
+LANE_AREAS = {"work": "work", "meetings": "work", "finance": "finance", "ledger": "finance"}
+
+
+def area_of(entry):
+    return "work" if entry.get("pillar") == "work" else LANE_AREAS.get(entry["lane"], "personal")
 
 
 def human_verified(front):

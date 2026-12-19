@@ -6,7 +6,7 @@ Templates in the repository hold no personal information; every personal value c
   {{ owner.name }}                 a profile value (dotted path); a missing one stops the render
   {{ owner.role? }}                optional: renders empty when missing
   {{ work.clients | join }}        a list joined with ", "  (also: | names, | bullets, | json)
-  {{#if family}} ... {{else}} ... {{/if}}   a section kept only when the value is present and non-empty
+  {{#if family}} ... {{else}} ... {{/if}}   a section kept only when the value is present, not empty and not false
   {{include skills/work.md}}       another template, relative to the templates folder (3 levels deep)
   {{ATARIA_ROOT}}                  an upper-case runtime value (paths, dates) from the caller, never the profile
 
@@ -102,7 +102,8 @@ def render_text(text, profile, runtime=None, base=None, depth=0):
             changed = True
             body = match.group(2)
             yes, _, no = body.partition("{{else}}")
-            return yes if present(lookup(profile, match.group(1))) else no
+            found = lookup(profile, match.group(1))
+            return yes if present(found) and found is not False else no
         text = IF_BLOCK.sub(section, text)
         if not changed:
             break

@@ -38,12 +38,19 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual(layout.secret, repo / "var" / "local.secret")
         self.assertEqual(layout.gateway_log, repo / "var" / "desktop-gateway.log")
         self.assertEqual(layout.desktop_executable, repo / ".venv" / "bin" / "chintu-desktop")
-        self.assertEqual(layout.notes_dir, Path.home() / "Documents" / "Chintu Notes")
+        self.assertEqual(layout.notes_dir, repo / "var" / "notes")
+        self.assertFalse(layout.owns_config)
 
-    def test_repo_env_wins_over_frozen_and_home(self):
+    def test_repo_env_wins_over_frozen_and_chintu_home_moves_its_data(self):
         with tempfile.TemporaryDirectory() as root:
             layout = Layout.detect(env={"CHINTU_REPO": root, "CHINTU_HOME": "/elsewhere"}, frozen=True)
-        self.assertEqual((layout.kind, layout.home), ("repo", Path(root).resolve() / "var"))
+        self.assertEqual((layout.kind, layout.home, layout.repo), ("repo", Path("/elsewhere").resolve(), Path(root).resolve()))
+        self.assertEqual(layout.gateway_command, (str(Path(root).resolve() / ".venv" / "bin" / "chintu-gateway"),))
+        self.assertTrue(layout.owns_config)
+        self.assertEqual(layout.database, Path("/elsewhere").resolve() / "data" / "chintu.sqlite3")
+        self.assertEqual(layout.secret, Path("/elsewhere").resolve() / "data" / "local.secret")
+        self.assertEqual(layout.gateway_log, Path("/elsewhere").resolve() / "logs" / "desktop-gateway.log")
+        self.assertEqual(layout.notes_dir, Path("/elsewhere").resolve() / "notes")
 
     def test_package_inside_checkout_is_the_repo_layout(self):
         layout = Layout.detect(env={})
@@ -106,7 +113,8 @@ class DetectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             layout = Layout.detect(repo=root, env={})
         data = json.loads(json.dumps(layout.describe()))
-        self.assertEqual(sorted(data), ["config", "contract", "gateway_command", "home", "kind"])
+        self.assertEqual(sorted(data), ["config", "contract", "database", "gateway_command", "home", "kind",
+                                        "logs", "notes"])
         self.assertEqual(data["kind"], "repo")
         self.assertEqual(data["gateway_command"], list(layout.gateway_command))
 
@@ -162,7 +170,8 @@ class EnsureConfigTests(unittest.TestCase):
         self.assertEqual(list(config.settings.projects), ["home"])
         self.assertEqual(config.settings.projects["home"]["path"], Path.home().resolve())
         self.assertEqual(config.settings.projects["home"]["execution_profiles"], ["inspect", "develop"])
-        self.assertEqual(config.settings.notes_dir, (Path.home() / "Documents" / "Chintu Notes").resolve())
+        self.assertEqual(config.settings.database, (Path(root) / "Chintu" / "data" / "chintu.sqlite3").resolve())
+        self.assertEqual(config.settings.notes_dir, (Path(root) / "Chintu" / "notes").resolve())
         self.assertEqual([name for name, value in config.runtimes.items() if value["enabled"]], ["claude-agent"])
         agent = config.runtimes["claude-agent"]
         self.assertEqual((agent["executable"], agent["model"], agent["profiles"], agent["load_user_settings"]),
@@ -192,3 +201,65 @@ class EnsureConfigTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StructureTests(unittest.TestCase):
+    def _bundle(self, root):
+        return Layout.detect(home=Path(root) / "Chintu", env={}, frozen=True, executable="/x/chintu")
+
+    def test_ensure_home_creates_private_sub_folders(self):
+        with tempfile.TemporaryDirectory() as root:
+            layout = self._bundle(root)
+            self.assertTrue(layout.ensure_home())
+            self.assertFalse(layout.ensure_home())
+            for name in ("", "data", "logs", "notes"):
+                self.assertEqual(os.stat(layout.home / name).st_mode & 0o777, 0o700, name)
+
+    def test_database_follows_the_config(self):
+        with tempfile.TemporaryDirectory() as root:
+            layout = self._bundle(root)
+            layout.ensure_home()
+            layout.config.write_text(json.dumps({"database": "elsewhere/db.sqlite3"}))
+            self.assertEqual(layout.database, layout.home / "elsewhere" / "db.sqlite3")
+            self.assertEqual(layout.secret, layout.home / "elsewhere" / "local.secret")
+            layout.config.write_text(json.dumps({"database": "/abs/db.sqlite3"}))
+            self.assertEqual(layout.database, Path("/abs/db.sqlite3"))
+
+    def test_migrate_moves_a_flat_folder_once(self):
+        with tempfile.TemporaryDirectory() as root:
+            layout = self._bundle(root)
+            layout.home.mkdir()
+            config = {"version": 1, "database": "chintu.sqlite3", "notes_dir": "~/Documents/Chintu Notes"}
+            layout.config.write_text(json.dumps(config))
+            for name in ("chintu.sqlite3", "chintu.sqlite3-wal", "local.secret", "desktop-gateway.log", "desktop.log"):
+                (layout.home / name).write_text(name)
+            moved = layout.migrate()
+            self.assertEqual(sorted(moved), sorted(["chintu.sqlite3", "chintu.sqlite3-wal", "local.secret",
+                                                    "desktop-gateway.log", "desktop.log"]))
+            self.assertEqual((layout.home / "data" / "chintu.sqlite3").read_text(), "chintu.sqlite3")
+            self.assertEqual(layout.database, layout.home / "data" / "chintu.sqlite3")
+            self.assertEqual(layout.gateway_log.read_text(), "desktop-gateway.log")
+            rewritten = json.loads(layout.config.read_text())
+            self.assertEqual(rewritten["database"], "data/chintu.sqlite3")
+            self.assertEqual(rewritten["notes_dir"], "~/Documents/Chintu Notes")  # other settings untouched
+            self.assertEqual(os.stat(layout.config).st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads((layout.home / "gateway.local.json.bak-layout").read_text()), config)
+            self.assertEqual(layout.migrate(), [])
+
+    def test_migrate_leaves_a_custom_database_alone(self):
+        with tempfile.TemporaryDirectory() as root:
+            layout = self._bundle(root)
+            layout.home.mkdir()
+            layout.config.write_text(json.dumps({"database": "/srv/chintu.sqlite3"}))
+            (layout.home / "chintu.sqlite3").write_text("stray")
+            self.assertEqual(layout.migrate(), [])
+            self.assertTrue((layout.home / "chintu.sqlite3").exists())
+
+    def test_migrate_never_touches_a_checkouts_var(self):
+        with tempfile.TemporaryDirectory() as root:
+            layout = Layout.detect(repo=root, env={})
+            layout.home.mkdir()
+            layout.config.write_text(json.dumps({"database": "chintu.sqlite3"}))
+            (layout.home / "chintu.sqlite3").write_text("db")
+            self.assertEqual(layout.migrate(), [])
+            self.assertFalse(layout.ensure_config())
