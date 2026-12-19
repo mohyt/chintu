@@ -85,6 +85,7 @@ A cellular handover disconnects the phone. The desktop continues accepted jobs. 
 | FR-29 | Allow or refuse Full access on each computer from that computer | V1 | Tray switch with a confirmation and `chintu-desktop full-access on|off|status`; the gateway restarts with the change; the phone offers Full access only where it is on and warns before using it (D31) |
 | FR-30 | Keep voice notes as sessions: title, list, continue, reopen, delete and choose the folder | V1 | The file is current after every phrase; "Chintu, new note called X", "Chintu, continue note X", "finish note" or just "Chintu" work by voice; the Notes sheet continues, reopens or moves a note to the computer's Trash; a banner shows on every screen while a note records; the notes folder can be set from the phone only inside the home folder (D32) |
 | FR-31 | Run Ataria's jobs on a schedule from this repository, set up per machine | V1 | `ataria.json` chooses each job's agent, times, connectors, folders and wording; jobs only read their sources and write only their own folders; a failing job never stops the board; the schedule is off until switched on (`docs/13-ataria.md`) |
+| FR-32 | Send Ataria digests by WhatsApp and email | V1 | Off until switched on; only to the recipients in `ataria.json`; each message at most once; mail is always encrypted; the WhatsApp bridge is on the same computer (`docs/13-ataria.md`) |
 
 ## Quality requirements
 

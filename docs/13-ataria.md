@@ -1,6 +1,6 @@
 # Ataria in Chintu
 
-Design v0.3 · 22 November 2026 · Decision D25 · Status: A1, A2 and the dashboard (A1b) built; A3 and the scheduler (A4) built, tested with a fictional profile; the owner's own lanes, the rest of A4 and A5 still to do
+Design v0.3 · 22 November 2026 · Decision D25 · Status: A1, A2 and the dashboard (A1b) built; A3, the scheduler (A4), and WhatsApp and email delivery (A5) built, tested with a fictional profile; the owner's own lanes, real deliveries and the Linux isolation guide still to do
 
 Ataria runs scheduled agent jobs. They read the owner's sources (mail, calendar, feeds, code hosts, notes), write what they find into the OKF vault, and merge it into one daily board: what needs attention today, open todos, and an outside-world digest. Today Ataria is the owner's private prototype on one Linux machine. Its prompts contain names and sources, systemd schedules it, and each job runs as a separate Linux account.
 
@@ -124,6 +124,28 @@ chintu-desktop ataria disconnect       # revoke this computer there and forget i
 
 **The schedule is off until `schedule.enabled` is true**, so a machine where the prototype still runs never runs jobs twice. `ataria init` asks.
 
+### Sending digests
+
+`delivery.py` sends the merge's messages to `delivery.recipients`, and to nobody else. It is off until `delivery.enabled` is true.
+
+| Channel | How | Needs |
+| --- | --- | --- |
+| `whatsapp` | `POST` to a bridge on this computer ([whatsmcp](https://github.com/mohyt/whatsappmcp) started with `--send-token-file` and `--send-to`) | The bridge paired with a WhatsApp account, and its token file |
+| `email` | The owner's mail server, always encrypted, with the certificate checked | Host, user name and an app password in the keychain, the secret service or a private file |
+
+- Each message is recorded before it is sent. It is tried again only when nothing can have left the computer. If that is unclear it is marked `unsure` and not repeated.
+- A digest older than six hours is not sent.
+- A message to anyone but the owner is held if it matches the owner's deny list, or if the list cannot be read. Other people only get home items, with their safe titles.
+- The owner's own digest keeps to the `areas` of that recipient, so a work address never gets personal items.
+- An `evening` digest adds a 20:00 slot that runs no jobs. It rebuilds the board and sends what is new.
+- The bridge has its own list of allowed numbers, and sending is not a tool a model can call. WhatsApp's terms restrict unofficial clients; use it for your own account only.
+
+`chintu-desktop ataria send --test NAME` sends one test message, `send` retries what failed, and `send --status` shows the last ones.
+
+### Setup window
+
+**Set up Ataria…** in the tray asks the same questions as `chintu-desktop ataria init`, one at a time, from the same code. Nothing is saved before the last question.
+
 ### What each machine configures
 
 Nothing about a person or a machine is fixed in the code. Besides the sections below, `ataria.json` can set:
@@ -132,7 +154,8 @@ Nothing about a person or a machine is fixed in the code. Besides the sections b
 | --- | --- |
 | `jobs.<job>.agent`, `model`, `web_search`, `slots`, `minutes`, `connectors`, `instructions` | Who runs a job, when, for how long, which connectors it may read, and your own words added to its prompt |
 | `engine.folders`, `prompts_dir`, `parallel_jobs`, `max_p0` | Folder names in the vault, your own version of any bundled prompt, jobs at once, P0 items on the board |
-| `schedule.enabled`, `morning`, `midday`, `catch_up`, `catch_up_hours` | The schedule |
+| `schedule.enabled`, `morning`, `midday`, `evening`, `catch_up`, `catch_up_hours` | The schedule |
+| `delivery.enabled`, `recipients`, `email`, `whatsapp`, `max_age_hours` | Who gets digests, and how they are sent |
 | `personal.sources.feeds.packs`, `custom_packs`, `urls`, `max_age_hours`, `per_feed` | News feeds |
 | `personal.sources.chintu_notes.folder` | The notes folder, instead of the one chosen on the phone |
 | `personal.finance.currency`, `monthly_budget`, `budgets`; `owner.locale` | Amounts, budgets and number formats on the dashboard |
