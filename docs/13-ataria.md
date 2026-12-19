@@ -138,7 +138,7 @@ chintu-desktop ataria disconnect       # revoke this computer there and forget i
 - A message to anyone but the owner is held if it matches the owner's deny list, or if the list cannot be read. Other people only get home items, with their safe titles.
 - The owner's own digest keeps to the `areas` of that recipient, so a work address never gets personal items.
 - An `evening` digest adds a 20:00 slot that runs no jobs. It rebuilds the board and sends what is new.
-- The bridge has its own list of allowed numbers, and sending is not a tool a model can call. WhatsApp's terms restrict unofficial clients; use it for your own account only.
+- The bridge's `/send` needs its token and has its own list of allowed numbers. whatsmcp also has a `send_message` tool for models, with a separate list; Ataria's jobs are refused it. WhatsApp's terms restrict unofficial clients; use it for your own account only.
 
 `chintu-desktop ataria send --test NAME` sends one test message, `send` retries what failed, and `send --status` shows the last ones.
 

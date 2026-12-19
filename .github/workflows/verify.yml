@@ -27,7 +27,7 @@ jobs:
           python -m pip install uv==0.12.3
           uv venv --python 3.12
           uv pip sync --require-hashes requirements-dev.lock
-          uv pip install --no-build-isolation --no-deps -e packages/agent-adapters -e services/gateway -e apps/desktop
+          uv pip install --no-build-isolation --no-deps -e packages/agent-adapters -e services/gateway -e services/ataria -e apps/desktop
       - name: Contract, lifecycle, adapters, integration and Android core
         run: make PYTHON=.venv/bin/python test demo
       - name: Desktop tray and gateway supervision
