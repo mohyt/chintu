@@ -1,6 +1,6 @@
 # Ataria in Chintu
 
-Design v0.3 · 22 November 2026 · Decision D25 · Status: A1, A2 and the dashboard (A1b) built; A3 in progress (engine core moved); A4 onwards planned
+Design v0.3 · 22 November 2026 · Decision D25 · Status: A1, A2 and the dashboard (A1b) built; A3 and the scheduler (A4) built, tested with a fictional profile; the owner's own lanes, the rest of A4 and A5 still to do
 
 Ataria runs scheduled agent jobs. They read the owner's sources (mail, calendar, feeds, code hosts, notes), write what they find into the OKF vault, and merge it into one daily board: what needs attention today, open todos, and an outside-world digest. Today Ataria is the owner's private prototype on one Linux machine. Its prompts contain names and sources, systemd schedules it, and each job runs as a separate Linux account.
 
@@ -109,6 +109,37 @@ chintu-desktop ataria disconnect       # revoke this computer there and forget i
 
 `pairing-code` prints the same one-time code the phone scans as a QR code (10 minutes, one use). `connect` keeps the token in `ataria-remote.json` (mode `0600`) in Chintu's data directory. The installer's `--no-ataria-runtime` option asks no Ataria questions and prints this command instead.
 
+## The jobs (stage A3, second part) and the schedule (A4)
+
+| Module | What it does |
+| --- | --- |
+| `defaults/flow.yaml` | The nine jobs: folder, what each may read, connectors, web search, slots, time limit and order |
+| `defaults/jobs/`, `skills/`, `agents/` | The prompts. Written from this design, not copied from the prototype, whose machine was offline |
+| `sources.py` | What the engine prepares without an agent: news feeds, the GitHub snapshot (the owner's `gh` login), and where the notes and statements are. The notes folder is the one chosen on the phone |
+| `runner.py` | Runs a slot: up to three jobs at once in dependency order, one report per job, then the merge, which always runs |
+| `scheduler.py` | Runs inside `ataria serve`. Each slot is claimed once a day in `engine.sqlite3`; a missed slot runs on wake, up to six hours late; an interrupted run is not repeated |
+| `chintu_adapters/routine.py` | The `routine` profile that limits what an unattended agent can do |
+
+**What a job can do.** It writes Markdown only in its own folders and reads only the folders in the flow. Connector tools are limited to the job's connectors and to tools whose names only read. A job with connectors never searches the web. For Claude, a PreToolUse hook decides every call, and there is no shell. For Codex, the sandbox limits writes and network, destructive and open-world connector tools are switched off, and `--strict-config` refuses to start if a switch is unknown. Two limits remain for Codex: its sandbox does not stop it *reading* other files, and the connector switch depends on how a connector labels its tools. Choose `claude` for a job where that matters.
+
+**The schedule is off until `schedule.enabled` is true**, so a machine where the prototype still runs never runs jobs twice. `ataria init` asks.
+
+### What each machine configures
+
+Nothing about a person or a machine is fixed in the code. Besides the sections below, `ataria.json` can set:
+
+| Key | Changes |
+| --- | --- |
+| `jobs.<job>.agent`, `model`, `web_search`, `slots`, `minutes`, `connectors`, `instructions` | Who runs a job, when, for how long, which connectors it may read, and your own words added to its prompt |
+| `engine.folders`, `prompts_dir`, `parallel_jobs`, `max_p0` | Folder names in the vault, your own version of any bundled prompt, jobs at once, P0 items on the board |
+| `schedule.enabled`, `morning`, `midday`, `catch_up`, `catch_up_hours` | The schedule |
+| `personal.sources.feeds.packs`, `custom_packs`, `urls`, `max_age_hours`, `per_feed` | News feeds |
+| `personal.sources.chintu_notes.folder` | The notes folder, instead of the one chosen on the phone |
+| `personal.finance.currency`, `monthly_budget`, `budgets`; `owner.locale` | Amounts, budgets and number formats on the dashboard |
+| `personal.growth.topics`, `habit`, region and course | The Growth view |
+
+The confinement rules themselves, and the folders a job may read, are deliberately not configurable.
+
 ## The profile
 
 Everything personal lives in `ataria.json` on the owner's machine and is read when a run starts; the repository holds only code and templates. The install step writes it with mode `0600` (`chintu ataria init`, or the tray's setup sheet), beside the gateway's `gateway.json` in Chintu's data directory: `~/Library/Application Support/Chintu` on macOS, `$XDG_DATA_HOME/chintu` on Linux. `$ATARIA_PROFILE` overrides the location. The engine refuses a profile other users can read.
@@ -169,7 +200,7 @@ Ataria's vault folders follow `docs/12-okf-notes.md`. Each section has an `Atari
 
 ## The engine core (stage A3, first part)
 
-The deterministic parts of the engine are in `services/ataria`; the agent jobs follow lane by lane.
+The deterministic parts of the engine are in `services/ataria`; the agent jobs are described in the next section.
 
 | Module | What it does |
 | --- | --- |

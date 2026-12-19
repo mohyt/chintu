@@ -189,6 +189,8 @@ Everything personal it needs (your name and timezone, personal life and work kep
 ```sh
 chintu-desktop ataria init      # about you, personal life, work, and which agent runs each job; re-run to edit
 chintu-desktop ataria doctor    # checks the profile, vault, agent sign-ins and secret references
+chintu-desktop ataria run notes # run one job now (or all of them, without a name), then rebuild the board
+chintu-desktop ataria schedule  # what runs when, and how the last runs went
 ```
 
 The installer never asks when a profile already exists: it runs `doctor` instead. To set up a new computer from a profile you already have, pass it to the installer (`… | bash -s -- --ataria-profile ~/ataria.json`); it is copied into place, readable by you alone, and no questions are asked. Otherwise it offers `init` on a first install. Ataria runs on one computer, and the others only show its dashboard. On a computer that should not run it, install with `--no-ataria-runtime`, then pair it with the one that does: `ssh that-computer chintu-desktop pairing-code | chintu-desktop ataria connect -`. Ataria's design is in [docs/13-ataria.md](docs/13-ataria.md); in 0.7.0 test releases the scheduled jobs still come from the owner's existing setup and move into Chintu before 0.7.0.
