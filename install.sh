@@ -16,6 +16,7 @@
 #   --no-ataria-runtime    Ataria runs on another computer; this one  CHINTU_ATARIA_RUNTIME=0
 #                          only shows its dashboard (no profile here)
 #   --no-start             install without starting the tray          CHINTU_NO_START=1
+#   CHINTU_HOME            keep Chintu's settings, data and notes in this folder
 #   GITHUB_TOKEN           only needed while the repository is private
 #
 # Supports Ubuntu/Debian (amd64, arm64) and macOS on Apple silicon. Tailscale and a Claude Code
@@ -121,13 +122,13 @@ detect_platform() {
         *) warn "packages are tested on Ubuntu 24.04 and 26.04 and Debian 13; this is $pretty" ;;
       esac
       APP_BIN=/opt/chintu/venv/bin/chintu-desktop
-      PROFILE="${XDG_DATA_HOME:-$HOME/.local/share}/chintu/ataria.json"
+      PROFILE="${CHINTU_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/chintu}/ataria.json"
       ;;
     Darwin)
       ARCH="$(uname -m)"
       [ "$ARCH" = "arm64" ] || die "only Apple silicon builds are published; build Intel with scripts/package/build-dmg.sh"
       APP_BIN=/Applications/Chintu.app/Contents/MacOS/chintu-desktop
-      PROFILE="$HOME/Library/Application Support/Chintu/ataria.json"
+      PROFILE="${CHINTU_HOME:-$HOME/Library/Application Support/Chintu}/ataria.json"
       ;;
     *) die "unsupported system: $OS (Chintu desktop runs on Ubuntu and macOS)" ;;
   esac
@@ -299,7 +300,12 @@ start_tray() {
   [ "${CHINTU_NO_START:-0}" != 1 ] || { say "Not starting Chintu (--no-start)"; return 0; }
   case "$OS" in
     Darwin)
-      open -a /Applications/Chintu.app
+      # `open` does not pass the environment on, so a Chintu folder of your own is named outright.
+      if [ -n "${CHINTU_HOME:-}" ]; then
+        open -a /Applications/Chintu.app --args --home "$CHINTU_HOME"
+      else
+        open -a /Applications/Chintu.app
+      fi
       say "Chintu is running in the menu bar" ;;
     Linux)
       [ "$(id -u)" -ne 0 ] || return 0
@@ -314,7 +320,7 @@ start_tray() {
       if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
         # A transient user service outlives this shell (and an SSH session) and gets the session's display.
         local pass=() name
-        for name in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_TYPE PATH; do
+        for name in DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_TYPE PATH CHINTU_HOME; do
           [ -z "${!name:-}" ] || pass+=("--setenv=$name=${!name}")
         done
         if ! { command -v systemd-run > /dev/null 2>&1 \
