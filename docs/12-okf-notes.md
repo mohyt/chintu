@@ -17,7 +17,7 @@ Chintu writes frontmatter values as JSON scalars, which are valid YAML, so the g
 
 ## Voice notes
 
-The notes folder is a bundle. It is the folder chosen from the phone when one was (kept in the gateway database, always inside the owner's home folder); else `notes_dir` from the operator config when set, which new installs set to `notes/` in `CHINTU_HOME` (D33); otherwise `$DATA_HOME/00-Inbox/Notes` when the machine has a `DATA_HOME` (the environment, or a `DATA_HOME=<path>` line in `~/.config/ataria/data.env`), the machine's copy of the shared vault that Ataria syncs; otherwise `notes/` beside the gateway database. Each non-empty note is one file, `YYYY-MM-DD-HHMM-<note id prefix>.md`, written with its first words and rewritten after every phrase (D32):
+The notes folder is a bundle. It is the folder chosen from the phone when one was (kept in the gateway database, always inside the owner's home folder); else `notes_dir` from the operator config when set; otherwise `00-Inbox/Notes` in the vault (D39). The vault is `vault` in the operator config, which new installs set to `vaults/main` in the Chintu folder; a config without it uses `DATA_HOME` (the environment, or a `DATA_HOME=<path>` line in `~/.config/ataria/data.env`). Without any vault, notes go to `notes/` beside the gateway database. Each non-empty note is one file, `YYYY-MM-DD-HHMM-<note id prefix>.md`, written with its first words and rewritten after every phrase (D32). If you edited the file since, your text, a changed title and your own frontmatter keys stay, and new phrases are added below (D40):
 
 ```markdown
 ---

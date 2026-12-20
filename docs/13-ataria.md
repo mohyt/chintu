@@ -43,7 +43,7 @@ This plan brings Ataria into this repository as an optional, public component th
 The gateway calls the engine at the base URL from the optional `ataria` block of `gateway.json`:
 
 ```json
-"ataria": {"url": "http://127.0.0.1:8787/ataria/api/v1", "token_file": "ataria.token"}
+"ataria": {"url": "http://127.0.0.1:8787/ataria/api/v1", "token_file": "secrets/ataria.token"}
 ```
 
 - The URL must be plain `http` to a loopback address (`127.0.0.1`, `::1` or `localhost`); anything else is refused when the config loads.
@@ -107,7 +107,7 @@ chintu-desktop ataria dashboard        # or the tray: Open Ataria dashboard (tha
 chintu-desktop ataria disconnect       # revoke this computer there and forget it
 ```
 
-`pairing-code` prints the same one-time code the phone scans as a QR code (10 minutes, one use). `connect` keeps the token in `ataria-remote.json` (mode `0600`) in Chintu's data directory. The installer's `--no-ataria-runtime` option asks no Ataria questions and prints this command instead.
+`pairing-code` prints the same one-time code the phone scans as a QR code (10 minutes, one use). `connect` keeps the token in `secrets/ataria-remote.json` (mode `0600`) in the Chintu folder. The installer's `--no-ataria-runtime` option asks no Ataria questions and prints this command instead.
 
 ## The jobs (stage A3, second part) and the schedule (A4)
 
@@ -165,16 +165,16 @@ The confinement rules themselves, and the folders a job may read, are deliberate
 
 ## The profile
 
-Everything personal lives in `ataria.json` on the owner's machine and is read when a run starts; the repository holds only code and templates. The install step writes it with mode `0600` (`chintu ataria init`, or the tray's setup sheet), beside the gateway's `gateway.json` in Chintu's data directory: `~/Library/Application Support/Chintu` on macOS, `$XDG_DATA_HOME/chintu` on Linux. `$ATARIA_PROFILE` overrides the location. The engine refuses a profile other users can read.
+Everything personal lives in `ataria.json` on the owner's machine and is read when a run starts; the repository holds only code and templates. The install step writes it with mode `0600` (`chintu ataria init`, or the tray's setup sheet), as `config/ataria.json` in the Chintu folder, beside Chintu's own `chintu.json` (`~/chintu` for new installs, D39). `$ATARIA_PROFILE` overrides the location. The engine refuses a profile other users can read.
 
 The schema is `services/ataria/src/chintu_ataria/schema/profile.schema.json`, and `services/ataria/examples/profile.sam.json` is a complete fictional example. In outline:
 
 | Key | Holds |
 | --- | --- |
 | `owner` | Shared by every job: `name` (required), `full_name`, `city`, `timezone`, `locale` |
-| `vault` | The vault folder (required) |
+| `vault` | The vault folder, only used when Chintu's own `chintu.json` beside the profile names none. Chintu and Ataria are one application with one vault (D39) |
 | `personal` | Personal life, read by the `google`, `personal`, `news` (interests and growth only), `notes`, `finance` and `ledger` jobs: personal `email`, `family` (name, relation, school, notes), `interests`, `sources` (Gmail, Google Calendar, feed packs, voice notes), `finance` (on or off, currency, banks, statements folder), `growth` (a regional news desk and a course followed lesson by lesson on the dashboard) and free-text `context` notes |
-| `work` | Work, read by the `work`, `meetings` and `interviews` jobs, or `{"enabled": false}`: `company`, `role`, work `email`, `clients`, `products`, `team`, `github_orgs`, `sources` (Microsoft 365, Teams, Jira, GitHub, meetings, WhatsApp work groups) and `context` notes (how to judge work items, alert feeds) |
+| `work` | Work, read by the `work`, `meetings` and `interviews` jobs, or `{"enabled": false}`: `company`, `role`, work `email`, `clients`, `products`, `team`, `github_orgs`, `sources` (Microsoft 365, Teams, Jira, GitHub, meetings) and `context` notes (how to judge work items, alert feeds) |
 | `jobs` | One entry per job: `enabled`, `agent` (`claude` or `codex`), `model` (or `null` for the agent's default) and, for `news`, `web_search`. A profile without `news` runs it as `personal` runs |
 | `schedule` | Morning and midday times; whether a missed step runs on wake |
 | `delivery` | `phone`, and `recipients` with name, channel, address, which areas (work, personal, family, finance) and which digests |

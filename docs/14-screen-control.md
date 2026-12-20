@@ -150,7 +150,7 @@ An older phone or gateway ignores all of these and does not offer screen control
 
 ### Settings on each machine
 
-In `gateway.local.json`, changed only at the computer:
+In `config/chintu.json`, changed only at the computer:
 
 | Setting | Default |
 |---|---|

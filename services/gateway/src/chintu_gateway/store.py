@@ -279,13 +279,13 @@ class Store:
     def _note_chunks(self, db, note_id):
         return [r["text"] for r in db.execute("SELECT text FROM note_chunks WHERE note_id=? ORDER BY seq", (note_id,))]
 
-    def _note_write(self, db, row, chunks, client_id, finished_at=None):
+    def _note_write(self, db, row, chunks, client_id, finished_at=None, written=None):
         if not any(chunk.strip() for chunk in chunks):
             return ""
         client = db.execute("SELECT name FROM clients WHERE client_id=?", (client_id,)).fetchone()
         try:
             return notes.write(row["folder"], row, chunks, json.loads(row["breaks"] or "{}"),
-                               client["name"] if client else None, finished_at)
+                               client["name"] if client else None, finished_at, written)
         except (ValueError, OSError):
             # A file replaced by a link, or a folder that cannot be written: the chunk is not kept either.
             raise ApiError(409, "note_file_unavailable",
@@ -312,7 +312,7 @@ class Store:
             db.execute("UPDATE notes SET updated_at=?, title=?, folder=?, file=? WHERE note_id=?",
                        (row["updated_at"], row["title"], row["folder"], row["file"], note_id))
             chunks = self._note_chunks(db, note_id)
-            self._note_write(db, row, chunks, client_id)
+            self._note_write(db, row, chunks, client_id, written=count)
         return {"note_id": note_id, "chunks": count + 1, "words": notes.words(chunks)}
 
     def note_finish(self, note_id, client_id, legacy_folder=None):

@@ -21,7 +21,6 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-FILE_NAME = "ataria-remote.json"
 TIMEOUT = 15
 
 
@@ -30,7 +29,7 @@ class RemoteError(Exception):
 
 
 def remote_file(layout):
-    return Path(layout.home) / FILE_NAME
+    return layout.ataria_remote
 
 
 def check_gateway_url(url):

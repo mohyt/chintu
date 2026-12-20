@@ -2,7 +2,9 @@ import io
 import json
 import os
 import tempfile
+import types
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -26,8 +28,8 @@ def first_run_answers(vault, work=True, finance=True):
             # C. Work: follow? company, role, work email, clients, products, team
             "y", "Example Systems", "Head of Delivery", "sam@work.example.com", "Northwind Bank, Contoso Telecom",
             "Ledgerline", "Priya, Tom",
-            # work sources: microsoft365, teams, jira, github, meetings, whatsapp groups; then GitHub orgs
-            "y", "y", "n", "y", "y", "n", "example-systems",
+            # work sources: microsoft365, teams, jira, github, meetings; then GitHub orgs
+            "y", "y", "n", "y", "y", "example-systems",
             # work notes: judging, alert feeds
             "Escalations first.", "Build Results bot channel",
             # D. jobs (work area): work, meetings, interviews: run? agent? model?
@@ -153,14 +155,17 @@ class SetupTests(unittest.TestCase):
         (home / ".codex" / "auth.json").write_text("{}")
         out = io.StringIO()
         which = lambda name: "/usr/bin/" + name if name in ("codex", "claude") else None
-        code, results = setup.doctor(self.path, out, which, home)
+        asked = {"claude": "not signed in, or the sign-in expired; run: claude auth login"}
+        login = lambda agent, program: asked.get(agent)
+        code, results = setup.doctor(self.path, out, which, home, login)
         levels = {check: (level, detail) for level, check, detail in results}
         self.assertEqual(levels["profile"][0], "ok")
         self.assertEqual(levels["templates"][0], "ok")
         self.assertEqual(levels["vault"][0], "ok")
         self.assertEqual(levels["codex"][0], "ok")
         self.assertIn("used by: finance, google, ledger, personal, review", levels["codex"][1])
-        self.assertEqual(levels["claude"][0], "warn", "installed but no sign-in folder")
+        self.assertEqual(levels["claude"][0], "fail")
+        self.assertIn("claude auth login", levels["claude"][1])
         self.assertEqual(levels["statements"][0], "warn", "statements folder missing")
         self.assertEqual(levels["secret #1"][0], "fail", "the referenced file is missing")
         self.assertEqual(code, 1)
@@ -169,9 +174,26 @@ class SetupTests(unittest.TestCase):
         secret = home / "statement-keys.txt"
         secret.write_text("x")
         secret.chmod(0o600)
-        (home / ".claude").mkdir()
-        code, results = setup.doctor(self.path, io.StringIO(), which, home)
+        asked.clear()
+        code, results = setup.doctor(self.path, io.StringIO(), which, home, login)
         self.assertEqual(code, 0, results)
+
+    def test_sign_ins_are_asked_of_the_program(self):
+        def ask(agent, out="", code=0):
+            return setup.login_problem(agent, agent, lambda *a, **k: types.SimpleNamespace(stdout=out, returncode=code), now)
+        now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+        self.assertIsNone(ask("claude", '{"loggedIn": true, "loginExpiresAt": "2027-01-01T00:00:00.000Z"}'))
+        self.assertIsNone(ask("claude", '{"loggedIn": true}'))
+        self.assertIn("expired", ask("claude", '{"loggedIn": true, "loginExpiresAt": "2026-12-19T00:00:00Z"}'))
+        self.assertIn("claude auth login", ask("claude", '{"loggedIn": false}', 1))
+        self.assertIsNone(ask("codex"))
+        self.assertIn("codex login", ask("codex", code=1))
+
+    def test_the_bridge_address_comes_from_whatsmcp(self):
+        self.assertEqual(setup.bridge_url(self.base), "http://127.0.0.1:8790/send")
+        (self.base / ".whatsmcp").mkdir()
+        (self.base / ".whatsmcp/config.json").write_text('{"listen": "127.0.0.1:8765"}')
+        self.assertEqual(setup.bridge_url(self.base), "http://127.0.0.1:8765/send")
 
     def test_doctor_reports_a_missing_or_open_profile(self):
         code, results = setup.doctor(self.path, io.StringIO())

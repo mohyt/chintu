@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import types
 import unittest
+from contextlib import closing as closing_db
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -231,13 +232,66 @@ class ScheduleTests(Case):
         self.save()
         self.assertIsNone(self.scheduler(7, 1).tick())
 
-    def test_an_interrupted_run_is_not_repeated(self):
-        s = self.scheduler(7, 1)
-        with s._open(self.v) as db:
-            db.execute("INSERT INTO slots VALUES ('2026-11-20','morning','2026-11-20T07:00:00',NULL,'running')")
+    def flaky(self, hour, minute, results, day=20):
+        """A scheduler over a real runner whose jobs succeed or fail by name."""
+        real = self.runner()
+        self.calls = getattr(self, "calls", [])
+
+        def run(slot, only=None):
+            names = real.enabled(slot) if only is None else only
+            self.calls.append((slot, names))
+            at = datetime(2026, 11, day, hour, minute, tzinfo=self.v.tz)
+            for name in names:
+                if results.get(name, "ok") == "ok":
+                    mark = self.v.data / ".last-ok" / name
+                    mark.parent.mkdir(parents=True, exist_ok=True)
+                    mark.write_text(self.v.iso(at))
+            return {name: {"result": results.get(name, "ok")} for name in names}
+        fake = types.SimpleNamespace(run=run, enabled=real.enabled, unfinished=real.unfinished)
+        s = scheduler.Scheduler(self.path, say=lambda text: None, make_runner=lambda value, v: fake,
+                                clock=lambda: datetime(2026, 11, day, hour, minute, tzinfo=self.v.tz))
+        return s
+
+    def finish(self, at):
+        with closing_db(scheduler.Scheduler(self.path)._open(self.v)) as db, db:
+            db.execute("UPDATE slots SET finished_at=? WHERE finished_at IS NOT NULL", (at,))
+
+    def test_only_the_jobs_that_failed_run_again(self):
+        self.assertEqual(self.flaky(7, 0, {"google": "failed"}).tick(), "morning")
+        self.finish("2026-11-20T07:05:00+08:00")
+        self.assertIsNone(self.flaky(7, 20, {}).tick())                     # not yet
+        self.assertEqual(self.flaky(7, 26, {"google": "failed"}).tick(), "morning")
+        again = self.calls[1][1]
+        self.assertIn("google", again)
+        self.assertIn("personal", again)                                    # builds on google
+        self.assertNotIn("work", again)
+        self.finish("2026-11-20T07:30:00+08:00")
+        self.assertIsNone(self.flaky(8, 0, {}).tick())                      # waits longer before the third
+        self.assertEqual(self.flaky(8, 11, {"google": "failed"}).tick(), "morning")
+        self.finish("2026-11-20T08:15:00+08:00")
+        self.assertIsNone(self.flaky(11, 0, {}).tick())                     # three tries are enough
+        self.assertIn("3 tries", "\n".join(self.flaky(11, 0, {}).status()))
+
+    def test_a_missed_morning_runs_with_midday(self):
+        self.assertEqual(self.flaky(14, 0, {}).tick(), "midday")
+        self.assertIn("finance", self.calls[0][1])                          # a morning-only job
+        self.assertIsNone(self.flaky(14, 30, {}).tick())
+        self.assertIn("morning: ran with midday", "\n".join(self.flaky(15, 0, {}).status()))
+
+    def test_an_interrupted_run_is_tried_again_later(self):
+        s = self.flaky(7, 5, {})
+        with closing_db(s._open(self.v)) as db, db:
+            db.execute("INSERT INTO slots(day, slot, started_at, result) VALUES ('2026-11-20','morning','2026-11-20T07:00:00+08:00','running')")
         s.recover(self.v)
         self.assertIsNone(s.tick())
         self.assertIn("interrupted", "\n".join(s.status()))
+        self.assertEqual(self.flaky(7, 21, {}).tick(), "morning")
+
+    def test_a_database_of_an_earlier_release_still_opens(self):
+        self.v.data.mkdir(parents=True, exist_ok=True)
+        with closing_db(sqlite3.connect(self.v.data / "engine.sqlite3")) as db, db:
+            db.execute("CREATE TABLE slots(day TEXT, slot TEXT, started_at TEXT NOT NULL, finished_at TEXT, result TEXT NOT NULL, PRIMARY KEY(day, slot))")
+        self.assertEqual(self.scheduler(7, 1).tick(), "morning")
 
 
 if __name__ == "__main__":

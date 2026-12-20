@@ -4,6 +4,7 @@ import contextlib
 import dataclasses
 import io
 import json
+import os
 import stat
 import sys
 import tempfile
@@ -273,7 +274,8 @@ class FolderTests(_AppCase):
     def test_a_computer_connected_to_another_ataria_is_not_offered_a_second(self):
         self.assertIn("Set up Ataria\u2026", _texts(self._menu()))
         self.app.layout.home.mkdir(parents=True, exist_ok=True)
-        (self.app.layout.home / "ataria-remote.json").write_text("{}")
+        (self.app.layout.home / "secrets").mkdir()
+        (self.app.layout.home / "secrets" / "ataria-remote.json").write_text("{}")
         self.assertNotIn("Set up Ataria\u2026", _texts(self._menu()))
 
     def test_installed_layout_starts_the_daemon_with_the_tray(self):
@@ -289,6 +291,23 @@ class FolderTests(_AppCase):
             self.listening = True
             self.assertFalse(app.autostart_daemon())
             self.assertEqual(started, [True])
+
+    def test_the_tray_records_what_runs(self):
+        with tempfile.TemporaryDirectory() as home:
+            layout = Layout("bundle", Path(home), ("/app/Chintu", "gateway"), None)
+            layout.ensure_home()
+            layout.config.write_text(json.dumps({"services": [{"name": "bridge", "title": "WhatsApp bridge", "port": 1}]}))
+            layout.ataria_profile.write_text('{"schedule": {"enabled": true, "morning": "06:30"}}')
+            app = self._make_app(layout=layout)
+            read = lambda name: json.loads((layout.services / (name + ".json")).read_text())
+            app._on_state(status.derive_state(PAYLOAD, now=0))
+            self.assertEqual((read("tray")["pid"], read("tray")["status"]), (os.getpid(), "running"))
+            self.assertEqual((read("gateway")["status"], read("gateway")["managed_by"]), ("running", "chintu"))
+            self.assertEqual(read("ataria")["schedule"], "at 06:30 and 13:30")
+            self.assertEqual((read("bridge")["status"], read("bridge")["managed_by"]), ("stopped", "you"))
+            app._record_services(status.derive_state(None, "stopped"), stopped=True)
+            self.assertEqual([read(name)["status"] for name in ("tray", "gateway")], ["stopped", "stopped"])
+            self.assertNotIn("pid", read("tray"))
 
     def test_repo_layout_and_no_daemon_leave_the_gateway_alone(self):
         self.app.supervisor.start = lambda: self.fail("a checkout must not auto-start the gateway")
@@ -655,7 +674,8 @@ class CliTests(unittest.TestCase):
                                           "config": str(Path(repo).resolve() / "var" / "gateway.local.json"),
                                           "database": str(Path(repo).resolve() / "var" / "chintu.sqlite3"),
                                           "logs": str(Path(repo).resolve() / "var"),
-                                          "notes": str(Path(repo).resolve() / "var" / "notes"),
+                                          "vaults": str(Path(repo).resolve() / "var" / "vaults"),
+                                          "services": str(Path(repo).resolve() / "var" / "services"),
                                           "contract": str(Path(repo).resolve() / "contracts" / "openapi.json"),
                                           "gateway_command": [str(Path(repo).resolve() / ".venv/bin/chintu-gateway")]})
 
@@ -664,7 +684,7 @@ class CliTests(unittest.TestCase):
             target = Path(home) / "data"
             layout = Layout("bundle", target, ("/app/Chintu", "gateway"), Path("/app/contracts/openapi.json"))
             config = desktop_app._init(layout)
-            self.assertEqual(config, target / "gateway.local.json")
+            self.assertEqual(config, target / "config" / "chintu.json")
             self.assertTrue(config.is_file())
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o700)
             self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)

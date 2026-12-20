@@ -54,28 +54,31 @@ that `Layout` instead of a repository path:
 | `installed` | console scripts in a virtualenv, e.g. the Debian package's `/opt/chintu/venv` | `chintu-gateway` next to the running interpreter | first of `$CHINTU_CONTRACT`, `<prefix>/share/chintu/openapi.json`, `<prefix>/../share/chintu/openapi.json` | per-user folder |
 
 The per-user Chintu folder is `--home` or `CHINTU_HOME` when given (any folder; in a checkout
-it replaces `var/`), otherwise `~/Library/Application Support/Chintu` on macOS and
-`$XDG_DATA_HOME/chintu` (default `~/.local/share/chintu`) elsewhere. It and its sub-folders
+it replaces `var/`), otherwise the one chosen in setup, else `~/chintu`. The default of earlier
+releases (`~/Library/Application Support/Chintu`, `$XDG_DATA_HOME/chintu` or
+`~/.local/share/chintu`) stays in use where it already holds settings. It and its sub-folders
 are created owner-only (0700) on first use:
 
 | Path | Written by |
 | --- | --- |
-| `gateway.local.json` | this app, once, when missing (never in a checkout's own `var/`): see "Configuration"; its paths are relative to this folder |
-| `desktop.json` | this app: the gateway port it settled on (`{"port": 8766}`) when 8765 was taken by another program; delete it to go back to 8765 |
-| `data/chintu.sqlite3` | the gateway (tasks, conversations, paired phones), with its WAL files and worker lock |
-| `data/local.secret` | the gateway, fresh on every start (mode 0600), beside its database |
-| `logs/desktop-gateway.log` | this app, the output of a gateway it started |
-| `logs/desktop.log`, `logs/desktop.err.log` | launchd, when the login item is installed |
-| `notes/` | the gateway: the OKF notes bundle ([12](../../docs/12-okf-notes.md)) |
+| `config/chintu.json` | setup or this app, once, when missing (a checkout's own `var/` keeps a hand-written `gateway.local.json`): see "Configuration"; its paths are relative to the Chintu folder |
+| `config/ataria.json` | Ataria setup: the profile ([13](../../docs/13-ataria.md)) |
+| `data/chintu.sqlite3` | the gateway (tasks, conversations, notes, paired phones), with its WAL files and worker lock |
+| `data/ataria/` | the Ataria engine: run reports, schedule and delivery records |
+| `state/desktop.json` | this app: the gateway port it settled on (`{"port": 8766}`) when 8765 was taken by another program; delete it to go back to 8765 |
+| `secrets/` | `local.secret` (the gateway, fresh on every start), `ataria.token` and `ataria-remote.json` (this app), all mode 0600 |
+| `services/` | this app: one file for each running program, its own and those named under `services` in `config/chintu.json` (`services.py`); `chintu-desktop services` prints them |
+| `logs/` | `desktop-gateway.log` and `ataria-engine.log` (programs this app started), `desktop.log` and `desktop.err.log` (launchd) |
+| `vaults/main/` | the gateway and Ataria: the Markdown vault; voice notes go to its `00-Inbox/Notes` ([12](../../docs/12-okf-notes.md)) |
+| `work/` | the agent: the project a new install starts with |
 
-A folder from an earlier release, with the database and logs at the top, is moved into
-`data/` and `logs/` the next time "Start daemon" runs (or `chintu-desktop init`), while the
-gateway is stopped; the config's `database` is rewritten to `data/chintu.sqlite3` and the
-previous config kept as `gateway.local.json.bak-layout`. A config naming any other database
-or notes folder is left as it is. The gateway CLI also reads `CHINTU_HOME`: without
-`--config` or `--database` it uses `$CHINTU_HOME/gateway.local.json`.
+`Layout.migrate` puts a folder of an earlier release in this order when the tray starts (or
+`chintu-desktop init` runs), only while the gateway and the engine are stopped. Nothing is
+overwritten, and the earlier settings and keys are copied to `data/before-layout/` first. A database
+or notes folder you set yourself is left as it is. The gateway CLI also reads `CHINTU_HOME`: without
+`--config` or `--database` it uses `$CHINTU_HOME/config/chintu.json`.
 
-Port choice: an explicit `--port` wins, then the port saved in `desktop.json`, then 8765. When
+Port choice: an explicit `--port` wins, then the port saved in `state/desktop.json`, then 8765. When
 the tray starts (bundle and installed layouts, no `--port`, no `--no-daemon`) and the port answers
 but is not this folder's gateway, it moves to the first free port in 8766-8799, saves it and says
 so in the menu. Tailscale Serve, pairing and `chintu-desktop status` then use that port too.
@@ -91,8 +94,8 @@ arguments; the bundle starts its daemon that way because it ships no separate
 
 ## Local proof: how the tray talks to the gateway
 
-The gateway writes a fresh random secret to `local.secret` beside its database
-(mode 0600) every time it starts; in the Chintu folder, or `<repo>/var/` in a
+The gateway writes a fresh random secret to `local.secret` (mode 0600)
+every time it starts: in `secrets/` in the Chintu folder, or in `<repo>/var/` in a
 checkout. Every `/local/*` request from this app carries it:
 
 - header `X-Chintu-Local: <secret>`, read from the file again for every request
@@ -215,7 +218,7 @@ What the build does, in order:
 4. Ad-hoc code signing (`codesign --force --deep --sign -`) and `codesign --verify --deep
    --strict`, then `scripts/package/smoke-macos.sh` against the bundle: `--version`,
    `status` reporting `layout.kind == "bundle"`, `gateway --help`, `init` writing the
-   default `gateway.local.json` into a throwaway `CHINTU_HOME`, `check-config`, the gateway
+   default `config/chintu.json` into a throwaway `CHINTU_HOME`, `check-config`, the gateway
    serving with `--provider claude-agent` on a free port in 8782-8789, `/local/status` with
    the local proof (the provider must be `claude-agent`, which proves the bundled CLI was
    found: `claude` is removed from the gateway's `PATH` for the test), and `/pair`. Outside
@@ -234,8 +237,8 @@ xattr -dr com.apple.quarantine /Applications/Chintu.app
 ```
 
 The app shows only a menu-bar icon (no Dock icon). Its data lives in
-`~/Library/Application Support/Chintu` (see "Where Chintu keeps its files"); the first launch
-writes `gateway.local.json` there and starts the gateway from the bundle as
+`~/chintu` (see "Where Chintu keeps its files"); the first launch
+writes `config/chintu.json` there and starts the gateway from the bundle as
 `Chintu.app/Contents/MacOS/chintu-desktop gateway ...` (also behind "Start daemon"). `chintu-desktop install-autostart`
 from inside the bundle writes a LaunchAgent that points at that executable. The headless
 `init` subcommand does the same folder and config preparation without the tray and prints
@@ -291,16 +294,16 @@ without `DISPLAY`/`WAYLAND_DISPLAY` it exits the same way instead of raising. Th
 (`chintu-desktop status --port 8781`).
 
 Without `--gateway-args`, "Start daemon" runs
-`chintu-gateway --config <folder>/gateway.local.json serve --provider claude-agent --port <port>`
+`chintu-gateway --config <folder>/config/chintu.json serve --provider claude-agent --port <port>`
 when that config exists, otherwise the scripted fixture
 `chintu-gateway --database <folder>/data/chintu.sqlite3 serve --scripted --contract <contract> --port <port>`.
 In the `bundle` and `installed` layouts the app first writes a default
-`gateway.local.json` (mode 0600) when there is none, so a fresh install goes straight to
-the real provider: one project `chintu-work` (a new folder in the user's home, profiles `inspect` and
+`config/chintu.json` (mode 0600) when there is none, so a fresh install goes straight to
+the real provider: one project `chintu-work` (`work/` in the Chintu folder, profiles `inspect` and
 `develop`), the `claude-agent` runtime enabled with model `claude-opus-5-5` and
-`executable: "claude"`, the `claude` and `codex` CLI runtimes disabled, and `notes_dir`
-`notes` (the folder's `notes/`). It matches `config/gateway.example.json` and passes
-`chintu-gateway --config <folder>/gateway.local.json check-config`; edit it to add
+`executable: "claude"`, the `claude` and `codex` CLI runtimes disabled, and `vault`
+`vaults/main` in the folder (or the vault this computer already has). It matches `config/gateway.example.json` and passes
+`chintu-gateway --config <folder>/config/chintu.json check-config`; edit it to add
 workspaces. `executable: "claude"` is looked up on `PATH` and otherwise falls back to the
 Claude Code CLI bundled inside the `claude-agent-sdk` package, so no separate `claude`
 install is needed (the stored login in `~/.claude` is shared either way). A repository

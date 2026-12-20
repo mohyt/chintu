@@ -35,8 +35,7 @@
       "teams": {"enabled": true},
       "jira": {"enabled": true},
       "github": {"enabled": true},
-      "meetings": {"enabled": true},
-      "whatsapp_groups": {"enabled": false}
+      "meetings": {"enabled": true}
     },
     "context": {
       "work": "Client escalations and anything blocking a release come first. Internal newsletters are information only.",

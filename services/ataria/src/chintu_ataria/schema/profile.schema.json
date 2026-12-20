@@ -4,7 +4,7 @@
   "title": "Ataria profile",
   "description": "Everything personal Ataria needs, kept on the owner's machine and read at run time. Never committed. Personal life and work are separate sections; each job names its own agent. Secrets are referenced, not stored.",
   "type": "object",
-  "required": ["schema", "owner", "vault"],
+  "required": ["schema", "owner"],
   "properties": {
     "schema": {"const": 1},
     "owner": {
@@ -19,7 +19,7 @@
         "locale": {"type": "string", "pattern": "^[a-z]{2,3}(-[A-Z]{2})?$"}
       }
     },
-    "vault": {"type": "string", "minLength": 1, "maxLength": 1024},
+    "vault": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Used only when Chintu's own settings (chintu.json beside this file) name no vault"},
     "personal": {
       "type": "object",
       "description": "Personal life: read by the google, personal, notes, finance and ledger jobs.",

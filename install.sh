@@ -97,6 +97,25 @@ vercmp() {
     BEGIN { ka = key(a); kb = key(b); print (ka < kb ? -1 : (ka > kb ? 1 : 0)) }'
 }
 
+# The Chintu folder is ~/chintu, unless the default of earlier releases ($1) is in use or ~/chintu is
+# a source checkout. The app follows the same rule (chintu_desktop.layout.default_home).
+default_home() {
+  local name
+  for name in config/chintu.json gateway.local.json; do
+    [ ! -f "$HOME/chintu/$name" ] || { printf '%s' "$HOME/chintu"; return 0; }
+  done
+  for name in config/chintu.json gateway.local.json desktop.json ataria.json ataria-remote.json state/desktop.json \
+              config/ataria.json secrets/ataria-remote.json; do
+    [ ! -f "$1/$name" ] || { printf '%s' "$1"; return 0; }
+  done
+  if [ -e "$HOME/chintu/.git" ]; then printf '%s' "$1"; else printf '%s' "$HOME/chintu"; fi
+}
+
+# A file of the Chintu folder: where it belongs ($1), or where an earlier release left it ($2).
+chintu_file() {
+  if [ -e "$FOLDER/$2" ] && [ ! -e "$FOLDER/$1" ]; then printf '%s' "$FOLDER/$2"; else printf '%s' "$FOLDER/$1"; fi
+}
+
 detect_platform() {
   OS="$(uname -s)"
   case "$OS" in
@@ -124,15 +143,15 @@ detect_platform() {
         *) warn "packages are tested on Ubuntu 24.04 and 26.04 and Debian 13; this is $pretty" ;;
       esac
       APP_BIN=/opt/chintu/venv/bin/chintu-desktop
-      DEFAULT_PROFILE="${XDG_DATA_HOME:-$HOME/.local/share}/chintu/ataria.json"
-      PROFILE="${CHINTU_HOME:+$CHINTU_HOME/ataria.json}"; PROFILE="${PROFILE:-$DEFAULT_PROFILE}"
+      DEFAULT_FOLDER="$(default_home "${XDG_DATA_HOME:-$HOME/.local/share}/chintu")"
+      FOLDER="${CHINTU_HOME:-$DEFAULT_FOLDER}"
       ;;
     Darwin)
       ARCH="$(uname -m)"
       [ "$ARCH" = "arm64" ] || die "only Apple silicon builds are published; build Intel with scripts/package/build-dmg.sh"
       APP_BIN=/Applications/Chintu.app/Contents/MacOS/chintu-desktop
-      DEFAULT_PROFILE="$HOME/Library/Application Support/Chintu/ataria.json"
-      PROFILE="${CHINTU_HOME:+$CHINTU_HOME/ataria.json}"; PROFILE="${PROFILE:-$DEFAULT_PROFILE}"
+      DEFAULT_FOLDER="$(default_home "$HOME/Library/Application Support/Chintu")"
+      FOLDER="${CHINTU_HOME:-$DEFAULT_FOLDER}"
       ;;
     *) die "unsupported system: $OS (Chintu desktop runs on Ubuntu and macOS)" ;;
   esac
@@ -267,21 +286,26 @@ install_linux() {
   chmod 755 "$WORK"; chmod 644 "$WORK/$ASSET"
   say "Installing $ASSET (sudo may ask for your password)"
   $sudo apt-get update -qq
-  # --allow-downgrades only matters with --force; apt refuses an older version otherwise.
-  $sudo apt-get install -y --allow-downgrades "$WORK/$ASSET"
+  # These only matter with --force or --file: apt refuses an older version, and skips a rebuilt package
+  # of the same version, otherwise.
+  $sudo apt-get install -y --allow-downgrades --reinstall "$WORK/$ASSET"
   if [ "$(id -u)" -eq 0 ]; then
     warn "ran as root: log in as your user and run 'chintu-desktop install-autostart' and 'chintu-desktop run'"
     return
   fi
   setup_chintu
-  chintu-desktop init > /dev/null
-  chintu-desktop install-autostart > /dev/null
+  finish_linux
   case "${XDG_CURRENT_DESKTOP:-}" in
     *GNOME*) command -v gnome-extensions > /dev/null 2>&1 \
       && ! gnome-extensions list --enabled 2> /dev/null | grep -qi appindicator \
       && warn "enable the AppIndicator extension to see the tray icon: sudo apt install gnome-shell-extension-appindicator, then log out and in" ;;
   esac
   return 0
+}
+
+finish_linux() {
+  "$APP_BIN" init > /dev/null
+  "$APP_BIN" install-autostart > /dev/null
 }
 
 install_macos() {
@@ -305,7 +329,7 @@ start_tray() {
   [ "${CHINTU_NO_START:-0}" != 1 ] || { say "Not starting Chintu (--no-start)"; return 0; }
   case "$OS" in
     Darwin)
-      # `open` does not pass the environment on, so a Chintu folder of your own is named outright.
+      # Named outright, so it does not depend on which environment the app is started with.
       if [ -n "${CHINTU_HOME:-}" ]; then
         open -a /Applications/Chintu.app --args --home "$CHINTU_HOME"
       else
@@ -347,15 +371,15 @@ use_recorded_home() {
     CHINTU_HOME="$(head -n 1 "$record")"
     export CHINTU_HOME
   fi
-  [ -z "${CHINTU_HOME:-}" ] || PROFILE="$CHINTU_HOME/ataria.json"
+  [ -z "${CHINTU_HOME:-}" ] || FOLDER="$CHINTU_HOME"
 }
 
-# First install: ask for the Chintu folder, vault, notes, agent folders and permissions. An existing
+# First install: ask for the Chintu folder, vault, agent folders and permissions. An existing
 # configuration is never asked about; `chintu-desktop setup` changes it later.
 setup_chintu() {
   use_recorded_home
   [ "${CHINTU_SETUP:-1}" != 0 ] || return 0
-  [ ! -f "$(dirname "$PROFILE")/gateway.local.json" ] || return 0
+  [ ! -f "$(chintu_file config/chintu.json gateway.local.json)" ] || return 0
   # Releases before 0.7.0-rc2 have no such command.
   "$APP_BIN" setup --help > /dev/null 2>&1 || return 0
   if ! { : < /dev/tty; } 2> /dev/null; then
@@ -365,18 +389,19 @@ setup_chintu() {
   if "$APP_BIN" setup < /dev/tty > /dev/tty 2>&1; then
     # The answer wins over a CHINTU_HOME this script was started with.
     unset CHINTU_HOME
-    PROFILE="$DEFAULT_PROFILE"
+    FOLDER="$DEFAULT_FOLDER"
     use_recorded_home
   else
-    warn "setup did not finish, so Chintu uses its default settings; run it again with: $APP_BIN setup"
+    die "Setup was not finished, so nothing was set up or started. Chintu itself is installed; run this installer again to continue."
   fi
 }
 
 # This computer only shows the board of the one that runs Ataria.
 ataria_elsewhere() {
+  PROFILE="$(chintu_file config/ataria.json ataria.json)"
   [ -z "${CHINTU_ATARIA_PROFILE:-}" ] || die "--ataria-profile and --no-ataria-runtime contradict each other"
   [ ! -f "$PROFILE" ] || warn "$PROFILE exists, so Ataria can also run here; remove it if another computer runs Ataria"
-  if [ -f "$(dirname "$PROFILE")/ataria-remote.json" ]; then
+  if [ -f "$(chintu_file secrets/ataria-remote.json ataria-remote.json)" ]; then
     say "This computer shows the Ataria dashboard of the computer it is connected to (tray: Open Ataria dashboard)"
   else
     say "Ataria runs on another computer. To show its dashboard here, run this here (replace that-computer):"
@@ -388,10 +413,11 @@ ataria_elsewhere() {
 # Whenever a profile exists the questions are never asked; `chintu-desktop ataria init` edits it later.
 setup_ataria() {
   local cli="$APP_BIN"
+  PROFILE="$(chintu_file config/ataria.json ataria.json)"
   [ -x "$cli" ] || { warn "cannot find $cli; skipping Ataria"; return 0; }
   # A computer already connected to the one that runs Ataria is not asked again.
   if [ ! -f "$PROFILE" ] && [ -z "${CHINTU_ATARIA:-}${CHINTU_ATARIA_PROFILE:-}" ] \
-     && [ -f "$(dirname "$PROFILE")/ataria-remote.json" ]; then
+     && [ -f "$(chintu_file secrets/ataria-remote.json ataria-remote.json)" ]; then
     CHINTU_ATARIA_RUNTIME=0
   fi
   if [ "${CHINTU_ATARIA_RUNTIME:-1}" = 0 ]; then
@@ -515,10 +541,19 @@ main() {
 
   local current
   current="$(installed_version)"
+  # A package you name yourself is installed even when its version is the current one.
+  if [ -n "${CHINTU_PACKAGE:-}" ] && [ -n "$current" ] && [ "$(vercmp "$current" "$VERSION")" = 0 ]; then CHINTU_FORCE=1; fi
   if [ -n "$current" ] && [ "${CHINTU_FORCE:-0}" != 1 ]; then
     case "$(vercmp "$current" "$VERSION")" in
       0) say "Chintu $VERSION is already installed"
-         setup_chintu; setup_ataria; check_prerequisites; return 0 ;;
+         if [ -f "$(use_recorded_home; chintu_file config/chintu.json gateway.local.json)" ]; then
+           setup_chintu; setup_ataria
+         else    # an earlier run was left before its settings were saved
+           setup_chintu
+           if [ "$OS" = Linux ] && [ "$(id -u)" -ne 0 ]; then finish_linux; fi
+           setup_ataria; start_tray
+         fi
+         check_prerequisites; return 0 ;;
       1) say "Chintu $current is installed, newer than $VERSION; nothing to do (--force installs $VERSION anyway)"
          return 0 ;;
     esac

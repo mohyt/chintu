@@ -148,7 +148,7 @@ Pair each computer separately. After the first one, the other computers on your 
 - **New chat** (＋ on the home screen or in the chat, or say "Chintu, new chat") starts a fresh session. Pick the folder the agent works in, the permission, the model and tags; say "Chintu, new chat in Downloads with sonnet" to choose by voice. **Continue a saved session** starts the chat from a copy of a Claude Code or Codex session saved in that folder. **Chats** lists earlier conversations on that computer and filters them by tag ("Chintu, tag this release", or **#** in the chat), and **Tools** shows the tools, MCP servers and skills the agent can use in the current chat.
 - **Resuming safely.** After a quiet spell Chintu asks whether to continue the current chat or start a new one, and if the computer can't resume a chat's session it asks whether to start again with a recap of the chat or fresh. Answer by voice or with the buttons.
 - **Stop speaking** stops the audio only. The task on the computer keeps running.
-- **Notes** (✎ on the home screen, or "Chintu, new note called standup") dictate into a Markdown file on the computer, updated after every phrase. Say "finish note", or just "Chintu", or tap ✎ or the banner to save. Hold ✎ for your notes: tap one to continue it ("Chintu, continue note standup" also works) or hold it to move its file to the computer's Trash. Notes go to `notes/` in the Chintu folder; change the folder from the notes list.
+- **Notes** (✎ on the home screen, or "Chintu, new note called standup") dictate into a Markdown file on the computer, updated after every phrase. Say "finish note", or just "Chintu", or tap ✎ or the banner to save. Hold ✎ for your notes: tap one to continue it ("Chintu, continue note standup" also works) or hold it to move its file to the computer's Trash. Notes go to `00-Inbox/Notes` in your vault; change the folder from the notes list.
 - **Quiet mode** (Settings) mutes spoken output and queues instructions; read the results in **Activity** (☰ on the home screen).
 - **Automatic sending** is on by default. Turn it off in Settings to review each transcript before it is sent.
 - **Hands-free while the app is open** (Settings) keeps listening between turns while Chintu is in the foreground.
@@ -170,7 +170,7 @@ The wake word is recognised on the phone (Vosk, offline); no audio leaves the ph
 
 ### Permission profiles
 
-Each task runs under a permission profile that decides what the agent may do on the computer. The workspace is one of the folders you chose during setup; a new install starts with `chintu-work` in your home folder.
+Each task runs under a permission profile that decides what the agent may do on the computer. The workspace is one of the folders you chose during setup; a new install starts with `work/` in the Chintu folder.
 
 | Profile | What it can do | Available |
 | --- | --- | --- |
@@ -186,7 +186,7 @@ To switch: on the home screen tap the gear (⚙) to open Settings, open the perm
 
 Ataria is an optional part of Chintu that reads your sources (mail, calendar, work tools, news feeds, voice notes) on a schedule and builds a daily board: what needs you today, open todos, and a digest of what is worth knowing. The phone shows it behind the **✓** button when the selected computer has Ataria set up, and **Open the full dashboard** there (or **Open Ataria dashboard** in the tray) opens everything: the digest, Work, Finance, Kids, Growth, Home and past days.
 
-Everything personal it needs (your name and timezone, personal life and work kept apart, which agent and model runs each job, who gets which digest) lives only in `ataria.json` on your computer, readable by you alone; the code and prompts in this repository contain none of it. Set it up, or change your answers later, with:
+Everything personal it needs (your name and timezone, personal life and work kept apart, which agent and model runs each job, who gets which digest) lives only in `config/ataria.json` in your Chintu folder, readable by you alone; the code and prompts in this repository contain none of it. Set it up, or change your answers later, with:
 
 ```sh
 chintu-desktop ataria init      # about you, personal life, work, and which agent runs each job; re-run to edit
@@ -207,7 +207,7 @@ Packages older than 0.4.1 carried wheels for Python 3.12 only, and Ubuntu 26.04 
 The installer ran without a terminal (for example through a tool or a non-interactive `ssh`). Run it in a terminal on the computer, or with `ssh -t`.
 
 **The tray says the gateway port is in use by another program.**
-Something else listens on 8765 (in testing, a Docker MCP server). Since 0.4.2 Chintu moves to the next free port in 8766-8799 automatically and saves it in `desktop.json` in the Chintu folder. Delete that file to go back to 8765. `chintu-desktop status` reports the port in use; `--port` forces one.
+Something else listens on 8765 (in testing, a Docker MCP server). Since 0.4.2 Chintu moves to the next free port in 8766-8799 automatically and saves it in `state/desktop.json` in the Chintu folder. Delete that file to go back to 8765. `chintu-desktop status` reports the port in use; `--port` forces one.
 
 **Enable Tailscale Serve fails with "access denied" on Linux.**
 Your user is not the Tailscale operator. Run `sudo tailscale set --operator=$USER` once, then choose **Enable Tailscale Serve…** again. The tray and the installer print the same command.
@@ -250,10 +250,38 @@ Ordinary speech does not wake it in testing, but the phrase "chin two" or "chin 
 
 | System | Chintu folder |
 | --- | --- |
-| Ubuntu / Debian | `~/.local/share/chintu/` |
-| macOS | `~/Library/Application Support/Chintu/` |
+| New installs, Mac and Linux | `~/chintu/`, or the folder you chose in setup |
+| Installed before 0.7.0-rc2, Ubuntu / Debian | `~/.local/share/chintu/` |
+| Installed before 0.7.0-rc2, macOS | `~/Library/Application Support/Chintu/` |
 
-The folder holds `gateway.local.json` (configuration), `chintu.sqlite3` (tasks and paired phones), `local.secret` (rewritten on every gateway start), `desktop-gateway.log` (gateway log) and `desktop.json` (only when the port moved). The tray's **Open daemon log** and **Open Chintu folder** open them, and `chintu-desktop status` prints a JSON snapshot of the gateway, Tailscale and Serve state.
+It is the one folder for everything Chintu keeps, Ataria included:
+
+```
+~/chintu/
+  config/        what you choose: chintu.json (folders, permissions, vault, services to watch), ataria.json
+  data/          what must not be lost: chintu.sqlite3 (phones, chats, tasks, notes), ataria/ (run reports, sent messages)
+  state/         desktop.json, the port in use; safe to delete while Chintu is stopped
+  secrets/       keys and tokens
+  services/      one file for each program that runs for Chintu
+  logs/
+  vaults/main/   your Markdown vault; voice notes are in 00-Inbox/Notes
+  work/          the folder the agent starts with
+```
+
+Back up `config/`, `data/`, `secrets/` and `vaults/` with Chintu stopped, and keep the copy private. The agent can open only `vaults/` (your notes) and `work/` here. A folder of an earlier release is put in this order when Chintu next starts; the settings as they were stay in `data/before-layout/`.
+
+**What is running?** `chintu-desktop services` lists it, and `services/` holds the same as JSON: status, process, port, log and last error. To see other programs there too, such as a vault syncer or the WhatsApp bridge, name them in `config/chintu.json`. Chintu only reports on those:
+
+```json
+"services": [
+  {"name": "vault-sync", "title": "Vault syncer", "systemd": "vault-pull.timer"},
+  {"name": "whatsapp", "title": "WhatsApp bridge", "port": 8790}
+]
+```
+
+Use `systemd` for a user unit on Linux, `launchd` for a label on a Mac, or only `port`.
+
+The tray's **Open daemon log** and **Open Chintu folder** open them, and `chintu-desktop status` prints a JSON snapshot of the gateway, Tailscale and Serve state.
 
 ## Uninstall
 
@@ -263,14 +291,15 @@ The folder holds `gateway.local.json` (configuration), `chintu.sqlite3` (tasks a
 chintu-desktop uninstall-autostart
 sudo apt purge chintu-desktop
 tailscale serve reset          # only if you enabled Serve
-rm -rf ~/.local/share/chintu   # optional: configuration, task history, logs
 ```
+
+Your Chintu folder stays. Deleting it also deletes **your vault and voice notes** when they are inside it, so move `vaults/` out first if you want to keep them.
 
 **Mac**
 
 1. Quit Chintu from the menu bar.
 2. If you installed the login item: `/Applications/Chintu.app/Contents/MacOS/chintu-desktop uninstall-autostart`.
-3. Delete `/Applications/Chintu.app`, and optionally `~/Library/Application Support/Chintu`.
+3. Delete `/Applications/Chintu.app`, Your Chintu folder stays; deleting it also deletes the vault and voice notes inside it.
 4. If you enabled Serve: `tailscale serve reset` (with the Tailscale CLI, for example `/Applications/Tailscale.app/Contents/MacOS/Tailscale serve reset`).
 
 **Phone**

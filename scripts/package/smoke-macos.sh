@@ -68,7 +68,7 @@ say "(b) status: layout.kind == bundle, presence $(printf '%s\n' "$STATUS" | jso
 say "(c) gateway --help ok"
 
 # --- (d) generated config, bundled CLI, gateway up, local proof, pairing page ---------------------------
-# A first config also makes the agent's work folder in the home folder: not the real one.
+# HOME is the test's own, so a vault this computer already has is not picked up.
 CONFIG=$(HOME="$CHINTU_HOME" "$BIN" --home "$CHINTU_HOME" init)
 [ -f "$CONFIG" ] || fail "init did not create $CONFIG"
 CHECK=$("$BIN" gateway --config "$CONFIG" check-config)
@@ -97,7 +97,7 @@ GATEWAY_LOG="$CHINTU_HOME/smoke-gateway.log"
 ( cd "$CHINTU_HOME" && PATH="$FILTERED_PATH" exec "$BIN" gateway --config "$CONFIG" serve --provider claude-agent --port "$PORT" ) \
   > "$GATEWAY_LOG" 2>&1 &
 GATEWAY_PID=$!
-SECRET_FILE="$CHINTU_HOME/data/local.secret"
+SECRET_FILE="$CHINTU_HOME/secrets/local.secret"
 for _ in $(seq 1 60); do
   if [ -s "$SECRET_FILE" ] && lsof -nP -iTCP:"$PORT" -sTCP:LISTEN > /dev/null 2>&1; then break; fi
   kill -0 "$GATEWAY_PID" 2> /dev/null || { cat "$GATEWAY_LOG"; fail "the gateway exited early"; }
@@ -137,7 +137,7 @@ if [ -z "${CI:-}" ]; then
   [ -n "$TOKEN" ] || fail "no token in the pairing response"
   say "(e) paired as smoke-macos"
 
-  printf 'one\n' > "$CHINTU_HOME/chintu-work/one.txt"
+  printf 'one\n' > "$CHINTU_HOME/work/one.txt"
   INSTRUCTION="List the files in this folder and tell me how many there are"
   SUBMIT=$(curl -s -X POST -H 'X-Chintu-Protocol: 1' -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     -d "{\"submission_key\":\"$(uuidgen | tr 'A-Z' 'a-z')\",\"project_id\":\"chintu-work\",\"provider\":\"claude-agent\",\"instruction\":\"$INSTRUCTION\",\"execution_profile\":\"inspect\"}" \

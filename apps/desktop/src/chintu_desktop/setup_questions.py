@@ -1,15 +1,15 @@
 """`chintu-desktop setup`: the questions that create this computer's Chintu folder and settings.
 
 The installer runs it on a first install; run again, it offers the current values as defaults. It
-covers the Chintu folder (CHINTU_HOME), the Markdown vault (DATA_HOME), where voice notes go, the
+covers the Chintu folder (CHINTU_HOME), the Markdown vault inside it or elsewhere, the
 folders and permissions the phone may use, Full access, how long a phone stays paired and, on a
 Mac, the login item. Ataria has its own questions (`chintu-desktop ataria init`).
 
 Nothing is written until the summary is confirmed. Files written:
 
   ~/.config/chintu/home         the Chintu folder, when it is not the default one
-  ~/.config/ataria/data.env     the DATA_HOME line; other lines are kept
-  <Chintu folder>/gateway.local.json
+  ~/.config/ataria/data.env     the DATA_HOME line, only when there already is one
+  <Chintu folder>/config/chintu.json   with the vault, which Ataria reads from here too
 """
 
 import json
@@ -19,9 +19,10 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import full_access
-from .layout import HOME_ENV, NOTES_DIR, _write_private, data_home, default_config, default_workspace, home_file
+from .layout import (HOME_ENV, write_private, data_home, default_config, home_file,
+                     shared_vault)
 
-NOTES_INBOX = Path("00-Inbox") / "Notes"  # the gateway's place for notes inside DATA_HOME
+NOTES_INBOX = Path("00-Inbox") / "Notes"  # the gateway's place for notes inside the vault
 NONE = "none"
 
 
@@ -29,38 +30,22 @@ class Cancelled(Exception):
     """The questions were left before the summary was confirmed; nothing was written."""
 
 
-def vault_file(env):
-    return Path(env.get("HOME") or Path.home()) / ".config" / "ataria" / "data.env"
+def read_vault(env, config, home):
+    """The vault in use, found as the gateway finds it, or None when none was chosen yet."""
+    if config.get("vault"):
+        return Path(home) / Path(config["vault"]).expanduser()
+    return shared_vault(env)
 
 
-def read_vault(env):
-    """DATA_HOME as the gateway finds it: the environment, else its line in data.env, else None."""
-    value = env.get("DATA_HOME", "").strip()
-    if not value:
-        try:
-            for line in vault_file(env).read_text().splitlines():
-                key, _, rest = line.strip().partition("=")
-                if key == "DATA_HOME":
-                    value = rest.strip().strip("'\"")
-        except OSError:
-            pass
-    return Path(value).expanduser() if value else None
-
-
-def write_vault(env, vault):
-    """Set (or with None remove) the DATA_HOME line, keeping every other line."""
-    path = vault_file(env)
-    try:
-        lines = path.read_text().splitlines()
-    except OSError:
-        if vault is None:
-            return
-        lines = []
-    kept = [line for line in lines if line.strip().partition("=")[0] != "DATA_HOME"]
-    if vault is not None:
-        kept.append("DATA_HOME=%s" % vault)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _write_private(path, "".join(line + "\n" for line in kept))
+def update_shared_vault(env, vault):
+    """Keep an existing DATA_HOME line in data.env in step, because other tools read it; never add one."""
+    recorded = shared_vault({"HOME": env.get("HOME") or str(Path.home())})
+    if recorded is None or recorded == vault:
+        return
+    path = Path(env.get("HOME") or Path.home()) / ".config" / "ataria" / "data.env"
+    lines = ["DATA_HOME=%s" % vault if line.strip().partition("=")[0] == "DATA_HOME" else line
+             for line in path.read_text().splitlines()]
+    write_private(path, "".join(line + "\n" for line in lines))
 
 
 def projects_for(folders, profiles, existing=()):
@@ -123,7 +108,7 @@ class Questions:
 
     def chintu_folder(self, default):
         while True:
-            path = self.path(self.text("Folder for Chintu's settings, data and logs (CHINTU_HOME)", default))
+            path = self.path(self.text("Folder for everything Chintu keeps: settings, data, logs and your vault (CHINTU_HOME)", default))
             if path is None:
                 continue
             if path in (Path("/"), Path(self.env.get("HOME") or Path.home())):
@@ -133,29 +118,25 @@ class Questions:
             else:
                 return path
 
-    def vault(self, current):
+    def vault(self, current, inside):
         while True:
-            answer = self.text("Your Markdown vault, for notes and Ataria's board (DATA_HOME); %s for no vault" % NONE,
-                               current or NONE)
-            if answer.lower() == NONE:
-                return None
-            path = self.path(answer)
+            path = self.path(self.text("Your Markdown vault, for voice notes and Ataria's board", current or inside))
             if path is None:
                 continue
-            if path.is_dir():
+            if path.is_dir() or path == inside:
                 return path
             if path.exists():
                 self.say("%s is a file." % path)
             elif self.yes("%s does not exist. Create it?" % path, True):
                 return path
 
-    def folders(self, current):
+    def folders(self, current, work):
         while True:
             answer = self.text("Folders the agent may work in, separated by commas", ", ".join(map(str, current)))
             paths = [self.path(part.strip()) for part in answer.split(",") if part.strip()]
             if not paths or None in paths:
                 continue
-            missing = [str(path) for path in paths if not path.is_dir() and path != default_workspace()]
+            missing = [str(path) for path in paths if not path.is_dir() and path != work]
             if not missing:
                 if Path.home() in paths:
                     self.say("That is your whole home folder. Keys, sign-ins and Chintu's own files stay closed, but the agent "
@@ -209,26 +190,18 @@ def run(layout, env=None, ask=input, say=print, login_item=None, platform=None):
     if not isinstance(agent, dict) or not isinstance(config.get("projects"), list):
         raise ValueError("%s has no claude-agent runtime or projects; edit it by hand" % layout.config)
 
-    previous_vault = read_vault(env)
-    vault = q.vault(previous_vault)
-    configured_notes = config.get("notes_dir")
-    if vault is not None:
-        options = ["In the vault: %s" % (vault / NOTES_INBOX), "In the Chintu folder: %s" % layout.notes_dir]
-        custom = configured_notes not in (None, NOTES_DIR)
-        if custom:
-            options.append("Where they go now: %s" % configured_notes)
-        default = 3 if custom else 2 if layout.config.is_file() and configured_notes == NOTES_DIR else 1
-        picked = q.choice("Where should voice notes go?", options, default)
-        notes = {1: None, 2: NOTES_DIR, 3: configured_notes}[picked]
-    else:
-        notes = configured_notes or NOTES_DIR
-    if notes is None:
-        config.pop("notes_dir", None)
-    else:
-        config["notes_dir"] = notes
+    previous_vault = read_vault(env, config, layout.home)
+    vault = q.vault(previous_vault, layout.default_vault)
+    config["vault"] = str(vault.relative_to(layout.home)) if vault.is_relative_to(layout.home) else str(vault)
+    # Notes belong in the vault. Only a computer that already keeps them elsewhere is asked.
+    notes = config.get("notes_dir")
+    if notes is not None and q.choice("Where should new voice notes go? Notes you already have stay where they are.",
+                                      ["In the vault: %s" % (vault / NOTES_INBOX), "Where they go now: %s" % notes], 2) == 1:
+        notes = None
+        del config["notes_dir"]
 
     current = [Path(project["path"]).expanduser() for project in config["projects"]]
-    folders = q.folders(current or [default_workspace()])
+    folders = q.folders(current or [layout.work], layout.work)
     had_full = full_access.status(config)
     everything = [name for project in config["projects"] for name in project["execution_profiles"]] + agent["profiles"]
     picked = q.choice("What may the phone ask the agent to do in those folders?",
@@ -249,7 +222,7 @@ def run(layout, env=None, ask=input, say=print, login_item=None, platform=None):
     at_login = login_item is not None and q.yes("Start Chintu when you log in?", True)
 
     say("\n  Chintu folder   %s" % layout.home)
-    say("  Vault           %s" % (vault or NONE))
+    say("  Vault           %s" % vault)
     say("  Voice notes     %s" % (vault / NOTES_INBOX if notes is None else layout.home / Path(notes).expanduser()))
     say("  Agent folders   %s" % ", ".join(map(str, folders)))
     say("  Permissions     %s%s" % ("read and write" if picked == 2 else "read only", ", Full access" if full else ""))
@@ -262,16 +235,12 @@ def run(layout, env=None, ask=input, say=print, login_item=None, platform=None):
         raise Cancelled
 
     layout.ensure_home()
-    if default_workspace() in folders:
-        default_workspace().mkdir(mode=0o700, exist_ok=True)
-    _write_private(layout.config, json.dumps(config, indent=2) + "\n")
+    if layout.work in folders:
+        layout.work.mkdir(mode=0o700, exist_ok=True)
+    write_private(layout.config, json.dumps(config, indent=2) + "\n")
     remember_home(layout.home, env, platform)
-    if vault is not None:
-        vault.mkdir(parents=True, exist_ok=True)
-    if vault != previous_vault:
-        write_vault(env, vault)
-        if env.get("DATA_HOME", "").strip():
-            say("DATA_HOME is also set in your shell; change it there too, because it wins over this answer.")
+    vault.mkdir(mode=0o700, parents=True, exist_ok=True)
+    update_shared_vault(env, vault)
     if at_login:
         login_item(layout)
     named = env.get(HOME_ENV, "").strip()
@@ -292,4 +261,4 @@ def remember_home(home, env, platform=None):
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    _write_private(path, "%s\n" % home)
+    write_private(path, "%s\n" % home)

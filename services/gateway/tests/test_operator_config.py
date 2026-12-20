@@ -228,6 +228,30 @@ class OperatorConfigTests(unittest.TestCase):
         self.assertNotIn(home / "app.py", closed)
         self.assertNotIn(home / "notes", closed)
         self.assertNotIn(home / "data", own_files(home, self.root / "db.sqlite3", home / "notes"))
+        (home / "config").mkdir()
+        (home / "config/chintu.json").write_text("{}")
+        closed = own_files(home, home / "data/chintu.sqlite3", home / "vaults/main/00-Inbox/Notes")
+        for name in ("config", "data", "state", "secrets", "services", "logs"):
+            self.assertIn(home / name, closed)
+        self.assertFalse({home, home / "vaults", home / "work"} & set(closed))
+
+    def test_the_config_folder_is_inside_the_chintu_folder(self):
+        self.load()
+        home = self.root / "Chintu"
+        (home / "config").mkdir(parents=True)
+        value = {**self.value, "database": "data/chintu.sqlite3", "vault": "vaults/main",
+                 "ataria": {"url": "http://127.0.0.1:8787/ataria/api/v1", "token_file": "secrets/ataria.token"},
+                 "services": [{"name": "vault-sync", "title": "Vault syncer", "systemd": "vault-pull.timer"}, {"name": "whatsapp", "port": 8790}]}
+        path = home / "config" / "chintu.json"
+        path.write_text(json.dumps(value))
+        settings, home = load_config(path).settings, home.resolve()
+        self.assertEqual((settings.database, settings.vault), (home / "data/chintu.sqlite3", home / "vaults/main"))
+        self.assertEqual((settings.secret_file, settings.ataria.token_file), (home / "secrets/local.secret", home / "secrets/ataria.token"))
+        for bad in ({"name": "gateway", "port": 1}, {"name": "x"}, {"name": "X", "port": 1}, {"name": "x", "port": 0},
+                    {"name": "x", "systemd": "--version"}, {"name": "x", "port": 1, "run": "rm"}):
+            path.write_text(json.dumps({**value, "services": [bad]}))
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                load_config(path)
 
     def test_sandbox_settings_are_checked(self):
         agent = {"enabled": True, "executable": str(self.runtime), "model": "claude-opus-5-5", "profiles": ["inspect"],

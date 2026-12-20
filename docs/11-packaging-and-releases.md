@@ -23,15 +23,37 @@ plain installer and the "latest" release stay on the newest full release.
 Outside a repo checkout the desktop app uses a per-user data folder (see
 [apps/desktop/README.md](../apps/desktop/README.md)):
 
-- macOS: `~/Library/Application Support/Chintu`
-- Linux: `$XDG_DATA_HOME/chintu` or `~/.local/share/chintu`
+- `~/chintu` on macOS and Linux (D39).
+- The default of releases before 0.7.0-rc2 where that folder is already in use:
+  `~/Library/Application Support/Chintu`, or `$XDG_DATA_HOME/chintu` (`~/.local/share/chintu`).
+  Also when `~/chintu` is a source checkout.
 - Override with `CHINTU_HOME` or `--home`: any folder, also in a checkout, where it replaces `var/`.
 - Otherwise the folder chosen in `chintu-desktop setup`, recorded in `~/.config/chintu/home`.
 
-It holds `gateway.local.json` (written on first start with one `home` project in
-`inspect`/`develop`) and `desktop.json` at the top, `data/` (`chintu.sqlite3`, `local.secret`),
-`logs/` and `notes/`, the OKF bundle where dictated notes go unless the config says otherwise.
-An older flat folder is moved into this layout on the next "Start daemon".
+```
+~/chintu/
+  config/        what you choose: chintu.json (folders, permissions, vault, services to watch), ataria.json
+  data/          what must not be lost: chintu.sqlite3 (phones, chats, tasks, notes), ataria/ (run reports, sent messages)
+  state/         desktop.json, the port in use; safe to delete while Chintu is stopped
+  secrets/       keys and tokens
+  services/      one file for each program that runs for Chintu
+  logs/
+  vaults/main/   your Markdown vault; voice notes are in 00-Inbox/Notes
+  work/          the folder the agent starts with
+```
+
+| Folder | Written by | Rule |
+| --- | --- | --- |
+| `config/` | setup, and you | Paths in `chintu.json` are relative to the Chintu folder, so it can be moved whole |
+| `data/` | gateway, engine | Back it up with both stopped |
+| `state/` | tray | Rebuilt when missing |
+| `secrets/` | gateway (`local.secret`, new at every start), tray (`ataria.token`, `ataria-remote.json`) | Never shown to the agent |
+| `services/` | tray, on a change and once a minute | Not for editing; `chintu-desktop services` reads it and says when it is out of date |
+| `vaults/`, `work/` | you, Chintu and the agent | The only ones the agent can open |
+
+A folder of an earlier release (`gateway.local.json` and the rest at the top) is put in this order
+on the next start, only while the gateway and the engine are stopped. Nothing is overwritten, and the
+previous settings and keys are copied to `data/before-layout/` first. A checkout's `var/` stays flat.
 "Open Chintu folder" in the tray menu reveals it.
 
 ## Building locally
@@ -84,7 +106,7 @@ The same assets can be published by hand from local builds with
   it against the SHA-256 digest GitHub records for the asset (or the release's `SHA256SUMS`), then
   installs with `apt-get` or copies `Chintu.app` into `/Applications` and clears quarantine. On
   a first install with a terminal it runs `chintu-desktop setup`, which asks for the Chintu folder,
-  the vault (`DATA_HOME`), where voice notes go, the agent's folders and permissions, Full access
+  the vault, the agent's folders and permissions, Full access
   and how long a phone stays paired (`--no-setup` keeps the defaults). On
   Linux it also runs `chintu-desktop init` and `install-autostart` and starts the tray when a
   graphical session is present (`CHINTU_NO_START=1` skips that). It ends with Tailscale and Claude

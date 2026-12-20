@@ -93,14 +93,15 @@ class InstallerTests(unittest.TestCase):
             (home / "cli").write_text('#!/bin/sh\necho "CALLED $*"\n')
             (home / "cli").chmod(0o755)
             if connected:
-                (home / "ataria-remote.json").write_text("{}")
+                (home / "secrets").mkdir()
+                (home / "secrets" / "ataria-remote.json").write_text("{}")
             pid, terminal = pty.fork()
             if pid == 0:
                 os.chdir(ROOT)
                 for name in ("CHINTU_ATARIA", "CHINTU_ATARIA_PROFILE", "CHINTU_ATARIA_RUNTIME"):
                     os.environ.pop(name, None)
                 os.environ["CHINTU_INSTALL_SOURCED"] = "1"
-                os.execvp("bash", ["bash", "-c", f". ./install.sh; APP_BIN={home}/cli; PROFILE={home}/ataria.json; setup_ataria"])
+                os.execvp("bash", ["bash", "-c", f". ./install.sh; APP_BIN={home}/cli; FOLDER={home}; setup_ataria"])
             output, asked = b"", False
             while True:
                 try:
@@ -130,14 +131,14 @@ class InstallerTests(unittest.TestCase):
 
     def test_first_install_asks_for_the_folder_and_uses_the_answer(self):
         # The fake `setup` records a folder, as the real one does, and the installer then looks there.
-        # The last line reports PROFILE; `: < /dev/tty` fails without a terminal, so this needs one.
+        # The last line reports FOLDER; `: < /dev/tty` fails without a terminal, so this needs one.
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder)
             (home / "cli").write_text('#!/bin/sh\n[ "$2" = --help ] && exit 0\nmkdir -p "$HOME/.config/chintu"\n'
                                       'echo "$HOME/my chintu" > "$HOME/.config/chintu/home"\necho ASKED\n')
             (home / "cli").chmod(0o755)
-            script = ("CHINTU_INSTALL_SOURCED=1 . ./install.sh; APP_BIN=$HOME/cli; DEFAULT_PROFILE=$HOME/default/ataria.json; "
-                      "PROFILE=$DEFAULT_PROFILE; setup_chintu; echo \"PROFILE=$PROFILE\"")
+            script = ("CHINTU_INSTALL_SOURCED=1 . ./install.sh; APP_BIN=$HOME/cli; DEFAULT_FOLDER=$HOME/default; "
+                      "FOLDER=$DEFAULT_FOLDER; setup_chintu; echo \"FOLDER=$FOLDER.\"")
 
             def run(**extra):
                 pid, terminal = pty.fork()
@@ -162,27 +163,51 @@ class InstallerTests(unittest.TestCase):
 
             skipped = run(CHINTU_SETUP="0")
             self.assertNotIn("ASKED", skipped)
-            self.assertIn("PROFILE=%s/default/ataria.json" % folder, skipped)
+            self.assertIn("FOLDER=%s/default." % folder, skipped)
             asked = run(CHINTU_HOME=folder + "/from-shell")
             self.assertIn("ASKED", asked)
-            self.assertIn("PROFILE=%s/my chintu/ataria.json" % folder, asked)
+            self.assertIn("FOLDER=%s/my chintu." % folder, asked)
             # Configured now: an upgrade finds the recorded folder and asks nothing.
-            (home / "my chintu").mkdir()
-            (home / "my chintu" / "gateway.local.json").write_text("{}")
+            (home / "my chintu" / "config").mkdir(parents=True)
+            (home / "my chintu" / "config" / "chintu.json").write_text("{}")
             again = run()
             self.assertNotIn("ASKED", again)
-            self.assertIn("PROFILE=%s/my chintu/ataria.json" % folder, again)
+            self.assertIn("FOLDER=%s/my chintu." % folder, again)
+
+    def test_leaving_setup_stops_the_install(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "cli").write_text('#!/bin/sh\n[ "$2" = --help ] && exit 0\nexit 3\n')
+            (Path(folder) / "cli").chmod(0o755)
+            pid, terminal = pty.fork()
+            if pid == 0:
+                os.chdir(ROOT)
+                os.environ.update(HOME=folder, CHINTU_INSTALL_SOURCED="1")
+                os.environ.pop("CHINTU_HOME", None)
+                os.execvp("bash", ["bash", "-c", f". ./install.sh; APP_BIN={folder}/cli; FOLDER={folder}/x; setup_chintu; echo WENT ON"])
+            output = b""
+            while True:
+                try:
+                    chunk = os.read(terminal, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output += chunk
+            os.close(terminal)
+            self.assertNotEqual(os.waitpid(pid, 0)[1], 0)
+            self.assertNotIn(b"WENT ON", output)
+            self.assertIn(b"nothing was set up", output)
 
     def test_an_existing_or_given_profile_means_no_questions(self):
         # A fake chintu-desktop records what the installer asked it to do.
         script = ("T=$(mktemp -d); APP_BIN=$T/cli; printf '#!/bin/sh\\necho \"$*\" >> %s/calls\\n' $T > $APP_BIN; "
-                  "chmod +x $APP_BIN; PROFILE=$T/home/ataria.json; ")
+                  "chmod +x $APP_BIN; FOLDER=$T/home; ")
         # Given a profile elsewhere: copied into place (private), then only checked.
         out = sh(script + "echo '{}' > $T/mine.json; CHINTU_ATARIA_PROFILE=$T/mine.json; setup_ataria > /dev/null; "
-                 "(stat -c %a $PROFILE 2>/dev/null || stat -f %Lp $PROFILE); cat $T/calls")
+                 "(stat -c %a $T/home/config/ataria.json 2>/dev/null || stat -f %Lp $T/home/config/ataria.json); cat $T/calls")
         self.assertEqual(out.splitlines(), ["600", "ataria doctor"])
         # A profile already in place: checked, never asked about, even with --ataria.
-        out = sh(script + "mkdir -p $T/home; echo '{}' > $PROFILE; CHINTU_ATARIA=1; setup_ataria > /dev/null; cat $T/calls")
+        out = sh(script + "mkdir -p $T/home; echo '{}' > $T/home/ataria.json; CHINTU_ATARIA=1; setup_ataria > /dev/null; cat $T/calls")
         self.assertEqual(out, "ataria doctor")
         # No profile and no terminal: no questions either, just the hint.
         out = sh(script + "CHINTU_ATARIA=0; setup_ataria; [ -f $T/calls ] && cat $T/calls || echo none")
@@ -194,7 +219,7 @@ class InstallerTests(unittest.TestCase):
     def test_dashboard_only_computer_asks_nothing(self):
         self.assertEqual(sh("parse_args --no-ataria-runtime; echo $CHINTU_ATARIA_RUNTIME"), "0")
         script = ("T=$(mktemp -d); APP_BIN=$T/cli; printf '#!/bin/sh\\necho \"$*\" >> %s/calls\\n' $T > $APP_BIN; "
-                  "chmod +x $APP_BIN; PROFILE=$T/home/ataria.json; CHINTU_ATARIA_RUNTIME=0; ")
+                  "chmod +x $APP_BIN; FOLDER=$T/home; CHINTU_ATARIA_RUNTIME=0; ")
         out = sh(script + "CHINTU_ATARIA=1; setup_ataria; [ -f $T/calls ] && cat $T/calls || echo none")
         self.assertIn("/cli ataria connect -", out)
         self.assertTrue(out.endswith("none"))
