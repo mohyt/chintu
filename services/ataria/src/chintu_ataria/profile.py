@@ -59,6 +59,14 @@ def validate(value):
     return value
 
 
+def with_news(value):
+    """A profile written before the news digest was a job of its own: it runs where `personal` ran, as it ran."""
+    jobs = value.get("jobs") or {}
+    if "news" in jobs or "personal" not in jobs:
+        return value
+    return {**value, "jobs": {**jobs, "news": {key: jobs["personal"][key] for key in ("enabled", "agent", "model") if key in jobs["personal"]}}}
+
+
 def load(path=None, check_mode=True):
     path = Path(path) if path else default_path()
     try:
@@ -73,7 +81,7 @@ def load(path=None, check_mode=True):
         value = json.loads(path.read_text(encoding="utf-8"))
     except ValueError as error:
         raise ProfileError(f"{path} is not valid JSON: {error}") from None
-    return validate(value)
+    return with_news(validate(value))
 
 
 def save(value, path=None):

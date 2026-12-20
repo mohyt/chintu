@@ -120,7 +120,7 @@ chintu-desktop ataria disconnect       # revoke this computer there and forget i
 | `scheduler.py` | Runs inside `ataria serve`. Each slot is claimed once a day in `engine.sqlite3`; a missed slot runs on wake, up to six hours late; an interrupted run is not repeated |
 | `chintu_adapters/routine.py` | The `routine` profile that limits what an unattended agent can do |
 
-**What a job can do.** It writes Markdown only in its own folders and reads only the folders in the flow. Connector tools are limited to the job's connectors and to tools whose names only read. A job with connectors never searches the web. For Claude, a PreToolUse hook decides every call, and there is no shell. For Codex, the sandbox limits writes and network, destructive and open-world connector tools are switched off, and `--strict-config` refuses to start if a switch is unknown. Two limits remain for Codex: its sandbox does not stop it *reading* other files, and the connector switch depends on how a connector labels its tools. Choose `claude` for a job where that matters.
+**What a job can do.** It writes Markdown only in its own folders and reads only the folders in the flow. Connector tools are limited to the job's connectors and to tools whose names only read. Only `news` searches the web, and only when Claude runs it: the runner refuses the web to a job that could read anything private (D38). For Claude, a PreToolUse hook decides every call, and there is no shell. For Codex, the sandbox limits writes and network, destructive and open-world connector tools are switched off, and `--strict-config` refuses to start if a switch is unknown. Two limits remain for Codex: its sandbox does not stop it *reading* other files, and the connector switch depends on how a connector labels its tools. Choose `claude` for a job where that matters.
 
 **The schedule is off until `schedule.enabled` is true**, so a machine where the prototype still runs never runs jobs twice. `ataria init` asks.
 
@@ -173,16 +173,16 @@ The schema is `services/ataria/src/chintu_ataria/schema/profile.schema.json`, an
 | --- | --- |
 | `owner` | Shared by every job: `name` (required), `full_name`, `city`, `timezone`, `locale` |
 | `vault` | The vault folder (required) |
-| `personal` | Personal life, read by the `google`, `personal`, `notes`, `finance` and `ledger` jobs: personal `email`, `family` (name, relation, school, notes), `interests`, `sources` (Gmail, Google Calendar, feed packs, voice notes), `finance` (on or off, currency, banks, statements folder), `growth` (a regional news desk and a course followed lesson by lesson on the dashboard) and free-text `context` notes |
+| `personal` | Personal life, read by the `google`, `personal`, `news` (interests and growth only), `notes`, `finance` and `ledger` jobs: personal `email`, `family` (name, relation, school, notes), `interests`, `sources` (Gmail, Google Calendar, feed packs, voice notes), `finance` (on or off, currency, banks, statements folder), `growth` (a regional news desk and a course followed lesson by lesson on the dashboard) and free-text `context` notes |
 | `work` | Work, read by the `work`, `meetings` and `interviews` jobs, or `{"enabled": false}`: `company`, `role`, work `email`, `clients`, `products`, `team`, `github_orgs`, `sources` (Microsoft 365, Teams, Jira, GitHub, meetings, WhatsApp work groups) and `context` notes (how to judge work items, alert feeds) |
-| `jobs` | One entry per job: `enabled`, `agent` (`claude` or `codex`), `model` (or `null` for the agent's default) and, for Codex, `web_search` |
+| `jobs` | One entry per job: `enabled`, `agent` (`claude` or `codex`), `model` (or `null` for the agent's default) and, for `news`, `web_search`. A profile without `news` runs it as `personal` runs |
 | `schedule` | Morning and midday times; whether a missed step runs on wake |
 | `delivery` | `phone`, and `recipients` with name, channel, address, which areas (work, personal, family, finance) and which digests |
 | `secrets` | Where each secret lives (`keychain`, `secret-service` or a `file`) and its reference. Never the secret itself |
 | `engine` | Not personal; all optional: `state_dir` (run reports, logs, locks, outbox), `layout` (`vault` or `data`), `port`, `base`, `token_sha256_file` (the gateway's engine token, hashed), `allowed_logins`, `dashboard_url` (put in messages) |
 | `privacy` | `deny_patterns_file`, a local list of strings that must never leave the machine or reach the repository |
 
-The opinionated job defaults: Claude Code runs `work`, `meetings`, `interviews` and `notes`; Codex runs `google`, `personal` (with web search), `finance`, `ledger` and `review`. Every job can be switched to the other agent or another model during setup.
+The opinionated job defaults: Claude Code runs `work`, `meetings`, `interviews`, `news` (with web search) and `notes`; Codex runs `google`, `personal`, `finance`, `ledger` and `review`. Every job can be switched to the other agent or another model during setup.
 
 Unknown keys are allowed and kept, so a newer profile works with older code. Agents keep their own logins (Claude Code, Codex and their connectors); the profile never holds a password or token.
 

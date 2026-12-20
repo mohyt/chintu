@@ -4,7 +4,8 @@
 #   folder      the job's own folder (a logical path, see vault.py); the only place it writes
 #   reads       other folders it may read; names in capitals are prepared by the engine
 #   connectors  words the name of a connector must contain; only its reading tools are allowed
-#   web         may search the web (never together with connectors)
+#   web         may search the web. Such a job has no connectors and reads only its own folder and
+#               public sources, so nothing private can leave in a search; the runner enforces it
 #   after       jobs that must have finished first
 version: 1
 jobs:
@@ -14,7 +15,8 @@ jobs:
   meetings:   {folder: meetings, connectors: [microsoft, outlook, office, teams], slots: [morning, midday], minutes: 25}
   interviews: {folder: meetings, connectors: [microsoft, outlook, office, teams], slots: [morning], minutes: 20, after: [meetings]}
   notes:      {folder: notes, reads: [NOTES], slots: [morning, midday], minutes: 15}
-  personal:   {folder: personal, reads: [inbox/google/personal, FEEDS], web: true, slots: [morning, midday], minutes: 25, after: [google]}
+  personal:   {folder: personal, reads: [inbox/google/personal], slots: [morning, midday], minutes: 25, after: [google]}
+  news:       {folder: news, reads: [FEEDS], web: true, slots: [morning, midday], minutes: 20}
   finance:    {folder: finance, reads: [inbox/google/finance, STATEMENTS], slots: [morning], minutes: 20, after: [google]}
   ledger:     {folder: ledger, reads: [finance, STATEMENTS], slots: [morning], minutes: 20, after: [finance]}
   review:     {folder: review, writes: [work, meetings, notes, personal, finance], slots: [morning, midday], minutes: 15,

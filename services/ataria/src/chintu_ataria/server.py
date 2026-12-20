@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import vault as okf
 
-UID_RE = re.compile(r"^(work|meetings|personal|finance|ledger|notes|focus)\.[A-Za-z0-9][A-Za-z0-9._=+-]{0,160}$")
+UID_RE = re.compile(r"^(work|meetings|personal|news|finance|ledger|notes|focus)\.[A-Za-z0-9][A-Za-z0-9._=+-]{0,160}$")
 TYPES = {".webp": "image/webp", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".html": "text/html; charset=utf-8",
          ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
          ".png": "image/png", ".webmanifest": "application/manifest+json", ".json": "application/json"}

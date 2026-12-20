@@ -12,14 +12,14 @@ const SOURCE = { work: "Work", meetings: "Calendar", finance: "Finance", ledger:
 const notePillar = (e, p) => e.lane === "notes" && e.pillar === p;      // notes route to any pillar
 const NOTE_PILLARS = ["work", "finance", "kids", "growth"];             // anything else is Home
 const isKids = (e) => e.area === "kids" || hasTag(e, "kids") || notePillar(e, "kids");
-const isGrowth = (e) => e.area === "growth" || hasTag(e, "growth") || notePillar(e, "growth");
+const isGrowth = (e) => e.lane === "news" || e.area === "growth" || hasTag(e, "growth") || notePillar(e, "growth");
 const PILLARS = [
   { id: "today",    name: "Today",   filter: () => true, today: true },
   { id: "digest",   name: "Digest",  filter: () => true, digest: true },
   { id: "work",     name: "Work",    filter: (e) => e.lane === "work" || e.lane === "meetings" || notePillar(e, "work") },
   { id: "finance",  name: "Finance", filter: (e) => e.lane === "finance" || e.lane === "ledger" || notePillar(e, "finance") },
   { id: "kids",     name: "Kids",    filter: (e) => (e.lane === "personal" && isKids(e)) || notePillar(e, "kids") },
-  { id: "growth",   name: "Growth",  filter: (e) => (e.lane === "personal" && isGrowth(e)) || notePillar(e, "growth") },
+  { id: "growth",   name: "Growth",  filter: (e) => e.lane === "news" || (e.lane === "personal" && isGrowth(e)) || notePillar(e, "growth") },
   { id: "personal", name: "Home & travel", filter: (e) => (e.lane === "personal" && !isKids(e) && !isGrowth(e)) || (e.lane === "notes" && !NOTE_PILLARS.includes(e.pillar)) },
   { id: "month",    name: "Month",   month: true },
 ];
@@ -349,7 +349,7 @@ function sourcesLine() {
   const lanes = state.data?.lanes || {};
   const ent = Object.entries(lanes);
   if (!ent.length) return null;
-  const daily = ["work", "finance", "personal", "google", "meetings", "notes"];
+  const daily = ["work", "finance", "personal", "news", "google", "meetings", "notes"];
   const st = (lane, r) => {
     if (r.result === "failed" || r.result === "missing" || (daily.includes(lane) && r.result === "not run today")) return "down";
     const bad = (r.sources_health || []).filter((s) => !["ok", "skipped"].includes(s.status));
@@ -419,7 +419,7 @@ function focusPanel() {
   const work = items().filter((e) => PILLARS.find((x) => x.id === "work").filter(e) && !isEvent(e) && !e.nested && e.group === "open");
   let p0 = work.filter((e) => e.p === "P0" || e.capped), note = null;
   if (!p0.length) { p0 = work.filter((e) => e.p === "P1").slice(0, 1); note = p0.length ? "No P0 today. Top P1:" : null; }
-  const growth = items().filter((e) => e.lane === "personal" && isGrowth(e) && e.group === "open");
+  const growth = items().filter((e) => (e.lane === "news" || e.lane === "personal") && isGrowth(e) && e.group === "open");
   const drafts = CONFIG.topics.filter((t) => t.draft).map((t) => t.tag);
   const draft = growth.filter((e) => drafts.some((t) => hasTag(e, t))).sort((a, b) => b.id.localeCompare(a.id))[0];
   return el("section", { class: "focus", "aria-label": "Your focus" },
@@ -624,7 +624,7 @@ function renderChrome() {
   const gen = d?.generated?.at ? new Date(d.generated.at) : null;
   $("#stamp").textContent = gen ? `${state.date ? "Snapshot" : "Updated"} ${hm(gen)}` : "Loading";
   const lanes = d?.lanes || {};
-  const daily = ["work", "finance", "personal", "google"];
+  const daily = ["work", "finance", "personal", "news", "google"];
   const bad = Object.entries(lanes).filter(([l, r]) => r.result === "failed" || (daily.includes(l) && ["missing", "not run today"].includes(r.result))).length;
   const errs = [...new Set(Object.values(lanes).filter((r) => r.result === "failed" && r.error).map((r) => r.error))];
   $("#health").textContent = bad ? `${bad} source${bad > 1 ? "s" : ""} did not run${errs.length ? ": " + errs.join("; ") : ". See Today, Sources."}` : "All sources ran.";

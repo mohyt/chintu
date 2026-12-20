@@ -35,11 +35,11 @@ def first_run_answers(vault, work=True, finance=True):
         ]
     else:
         answers += ["n"]
-    # D. jobs (personal area): google (codex: run, agent, model, web?), personal, notes (claude: run, agent, model)
-    answers += ["", "", "", "",  "", "", "", "",  "", "", ""]
+    # D. jobs (personal area), each run, agent, model: google, personal, news (and web?), notes
+    answers += ["", "", "",  "", "", "",  "", "", "", "",  "", "", ""]
     if finance:
-        answers += ["", "", "", "",  "", "", "", ""]          # finance, ledger (codex)
-    answers += ["", "", "-", ""]                              # review: codex, no model, no web
+        answers += ["", "", "",  "", "", ""]          # finance, ledger (codex)
+    answers += ["", "", "-"]                              # review: codex, no model
     answers += [
         # schedule: a bad time is asked again
         "7am", "07:00", "", "y", "n",
@@ -94,9 +94,10 @@ class SetupTests(unittest.TestCase):
         # Each job keeps its own agent and model; the suggestions follow the opinionated defaults.
         self.assertEqual(jobs["work"], {"enabled": True, "agent": "claude", "model": "claude-opus-5-5"})
         self.assertEqual(jobs["interviews"]["enabled"], True)
-        self.assertEqual(jobs["personal"], {"enabled": True, "agent": "codex", "model": "gpt-6.1-sol", "web_search": True})
-        self.assertEqual(jobs["google"]["web_search"], False)
-        self.assertEqual(jobs["review"], {"enabled": True, "agent": "codex", "model": None, "web_search": False})
+        self.assertEqual(jobs["personal"], {"enabled": True, "agent": "codex", "model": "gpt-6.1-sol"})
+        self.assertEqual(jobs["news"], {"enabled": True, "agent": "claude", "model": "claude-opus-5-5", "web_search": True})
+        self.assertNotIn("web_search", jobs["google"])
+        self.assertEqual(jobs["review"], {"enabled": True, "agent": "codex", "model": None})
         self.assertEqual(saved["schedule"], {"morning": "07:00", "midday": "13:30", "enabled": True, "catch_up": False})
         self.assertEqual(saved["delivery"]["recipients"],
                          [{"name": "Alex", "channel": "whatsapp", "areas": ["family"], "digests": ["evening"]}])
@@ -104,7 +105,7 @@ class SetupTests(unittest.TestCase):
         for heading in ("A. About you", "B. Personal life", "C. Work", "D. Jobs and how Ataria runs", "Job: personal"):
             self.assertIn(heading, text)
         self.assertIn("Use 24-hour HH:MM", text)
-        self.assertIn("personal   codex · gpt-6.1-sol · web", text)
+        self.assertIn("news       claude · claude-opus-5-5 · web", text)
 
     def test_without_work_or_finance_their_jobs_are_off_and_not_asked(self):
         value = self.run_init(first_run_answers(self.vault, work=False, finance=False))
