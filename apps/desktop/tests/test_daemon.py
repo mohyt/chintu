@@ -6,6 +6,7 @@ import time
 import unittest
 from pathlib import Path
 
+import isolated  # noqa: F401 - never the owner's home folder
 from chintu_desktop.daemon import (FALLBACK_PORTS, GatewaySupervisor, port_is_listening, relocate_if_taken,
                                    resolve_port, save_port, saved_port, select_gateway_args)
 from chintu_desktop.layout import Layout

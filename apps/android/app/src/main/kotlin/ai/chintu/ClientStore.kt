@@ -156,7 +156,9 @@ class ClientStore(context: Context, gateway: String) : SubmissionGuard.Store {
         commit {
             putString("client_id", id); putString("token", Base64.encodeToString(encrypted, Base64.NO_WRAP))
             putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            putBoolean("token_aad", true); putLong("cursor", 0)
+            putBoolean("token_aad", true)
+            // Pairing again keeps the client ID, and with it the place in the event history.
+            if (prefs.getString("client_id", null) != id) putLong("cursor", 0)
         }
     }
     private fun submissionState(): JSONObject = if (submissionFile.exists())

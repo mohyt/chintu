@@ -192,7 +192,13 @@ class Store:
             return db.execute("SELECT COUNT(*) AS n FROM enrollments WHERE consumed=0 AND expires>?",
                               (time.time(),)).fetchone()["n"]
 
-    def pair(self, secret, name):
+    def pair(self, secret, name, previous=None):
+        """Use up an enrollment secret and issue a credential.
+
+        `previous` is the credential the same phone held before, expired or revoked. It proves who is
+        pairing, so the phone keeps its client ID and with it its chats, tasks and notes; the old
+        credential stops working. Without it, or when it is unknown, the phone starts as a new client.
+        """
         token, client_id = secrets.token_urlsafe(48), str(uuid4())
         with self.transaction() as db:
             changed = db.execute(
@@ -200,14 +206,29 @@ class Store:
                 (verifier(secret), time.time())).rowcount
             if changed != 1:
                 raise ApiError(401, "unauthorized", "Enrollment secret is invalid or expired.")
+            known = None if previous is None else db.execute(
+                "SELECT client_id FROM clients WHERE verifier=?", (verifier(previous),)).fetchone()
+            if known is not None:
+                stamp = time.time()
+                db.execute("UPDATE clients SET name=?, verifier=?, revoked=0, paired_at=?, last_seen=?, expires_at=? "
+                           "WHERE client_id=?", (name, verifier(token), stamp, stamp, stamp + self.token_ttl_seconds,
+                                                 known["client_id"]))
+                return {"client_id": known["client_id"], "token": token, "token_type": "Bearer"}
             db.execute("INSERT INTO clients(client_id,name,verifier,paired_at,last_seen,expires_at) VALUES (?,?,?,?,?,?)",
                        (client_id, name, verifier(token), time.time(), time.time(), time.time() + self.token_ttl_seconds))
         return {"client_id": client_id, "token": token, "token_type": "Bearer"}
 
     def authenticate(self, token):
         with self.connection() as db:
-            row = db.execute("SELECT client_id, last_seen FROM clients WHERE verifier=? AND revoked=0 AND expires_at>?",
-                             (verifier(token), time.time())).fetchone()
+            current = time.time()
+            row = db.execute("SELECT client_id, last_seen, expires_at FROM clients WHERE verifier=? AND revoked=0 AND expires_at>?",
+                             (verifier(token), current)).fetchone()
+            renewed = current + self.token_ttl_seconds
+            if row and renewed - row["expires_at"] > self.token_ttl_seconds / 10:
+                # The lifetime counts from the last use, so only a device left unused for that long must pair
+                # again. The same conditions as above: a revocation in between must win.
+                db.execute("UPDATE clients SET expires_at=? WHERE client_id=? AND verifier=? AND revoked=0 AND expires_at>?",
+                           (renewed, row["client_id"], verifier(token), current))
             if row and (row["last_seen"] is None or time.time() - row["last_seen"] > 5):
                 # Coarse presence stamp; throttled so polling doesn't turn every request into a write.
                 db.execute("UPDATE clients SET last_seen=? WHERE client_id=?", (time.time(), row["client_id"]))
@@ -423,7 +444,9 @@ class Store:
         self._local.events = True
         db.execute("UPDATE tasks SET snapshot=?,state=? WHERE task_id=?",
                    (encode(snapshot), snapshot["state"], snapshot["task_id"]))
-        if snapshot["state"] == "interrupted" and snapshot["provider"] != "scripted":
+        # A read-only task changed nothing, so there is nothing to check before the next one.
+        if (snapshot["state"] == "interrupted" and snapshot["provider"] != "scripted"
+                and snapshot["execution_profile"] != "inspect"):
             self._block(db, snapshot)
 
     def _workspace(self, db, task_id, project_id):
@@ -441,9 +464,45 @@ class Store:
         return any(workspaces.overlaps(row["path"], path)
                    for row in db.execute("SELECT path FROM workspace_blocks WHERE cleared_at IS NULL"))
 
-    def _workspace_check(self, db, path):
-        if self._blocked(db, path):
-            raise ApiError(409, "invalid_state", "Workspace is awaiting local execution reconciliation.")
+    def _workspace_check(self, db, path, client_id=None):
+        """Refuse work where an interrupted task may have left something half done, naming those tasks.
+
+        The owner looks, then releases each one (`release`); nothing is ever retried by itself.
+        """
+        found = [item for item in self._interruptions(db, client_id) if workspaces.overlaps(item["path"], path)]
+        if found:
+            tasks = [{key: item[key] for key in ("task_id", "folder", "interrupted_at", "instruction")} for item in found]
+            raise ApiError(409, "workspace_interrupted",
+                           "A task in %s was interrupted. Check what it changed, then continue." % found[0]["folder"],
+                           details={"tasks": tasks[:20]})
+
+    def _interruptions(self, db, client_id=None):
+        """Tasks whose interruption nobody has checked yet. Another client's words are left out."""
+        out = []
+        for row in db.execute("SELECT b.task_id, b.project_id, b.path, b.created_at, t.client_id, t.snapshot FROM workspace_blocks b "
+                              "LEFT JOIN tasks t ON t.task_id=b.task_id WHERE b.cleared_at IS NULL ORDER BY b.created_at"):
+            own = client_id is not None and row["client_id"] == client_id
+            out.append({"task_id": row["task_id"], "path": row["path"], "folder": Path(row["path"]).name or row["path"],
+                        "interrupted_at": row["created_at"],
+                        "instruction": self._title(json.loads(row["snapshot"])["instruction"], 300) if own else None})
+        return out
+
+    def interruptions(self):
+        """For the tray: folder names and times, no task text."""
+        with self.connection() as db:
+            return [{key: item[key] for key in ("task_id", "folder", "interrupted_at")} for item in self._interruptions(db)]
+
+    def release(self, task_id, by):
+        """The owner checked an interrupted task: its folder takes work again. The task itself is not run again.
+
+        `by` says who checked, for the record. Releasing again answers the same, with False.
+        """
+        with self.transaction() as db:
+            row = db.execute("SELECT cleared_at FROM workspace_blocks WHERE task_id=?", (task_id,)).fetchone()
+            if row is None:
+                raise ApiError(404, "not_found", "No interrupted task with that ID is waiting to be checked.")
+            return db.execute("UPDATE workspace_blocks SET cleared_at=?, review_record=? WHERE task_id=? AND cleared_at IS NULL",
+                              (now(), by, task_id)).rowcount == 1
 
     def _within_project(self, path, project_id):
         root = self.project_paths.get(project_id, "project:" + project_id)
@@ -491,7 +550,7 @@ class Store:
                     session = None
                     db.execute("UPDATE conversations SET provider_session_id=NULL, fork_pending=0 WHERE conversation_id=?",
                                (conversation["conversation_id"],))
-            self._workspace_check(db, path)
+            self._workspace_check(db, path, client_id)
             self._queue_check(db)
             stamp, task_id = now(), str(uuid4())
             snapshot = {k: body[k] for k in ("project_id", "provider", "instruction",
@@ -532,7 +591,7 @@ class Store:
                 path = self._workspace(db, task_id, snapshot["project_id"])
                 if not self._within_project(path, snapshot["project_id"]):
                     raise ApiError(409, "invalid_state", "Registered workspace changed after task acceptance.")
-                self._workspace_check(db, path)
+                self._workspace_check(db, path, client_id)
                 self._queue_check(db)
                 snapshot.update(state="queued", result=None, pending_input=None, attempt_id=None)
                 db.execute("UPDATE tasks SET instruction=? WHERE task_id=?", (body["instruction"], task_id))
@@ -828,7 +887,7 @@ class Store:
             for row in ids:
                 snapshot = self._get(db, row["task_id"])
                 snapshot.update(state="interrupted", pending_input=None, result=result(
-                    "Execution was interrupted. Reconciliation is required; no automatic retry.", "worker_lost",
+                    "Chintu stopped before this task finished. It was not run again.", "worker_lost",
                     partial_effects=snapshot["provider"] != "scripted"))
                 self._event(db, snapshot, "interrupted", snapshot["result"])
 

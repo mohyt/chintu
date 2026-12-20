@@ -63,7 +63,7 @@ without it, or without a `claude` executable, `capabilities()` reports unavailab
 reason. Profiles map to SDK permission modes and a workspace hook: `inspect` is `dontAsk`
 with Read/Glob/Grep, `develop` is `dontAsk` with file tools and Bash, both confined to the
 registered workspace by the PreToolUse hook in `confinement.py` (no bare `allowed_tools`;
-the Bash check is a textual filter, see `deploy/README.md`), and `desktop` is
+commands also run in the operating-system sandbox, see `deploy/README.md`), and `desktop` is
 `bypassPermissions`, must be listed explicitly, and logs a warning. Follow-ups resume the SDK session;
 `cancel` sends the SDK interrupt. `tests/test_agent_sdk.py` uses `tests/fake_agent_sdk.py`,
 an in-process stand-in, so no inference or network is involved.

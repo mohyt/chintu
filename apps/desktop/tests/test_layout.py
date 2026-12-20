@@ -148,7 +148,7 @@ class DataHomeTests(unittest.TestCase):
 
 class EnsureConfigTests(unittest.TestCase):
     def test_writes_default_config_once_and_owner_only(self):
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory() as root, patch.dict("os.environ", {"HOME": root}):
             layout = Layout.detect(home=Path(root) / "Chintu", env={}, frozen=True, executable="/x/chintu")
             self.assertTrue(layout.ensure_config())
             self.assertEqual(layout.config.stat().st_mode & 0o777, 0o600)
@@ -160,16 +160,16 @@ class EnsureConfigTests(unittest.TestCase):
     def test_default_config_matches_the_gateway_schema(self):
         from chintu_gateway.config import load_config
 
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory() as root, patch.dict("os.environ", {"HOME": root}):
             layout = Layout.detect(home=Path(root) / "Chintu", env={}, frozen=True, executable="/x/chintu")
             layout.ensure_config()
             config = load_config(layout.config)
         self.assertEqual(config.settings.database, layout.database.resolve())
         self.assertEqual(config.settings.queue_limit, 10)
         self.assertEqual(config.settings.token_ttl_days, 30)
-        self.assertEqual(list(config.settings.projects), ["home"])
-        self.assertEqual(config.settings.projects["home"]["path"], Path.home().resolve())
-        self.assertEqual(config.settings.projects["home"]["execution_profiles"], ["inspect", "develop"])
+        self.assertEqual(list(config.settings.projects), ["chintu-work"])
+        self.assertEqual(config.settings.projects["chintu-work"]["path"], (Path(root) / "chintu-work").resolve())
+        self.assertEqual(config.settings.projects["chintu-work"]["execution_profiles"], ["inspect", "develop"])
         self.assertEqual(config.settings.database, (Path(root) / "Chintu" / "data" / "chintu.sqlite3").resolve())
         self.assertEqual(config.settings.notes_dir, (Path(root) / "Chintu" / "notes").resolve())
         self.assertEqual([name for name, value in config.runtimes.items() if value["enabled"]], ["claude-agent"])

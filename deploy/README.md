@@ -50,7 +50,7 @@ Then validate without launching anything:
 | Profile | SDK permission mode | Tools | Confinement | Settings loaded |
 | --- | --- | --- | --- | --- |
 | `inspect` | `dontAsk` | Read, Glob, Grep | Hook: every path must resolve inside the workspace; everything else denied | user only |
-| `develop` | `dontAsk` | Read, Glob, Grep, Edit, Write, MultiEdit, NotebookEdit, Bash | Hook: file paths inside the workspace; Bash text filter (below) | user and project |
+| `develop` | `dontAsk` | Read, Glob, Grep, Edit, Write, MultiEdit, NotebookEdit, Bash | Hook as above, plus Claude Code's operating-system sandbox for every command | user only |
 | `desktop` | `bypassPermissions` | All built-in tools and loaded MCP servers | None: works like a trusted Claude Code session | user and project |
 
 The workspace for a task is its conversation's working directory: the registered
@@ -65,23 +65,39 @@ hooks run before every other permission step and a hook deny is final in every m
 What the hook guarantees:
 
 - Read, Glob, Grep, Edit, Write, MultiEdit and NotebookEdit only touch paths that
-  resolve, after following symlinks and `..`, inside the registered workspace
-  (`~` and absolute paths elsewhere are refused; a relative Glob pattern with `..` is refused).
+  resolve, after following symlinks and `..`, inside the registered workspace. Reading may
+  also use the notes folder set on the computer.
+- **Protected places** are refused even when the workspace holds them. Never read or written:
+  keys, sign-ins, browser profiles, shell history and Keychains (`SECRET_PLACES` in
+  `confinement.py`), Chintu's and Ataria's own settings, database, secrets and logs, and the
+  `protected_paths` of the `claude-agent` runtime. Read but not written: shell startup files,
+  login items, `.claude`, `.codex`, `.local/bin`, and a project's `.git`, `.claude` and `.mcp.json`.
 - Any tool the profile does not list (WebFetch, WebSearch, Agent, MCP tools, …) is refused.
 - Bash exists only in `develop` and is refused when the command text contains an
   absolute path outside the workspace, `~`, `..`, `$HOME`, `sudo`/`su`/`doas`, a
-  `curl`/`wget` piped into a shell or interpreter, an unparsable quote, or a `cd`/`pushd`
-  whose target leaves the workspace (bare `cd` included).
-- `inspect` loads only the owner's user settings; a cloned repository's
-  `.claude/settings.json` and project hooks are untrusted and never loaded.
+  `curl`/`wget` piped into an interpreter, an unparsable quote, or a `cd`/`pushd` that leaves
+  the workspace. This also refuses some harmless commands, such as `git log A..B`.
 
-What it does **not** guarantee: the Bash check is a text filter, not a sandbox. A
-command that passes it can still reach outside the workspace through a symlink inside
-the workspace, environment variables other than `HOME`, programs that resolve their own
-paths (`git -C`, package managers reading `~/.config`, build tools), subshells that
-compute paths, or the network. It also refuses some harmless commands (any `..`, such as
-`git log A..B`). Use `inspect` when the workspace must not be able to act on the host.
-`develop` loads project settings, so a workspace's own `.claude` hooks run there.
+The text check is only the first line. Every `develop` command also runs in Claude Code's
+sandbox (Seatbelt on macOS; `bubblewrap` and `socat` on Linux): writes stay in the workspace,
+no program can read the protected places, and the network is closed except for the
+`allowed_domains` of the runtime (`github.com`, `*.npmjs.org`; setup asks). A command cannot
+ask to leave the sandbox. Without a sandbox on the computer, `develop` has no Bash, and the
+Tools sheet says why.
+
+A workspace's own `.claude` settings are not loaded for either profile, because they could
+open the sandbox; the agent is told to read `CLAUDE.md` or `AGENTS.md` instead.
+
+What remains:
+
+- A command can still *read* files elsewhere on the computer that are not protected. It cannot
+  send them anywhere, except through a domain you allowed. Add your own private folders to
+  `protected_paths`.
+- The owner's own Claude Code settings are loaded (`load_user_settings`); an exception they
+  make to the sandbox applies here too.
+- Work that needs your keys or the internet fails in `develop`: commits signed with an SSH key,
+  `git push`, package downloads from a domain not listed, and `git init`, whose hook files the
+  sandbox refuses. Use Full access for those.
 
 There is no interactive approval route from the phone. Anything that would ask for
 permission (including `AskUserQuestion`) is denied with a visible progress note, and the

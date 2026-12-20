@@ -105,6 +105,8 @@ class FakeGateway:
                         gateway.clients = [c for c in gateway.clients if c["client_id"] != parts[2]]
                         gateway.revoked.append(parts[2])
                     return self._send(200, {"revoked": parts[2]})
+                if len(parts) == 4 and parts[:2] == ["local", "interrupted"] and parts[3] == "release":
+                    return self._send(200, {"task_id": parts[2], "released": True})
                 return self._send(404, {"error": {"code": "not_found", "message": self.path}})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

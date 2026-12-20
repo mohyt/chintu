@@ -10,20 +10,30 @@ What the hook guarantees:
 
 - File tools (Read, Glob, Grep, Edit, Write, MultiEdit, NotebookEdit) only touch paths
   that resolve, after following symlinks and ``..``, inside the registered workspace.
+  Read, Glob and Grep may also use the ``read_roots`` of the guard (the voice notes).
+- Protected places (``Guard``) are refused even inside the workspace, so a workspace that
+  is the whole home folder does not hand over keys, sign-ins or Chintu's own settings.
 - Bash (``develop`` only) is refused when the command text contains an absolute path
   outside the workspace, ``~``, ``..``, ``$HOME``, ``sudo``/``su``/``doas``, a
   ``curl``/``wget`` piped into an interpreter, or a ``cd``/``pushd`` that leaves the
   workspace. Any tool the profile does not list is refused.
 
-What it does not guarantee: a Bash command that passes the text checks can still reach
-outside the workspace through symlinks inside it, environment variables other than
-``HOME``, programs that resolve their own paths (``git -C``, package managers reading
-``~/.config``), subshells that compute paths, or network access. The hook is a text
-filter on the command, not a sandbox. Use ``inspect`` where that matters.
+That text check alone is not a boundary, so Claude Code also runs every command in its
+operating-system sandbox (``sandbox_settings``: Seatbelt on macOS, bubblewrap on Linux):
+writes stay in the workspace, protected places cannot be read by any program, and the
+network is closed except for the domains the owner listed. Where that sandbox cannot run,
+the adapter offers no Bash at all.
+
+What remains: a command may still read other files on the computer that are not protected.
+The owner's own Claude settings are loaded, and a sandbox exception there applies here too.
 """
 
+from dataclasses import dataclass
+import os
 import re
 import shlex
+import shutil
+import sys
 from pathlib import Path
 
 FILE_TOOLS = {
@@ -45,6 +55,91 @@ _ESCALATION = {"sudo", "su", "doas"}
 _HOME_VARIABLE = re.compile(r"\$\{?HOME\b")
 
 
+# Relative to the home folder. Keys, sign-ins and private stores: neither read nor written.
+SECRET_PLACES = (
+    ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".password-store", ".netrc", ".git-credentials", ".npmrc",
+    ".pypirc", ".claude.json", ".claude/.credentials.json", ".codex/auth.json", ".config/gh", ".config/gcloud",
+    ".config/op", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".mozilla",
+    ".local/share/keyrings", ".bash_history", ".zsh_history",
+    "Library/Keychains", "Library/Cookies", "Library/Messages", "Library/Mail", "Library/Safari",
+    "Library/Application Support/Google/Chrome", "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Firefox",
+)
+# Read, but not written: files that run by themselves later, or that decide what an agent may do.
+STARTUP_PLACES = (
+    ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".bash_login", ".profile", ".config/fish",
+    ".gitconfig", ".config/git", ".local/bin", ".claude", ".codex", ".config/chintu", ".config/ataria",
+    ".config/systemd", ".config/autostart", ".local/share/applications", "Library/LaunchAgents",
+)
+
+
+@dataclass(frozen=True)
+class Guard:
+    """Places refused even inside the workspace, and folders readable outside it."""
+
+    secret: tuple[Path, ...] = ()
+    startup: tuple[Path, ...] = ()
+    read_roots: tuple[Path, ...] = ()
+
+
+def guard_for(home: Path, private=(), read_roots=()) -> Guard:
+    """The guard for an owner's home folder; ``private`` adds places such as Chintu's own files."""
+    home = Path(home)
+    secret = [home / place for place in SECRET_PLACES] + [Path(place) for place in private]
+    return Guard(tuple(secret), tuple(home / place for place in STARTUP_PLACES), tuple(Path(root) for root in read_roots))
+
+
+def _folded(path: Path) -> tuple[str, ...]:
+    # macOS file names ignore case by default, so `.SSH` is `.ssh`; comparing that way is safe everywhere.
+    return tuple(part.casefold() for part in path.parts)
+
+
+def _protected(candidate: Path, places) -> bool:
+    """Whether ``candidate``, as written or with links followed, is one of ``places`` or lies inside one."""
+    try:
+        seen = {_folded(candidate), _folded(candidate.resolve())}
+        closed = {_folded(place) for place in places} | {_folded(place.resolve()) for place in places}
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return any(path[:len(place)] == place for path in seen for place in closed)
+
+
+def _runs_later(candidate: Path) -> bool:
+    """Files inside a project that a later git or agent run would obey."""
+    parts = _folded(candidate)
+    return ".git" in parts or ".claude" in parts or parts[-1:] == (".mcp.json",)
+
+
+def sandbox_available(platform=None, which=shutil.which) -> bool:
+    """Claude Code's sandbox is built in on macOS and needs bubblewrap and socat on Linux."""
+    platform = platform or sys.platform
+    return platform == "darwin" or (platform.startswith("linux") and bool(which("bwrap") and which("socat")))
+
+
+def sandbox_settings(guard: Guard, domains=()) -> dict:
+    """Claude Code settings for a confined profile: deny rules for its file tools, and the sandbox for commands.
+
+    A rule's absolute path starts with two slashes. The rules also keep Glob and Grep from listing
+    protected files under a folder the hook allowed.
+    """
+    def rules(tool, places):
+        return [rule for place in places for rule in (f"{tool}(/{place})", f"{tool}(/{place}/**)")]
+
+    def both(places):
+        """Each place and, when it is a link (as dotfile managers make), what it points to."""
+        return list(dict.fromkeys(str(path) for place in places for path in (place, Path(os.path.realpath(place)))))
+
+    secret, startup = both(guard.secret), both(guard.startup)
+    return {
+        "permissions": {"deny": rules("Read", secret) + rules("Edit", secret + startup)},
+        "sandbox": {
+            "enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
+            "filesystem": {"denyRead": secret, "denyWrite": secret + startup},
+            "network": {"allowedDomains": list(domains)},
+        },
+    }
+
+
 def _inside(workspace: Path, candidate: Path) -> bool:
     try:
         resolved = candidate.resolve()
@@ -53,8 +148,8 @@ def _inside(workspace: Path, candidate: Path) -> bool:
     return resolved == workspace or resolved.is_relative_to(workspace)
 
 
-def path_allowed(workspace: Path, value: str) -> bool:
-    """True when ``value`` (absolute or workspace-relative) resolves inside the workspace."""
+def path_allowed(workspace: Path, value: str, roots=()) -> bool:
+    """True when ``value`` (absolute or workspace-relative) resolves inside the workspace or one of ``roots``."""
     if not isinstance(value, str) or not value.strip() or "\x00" in value:
         return False
     if value.startswith("~"):
@@ -62,13 +157,15 @@ def path_allowed(workspace: Path, value: str) -> bool:
     candidate = Path(value)
     if not candidate.is_absolute():
         candidate = workspace / candidate
-    return _inside(workspace, candidate)
+    return any(_inside(root, candidate) for root in (workspace, *roots))
 
 
-def file_call_allowed(workspace: Path, tool_name: str, tool_input: dict) -> bool:
-    """Every path-like argument of a file tool must stay inside the workspace."""
+def file_call_allowed(workspace: Path, tool_name: str, tool_input: dict, guard: Guard = Guard()) -> bool:
+    """Every path-like argument of a file tool must stay inside the workspace and out of protected places."""
     if not isinstance(tool_input, dict):
         return False
+    reading = tool_name in READ_TOOLS
+    roots = tuple(Path(root).resolve() for root in guard.read_roots) if reading else ()
     for key in FILE_TOOLS[tool_name]:
         value = tool_input.get(key)
         if value is None and key in ("path", "pattern"):
@@ -77,7 +174,12 @@ def file_call_allowed(workspace: Path, tool_name: str, tool_input: dict) -> bool
             if ".." in Path(value).parts:
                 return False
             continue  # A relative glob pattern is anchored at the cwd.
-        if not path_allowed(workspace, value):
+        if not path_allowed(workspace, value, roots):
+            return False
+        candidate = Path(value) if Path(value).is_absolute() else workspace / value
+        if _protected(candidate, guard.secret if reading else guard.secret + guard.startup):
+            return False
+        if not reading and (_runs_later(candidate) or _runs_later(candidate.resolve())):
             return False
     return True
 
@@ -117,31 +219,34 @@ def bash_allowed(workspace: Path, command: str) -> bool:
     return True
 
 
-def decide(workspace: Path, profile: str, tool_name: str, tool_input: dict) -> tuple[bool, str]:
+def decide(workspace: Path, profile: str, tool_name: str, tool_input: dict, guard: Guard = Guard()) -> tuple[bool, str]:
     """(allowed, reason) for one tool call under ``profile``."""
     allowed_tools = PROFILE_TOOLS.get(profile, ())
     if tool_name not in allowed_tools:
         return False, f"Chintu's {profile} profile does not include this tool."
     if tool_name in FILE_TOOLS:
-        if file_call_allowed(workspace, tool_name, tool_input):
+        if file_call_allowed(workspace, tool_name, tool_input, guard):
             return True, "Inside the registered workspace."
-        return False, f"Chintu's {profile} profile only allows files inside the registered workspace."
+        return False, (f"Chintu's {profile} profile only allows files inside the registered workspace, and never keys, "
+                       "sign-ins, startup files or Chintu's own settings.")
     if tool_name == "Bash":
-        if isinstance(tool_input, dict) and bash_allowed(workspace, tool_input.get("command")):
+        if (isinstance(tool_input, dict) and not tool_input.get("dangerouslyDisableSandbox")
+                and bash_allowed(workspace, tool_input.get("command"))):
             return True, "Command text stays inside the registered workspace."
         return False, (f"Chintu's {profile} profile refuses commands that reference paths outside the "
                        "workspace, the home directory, '..', sudo, or piped downloads.")
     return False, f"Chintu's {profile} profile does not include this tool."
 
 
-def workspace_hook(workspace: Path, profile: str, notes: list[str] | None = None, note_limit: int = 20):
+def workspace_hook(workspace: Path, profile: str, notes: list[str] | None = None, note_limit: int = 20,
+                   guard: Guard = Guard()):
     """Build the PreToolUse callback; ``notes`` collects bounded denial messages for progress."""
     workspace = Path(workspace).resolve()
 
     async def pre_tool_use(input_data, tool_use_id, context):
         tool_name = str(input_data.get("tool_name", "")) if isinstance(input_data, dict) else ""
         tool_input = input_data.get("tool_input", {}) if isinstance(input_data, dict) else {}
-        allowed, reason = decide(workspace, profile, tool_name, tool_input)
+        allowed, reason = decide(workspace, profile, tool_name, tool_input, guard)
         if not allowed and notes is not None and len(notes) < note_limit:
             notes.append(f"Refused by the {profile} profile: {tool_name[:60] or 'tool'}")
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse",

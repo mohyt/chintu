@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from uuid import uuid4
 
+import isolated  # noqa: F401 - never the owner's own vault
 from chintu_adapters import ScriptedAdapter
 from chintu_gateway import Settings, create_app
 from chintu_gateway.errors import ApiError

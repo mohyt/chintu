@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Chintu text task API",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "Android owns speech. This API carries text and task data, never microphone audio. Initial fixtures use a scripted adapter."
   },
   "servers": [
@@ -1995,6 +1995,101 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/CancelTask"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tasks/{task_id}/release": {
+      "post": {
+        "operationId": "releaseTask",
+        "summary": "Say that an interrupted task was checked, so its folder takes work again; the task is not run again (API 1.2.0)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Chintu-Protocol",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Protocol version. Unsupported/missing versions return 426."
+          },
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 36,
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The folder takes work again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskReleased"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Protocol mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage or service unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           }
@@ -5306,7 +5401,7 @@
             "type": "integer"
           },
           "api_version": {
-            "const": "1.1.0",
+            "const": "1.2.0",
             "type": "string"
           }
         },
@@ -5369,6 +5464,12 @@
             "type": "string",
             "maxLength": 120,
             "minLength": 1
+          },
+          "previous_token": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 512,
+            "description": "The credential this device held before for this gateway, even expired. The device then keeps its client ID, chats and notes. API 1.2.0."
           }
         },
         "required": [
@@ -8067,6 +8168,25 @@
             }
           }
         }
+      },
+      "TaskReleased": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "maxLength": 36,
+            "format": "uuid"
+          },
+          "released": {
+            "type": "boolean",
+            "description": "False when it had been released before."
+          }
+        },
+        "required": [
+          "task_id",
+          "released"
+        ]
       }
     }
   }

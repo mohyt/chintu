@@ -69,7 +69,8 @@ DEPENDS = ", ".join([
     "gir1.2-ayatanaappindicator3-0.1 | gir1.2-appindicator3-0.1",
     "libayatana-appindicator3-1 | libappindicator3-1",
 ])
-RECOMMENDS = "tailscale, gnome-shell-extension-appindicator"
+# bubblewrap and socat: Claude Code's sandbox, without which the agent gets no commands in read-and-write chats.
+RECOMMENDS = "tailscale, bubblewrap, socat, gnome-shell-extension-appindicator"
 
 # Debian architecture -> (Python machine name used in wheel tags)
 ARCHES = {"amd64": "x86_64", "arm64": "aarch64"}

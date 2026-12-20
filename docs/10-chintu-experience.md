@@ -55,6 +55,7 @@ Voice and typing share one conversation per computer (D23). Each instruction is 
 - **Tools** lists what the agent can use in this chat: the fixed tool list of `inspect`/`develop`, or for `desktop` the built-in tools, each MCP server with its connection status and tools, and the skills Claude Code reports.
 - **By voice:** "Chintu, new chat" (also "new conversation", "new session", "start over") starts a fresh chat in the current folder; "Chintu, new chat in Downloads" picks a folder by its exact name at the top of the workspace or inside the current folder; "… with sonnet" (or opus, haiku) picks the model; "Chintu, tag this release" tags the current chat.
 - **Resuming safely:** after ten quiet minutes, opening Chintu or saying its name asks "Continue …, or start a new chat?"; a message sent two hours after the chat's last activity is held with the same question. If the computer cannot resume the chat's session (the last reply was interrupted, or the session is gone), Chintu holds the message and asks "recap or start fresh?". Both questions are spoken and shown with buttons; anything else said to the first one continues the chat.
+- **Interrupted work:** when a task stopped midway in the chat's folder, Chintu holds the message, names the folder and the task, and asks you to check what it changed. Say "checked" to send the message, or "not yet" to keep it as a draft. The tray offers the same under **Interrupted work**.
 
 ## Notes
 

@@ -336,6 +336,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
                           "gateway_url": own["gateway_url"] if own else None, "name": own["name"] if own else None},
             "pair_url": "http://127.0.0.1:%d/pair" % (request.url.port or DEFAULT_PORT),
             "ataria": settings.ataria is not None,
+            "interrupted": store.interruptions(),
         })
         return status
 
@@ -353,6 +354,17 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
             raise ApiError(404, "not_found", "Client not found.")
         logging.getLogger("chintu.pair").info("revoked client %s locally", client_id[:8])
         return {"client_id": client_id, "revoked": True}
+
+    @app.post("/local/interrupted/{task_id}/release", include_in_schema=False)
+    async def local_release(request: Request, task_id: str):
+        # The owner checked an interrupted task at this computer (the tray's menu).
+        if not local_only(request):
+            raise refuse_local()
+        task_id = identifier(task_id)
+        released = store.release(task_id, "owner:tray")
+        logging.getLogger("chintu.task").info("task %s interruption checked at this computer", task_id[:8])
+        manager.wakeup.set()
+        return {"task_id": task_id, "released": released}
 
     @app.post("/local/pairing-code", include_in_schema=False)
     async def local_pairing_code(request: Request):
@@ -428,7 +440,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
             error = ApiError(429, "rate_limited", "Too many pairing attempts; try again later.", retryable=True)
             return JSONResponse(error.body, 429, headers={"Retry-After": str(wait)})
         value = await body(request, "PairRequest")
-        paired = store.pair(value["enrollment_secret"], value["client_name"])
+        paired = store.pair(value["enrollment_secret"], value["client_name"], value.get("previous_token"))
         logging.getLogger("chintu.pair").info("paired client %r (%s)", value["client_name"], paired["client_id"][:8])
         return paired
 
@@ -767,6 +779,15 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
     @api.post("/tasks/{task_id}/cancel")
     async def cancel(request: Request, task_id: str):
         return await mutation(request, task_id, "cancel", "CancelTask")
+
+    @api.post("/tasks/{task_id}/release")
+    async def release(request: Request, task_id: str):
+        # Any paired device may say so: they all belong to the owner, and the folder is shared between them.
+        task_id = identifier(task_id)
+        released = store.release(task_id, "owner:" + request.state.client_id)
+        logging.getLogger("chintu.task").info("task %s interruption checked from a phone", task_id[:8])
+        manager.wakeup.set()
+        return contract.validate("TaskReleased", {"task_id": task_id, "released": released})
 
     @api.post("/tasks/{task_id}/inputs/{request_id}/answer")
     async def answer(request: Request, task_id: str, request_id: str):

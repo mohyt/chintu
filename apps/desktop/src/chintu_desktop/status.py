@@ -44,6 +44,7 @@ class DesktopState:
     error: str | None
     checked_at: float
     ataria: bool = False          # this computer's gateway serves an Ataria dashboard
+    interrupted: tuple = ()       # (task_id, folder name) of tasks that stopped midway and nobody has checked
 
 
 def local_url(port, path):
@@ -125,7 +126,13 @@ def derive_state(payload, error=None, port=DEFAULT_PORT, now=None, clients=None)
         fault_kind=None,
         error=None,
         checked_at=checked_at,
-        ataria=payload.get("ataria") is True)
+        ataria=payload.get("ataria") is True,
+        interrupted=_interrupted(payload.get("interrupted")))
+
+
+def _interrupted(value):
+    return tuple((item["task_id"], str(item.get("folder") or "a folder")) for item in (value if isinstance(value, list) else [])
+                 if isinstance(item, dict) and isinstance(item.get("task_id"), str))
 
 
 def phone_line(state):
