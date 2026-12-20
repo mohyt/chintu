@@ -45,6 +45,8 @@ class Settings:
     runtime_evidence: RuntimeEvidence | None = None
     login_method: str | None = None
     notes_dir: Path | None = None
+    secret_file: Path | None = None  # local.secret; beside the database when not set
+    vault: Path | None = None  # the Markdown vault; notes go to its inbox unless notes_dir names a folder
     token_ttl_days: int = 30
     # The owner's home folder: saved agent sessions, the Trash and the notes folder are found under it.
     home: Path | None = None
@@ -62,8 +64,8 @@ PAIR_ATTEMPTS, PAIR_WINDOW_SECONDS = 10, 60
 
 
 def local_secret_path(settings: Settings) -> Path:
-    """Per-start proof that a caller runs as the owner on this machine; mode 0600 beside the database."""
-    return Path(settings.database).resolve().parent / "local.secret"
+    """Per-start proof that a caller runs as the owner on this machine; mode 0600."""
+    return settings.secret_file or Path(settings.database).resolve().parent / "local.secret"
 
 
 def write_local_secret(settings: Settings) -> str:
@@ -452,7 +454,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         return Response(status_code=204)
 
     # Notes: the folder the owner set from the phone, else the operator config's, else the OKF default.
-    configured_notes = okf.notes_folder(settings.notes_dir, settings.database)
+    configured_notes = okf.notes_folder(settings.notes_dir, settings.database, vault=settings.vault)
 
     def notes_dir():
         chosen = store.setting("notes_folder")

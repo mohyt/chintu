@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from chintu_desktop import remote
+from chintu_desktop.layout import Layout
 
 CODE = json.dumps({"chintu": 1, "url": "https://box.tail.ts.net", "name": "Box", "aliases": "", "secret": "s" * 43})
 
@@ -42,7 +43,7 @@ class RemoteTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.layout = SimpleNamespace(home=Path(temp.name))
+        self.layout = Layout("installed", Path(temp.name), ("/x/chintu-gateway",), None)
         self.gateway = FakeGateway()
 
     def test_codes(self):

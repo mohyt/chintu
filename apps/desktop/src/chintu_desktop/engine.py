@@ -1,14 +1,14 @@
 """The Ataria engine beside the gateway: prepared, started and stopped by the tray (docs/13-ataria.md).
 
-The engine runs only on a computer that has an Ataria profile (`ataria.json` in the Chintu
-folder); a computer installed with `--no-ataria-runtime` has none and never starts it.
+The engine runs only on a computer that has an Ataria profile (`config/ataria.json` in the
+Chintu folder); a computer installed with `--no-ataria-runtime` has none and never starts it.
 
 Before the first start, `prepare` wires the two daemons together, never replacing what is there:
 
-- `ataria.token` (mode 0600) in the Chintu folder: the token the gateway presents to the engine;
+- `secrets/ataria.token` (mode 0600) in the Chintu folder: the token the gateway presents to the engine;
 - the engine's copy of that token as a SHA-256 (`engine.token_sha256_file` in the profile, or
   `engine-token.sha256` in the engine's state folder), rewritten whenever it no longer matches;
-- an `ataria` block in `gateway.local.json` pointing at the engine, when the config has none
+- an `ataria` block in `config/chintu.json` pointing at the engine, when the config has none
   (the gateway reads it at its next start).
 """
 
@@ -30,7 +30,7 @@ DEFAULT_BASE = "/ataria"
 
 
 def profile_path(layout):
-    return Path(os.environ.get("ATARIA_PROFILE") or Path(layout.home) / "ataria.json")
+    return Path(os.environ.get("ATARIA_PROFILE") or layout.ataria_profile)
 
 
 def read_profile(layout):
@@ -43,7 +43,7 @@ def read_profile(layout):
 
 def engine_settings(profile, layout):
     engine = (profile or {}).get("engine") or {}
-    state = Path(engine.get("state_dir") or Path(layout.home) / "ataria").expanduser()
+    state = Path(engine.get("state_dir") or layout.ataria_data).expanduser()
     return {"port": int(engine.get("port") or DEFAULT_PORT), "base": engine.get("base") or DEFAULT_BASE,
             "hash_file": Path(engine.get("token_sha256_file") or state / "engine-token.sha256").expanduser()}
 
@@ -72,9 +72,9 @@ def prepare(layout):
     except (OSError, ValueError):
         pass
     block = (config or {}).get("ataria") if isinstance(config, dict) else None
-    token_file = Path(block["token_file"]) if isinstance(block, dict) and block.get("token_file") else Path("ataria.token")
+    token_file = Path(block["token_file"]) if isinstance(block, dict) and block.get("token_file") else Path("secrets/ataria.token")
     if not token_file.is_absolute():
-        token_file = config_path.parent / token_file
+        token_file = Path(layout.home) / token_file
     try:
         token = token_file.read_text().strip()
     except OSError:
@@ -93,7 +93,7 @@ def prepare(layout):
         changes.append("wrote the engine's token hash")
     if isinstance(config, dict) and block is None:
         config["ataria"] = {"url": "http://127.0.0.1:%d%s/api/v1" % (settings["port"], settings["base"]),
-                            "token_file": token_file.name if token_file.parent == config_path.parent else str(token_file)}
+                            "token_file": str(token_file.relative_to(layout.home)) if token_file.is_relative_to(layout.home) else str(token_file)}
         _private_write(config_path, json.dumps(config, indent=2) + "\n")
         changes.append("connected the gateway to the engine (applies at its next start)")
     return changes
@@ -142,7 +142,7 @@ class AtariaSupervisor:
 
     def start(self):
         if not self.enabled():
-            return self._remember("Ataria is not set up on this computer (no ataria.json).")
+            return self._remember("Ataria is not set up on this computer (no Ataria profile).")
         if self.child_running():
             return self._remember("The Ataria engine is already running.")
         if self._listening(self.port()):

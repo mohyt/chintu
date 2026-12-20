@@ -6,10 +6,10 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from chintu_desktop import engine
+from chintu_desktop.layout import Layout
 
 
 class EngineTests(unittest.TestCase):
@@ -17,8 +17,8 @@ class EngineTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         home = Path(temp.name)
-        self.layout = SimpleNamespace(home=home, config=home / "gateway.local.json",
-                                      desktop_executable=home / "chintu-desktop")
+        self.layout = Layout("installed", home, (str(home / "chintu-gateway"),), None)
+        self.layout.ensure_home()
         self.layout.config.write_text(json.dumps({"version": 1, "database": "g.sqlite3", "projects": [], "runtimes": {}}))
         env = mock.patch.dict(os.environ, {}, clear=False)
         env.start()
@@ -26,7 +26,7 @@ class EngineTests(unittest.TestCase):
         os.environ.pop("ATARIA_PROFILE", None)
 
     def write_profile(self, **engine_settings):
-        (self.layout.home / "ataria.json").write_text(json.dumps({"schema": 1, "vault": "/v", "owner": {"name": "Sam"},
+        self.layout.ataria_profile.write_text(json.dumps({"schema": 1, "vault": "/v", "owner": {"name": "Sam"},
                                                                  **({"engine": engine_settings} if engine_settings else {})}))
 
     def test_no_profile_no_engine(self):
@@ -39,12 +39,12 @@ class EngineTests(unittest.TestCase):
         self.write_profile()
         changes = engine.prepare(self.layout)
         self.assertEqual(len(changes), 3)
-        token = (self.layout.home / "ataria.token").read_text().strip()
-        self.assertEqual(stat.S_IMODE((self.layout.home / "ataria.token").stat().st_mode), 0o600)
-        hashed = (self.layout.home / "ataria" / "engine-token.sha256").read_text().strip()
+        token = (self.layout.home / "secrets/ataria.token").read_text().strip()
+        self.assertEqual(stat.S_IMODE((self.layout.home / "secrets/ataria.token").stat().st_mode), 0o600)
+        hashed = (self.layout.home / "data/ataria/engine-token.sha256").read_text().strip()
         self.assertEqual(hashed, hashlib.sha256(token.encode()).hexdigest())
         config = json.loads(self.layout.config.read_text())
-        self.assertEqual(config["ataria"], {"url": "http://127.0.0.1:8787/ataria/api/v1", "token_file": "ataria.token"})
+        self.assertEqual(config["ataria"], {"url": "http://127.0.0.1:8787/ataria/api/v1", "token_file": "secrets/ataria.token"})
         self.assertEqual(engine.prepare(self.layout), [])        # nothing more to do
 
     def test_existing_wiring_is_kept(self):
@@ -80,7 +80,7 @@ class EngineTests(unittest.TestCase):
         supervisor = engine.AtariaSupervisor(self.layout, listening=lambda port: True)
         self.assertIn("already in use", supervisor.start())
         self.assertIn("started elsewhere", supervisor.describe())
-        self.assertFalse((self.layout.home / "ataria.token").exists())
+        self.assertFalse((self.layout.home / "secrets/ataria.token").exists())
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""The per-computer Full access switch: the `desktop` execution profile in gateway.local.json.
+"""The per-computer Full access switch: the `desktop` execution profile in chintu.json.
 
 A computer offers Full access (`bypassPermissions`, no folder confinement) only when its
 operator config lists "desktop" in `runtimes["claude-agent"]["profiles"]` and in a

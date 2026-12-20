@@ -9,7 +9,7 @@ from uuid import UUID
 
 from .app import DEFAULT_PORT, Settings, create_app, local_secret_path
 from .contract import DEFAULT_CONTRACT
-from .config import load_config
+from .config import CONFIG_NAME, load_config
 from .errors import ApiError
 from .store import Store
 
@@ -61,7 +61,7 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--database", type=Path)
     source.add_argument("--config", type=Path, help="Reviewed local operator JSON configuration "
-                        "(default: $CHINTU_HOME/gateway.local.json when CHINTU_HOME is set)")
+                        "(default: $CHINTU_HOME/config/chintu.json when CHINTU_HOME is set)")
     subparsers = parser.add_subparsers(dest="command", required=True)
     enrollment = subparsers.add_parser("enroll", help="Print one local, expiring enrollment secret")
     enrollment.add_argument("--ttl", type=int, default=300)
@@ -88,7 +88,9 @@ def main():
         home = os.environ.get("CHINTU_HOME", "").strip()
         if not home:
             parser.error("one of --config or --database is required (or set CHINTU_HOME)")
-        args.config = Path(home).expanduser() / "gateway.local.json"
+        folder = Path(home).expanduser()
+        flat = folder / "gateway.local.json"
+        args.config = flat if flat.is_file() and not (folder / CONFIG_NAME).is_file() else folder / CONFIG_NAME
     try:
         config = load_config(args.config, getattr(args, "contract", DEFAULT_CONTRACT)) if args.config else None
         settings = config.settings if config else Settings(args.database, contract_path=getattr(args, "contract", DEFAULT_CONTRACT))

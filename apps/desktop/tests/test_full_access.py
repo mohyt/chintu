@@ -167,7 +167,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("restarts the gateway it manages", out[-1])
 
     def test_bad_config_fails_without_writing(self):
-        self.home.mkdir()
+        self.layout.ensure_home()
         self.layout.config.write_text("{oops")
         err = []
         self.assertEqual(desktop_app._full_access(self.layout, "on", 1, out=lambda line: None, err=err.append), 1)

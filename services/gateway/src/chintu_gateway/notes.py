@@ -2,7 +2,8 @@
 
 A note is a session: every chunk rewrites its file atomically, finishing only marks it finished, and a
 reopened note keeps appending to the same file under a "Continued" heading. The file is rebuilt from
-the stored chunks each time, so a crash between writes never leaves a half-written note.
+the stored chunks, so a crash between writes never leaves a half-written note, unless somebody edited
+it: then their text is kept and only new chunks are added.
 
 The notes folder is per computer. It is the folder the owner set from the phone, which must lie inside
 this computer's home folder, else the operator config's `notes_dir`, else the OKF default.
@@ -20,6 +21,9 @@ BUNDLE_TITLE = "Chintu Notes"
 BUNDLE_DESCRIPTION = "Voice notes dictated to Chintu, one OKF file per note."
 
 
+KEYS = {"type", "id", "title", "state", "created_at", "updated_at", "finished_at", "words", "generated", "sources"}
+
+
 def file_name(created, note_id):
     """`YYYY-MM-DD-HHMM-<id prefix>.md`, from the parsed UUID, never from request text."""
     return created.strftime("%Y-%m-%d-%H%M") + "-" + UUID(note_id).hex[:8] + ".md"
@@ -33,21 +37,32 @@ def words(chunks):
     return sum(len(chunk.split()) for chunk in chunks)
 
 
-def body(title, chunks, breaks):
-    """The Markdown body: the title, then one paragraph per chunk, with a heading where the note was reopened.
+def parts(chunks, breaks, after=0):
+    """The paragraphs for the chunks after number `after`, with a heading where the note was reopened.
 
     `breaks` maps a chunk number (1-based) to the local time the note was reopened before it.
     """
-    parts = ["# " + title]
+    found = []
     for seq, text in enumerate(chunks, 1):
-        if str(seq) in breaks:
-            parts.append("## Continued " + breaks[str(seq)])
-        parts.append(text)
-    return "\n\n".join(parts)
+        if seq > after:
+            if str(seq) in breaks:
+                found.append("## Continued " + breaks[str(seq)])
+            found.append(text)
+    return found
 
 
-def write(folder, row, chunks, breaks, client_name, finished_at=None):
-    """Rewrite the note's file; returns its name. Unknown frontmatter keys are not kept: Chintu owns this file."""
+def body(title, chunks, breaks):
+    """The Markdown body: the title, then one paragraph per chunk."""
+    return "\n\n".join(["# " + title] + parts(chunks, breaks))
+
+
+def write(folder, row, chunks, breaks, client_name, finished_at=None, written=None):
+    """Write the note's file; returns its name.
+
+    `written` is how many chunks the file already holds. When the file still says what Chintu wrote, it
+    is rewritten. When somebody edited it since, for example in Obsidian, their text stays and only the
+    new chunks are added below it. Frontmatter keys that are not Chintu's, and a changed title, stay too.
+    """
     stamp = datetime.now().astimezone().isoformat(timespec="seconds")
     frontmatter = {
         "type": "Chintu Note", "id": row["file"][:-3], "title": row["title"],
@@ -61,8 +76,19 @@ def write(folder, row, chunks, breaks, client_name, finished_at=None):
         "generated": {"by": "process:chintu-gateway", "at": stamp},
         "sources": [{"resource": "chintu://note/" + row["note_id"], "title": "Voice note from " + (client_name or "phone")}],
     })
+    written = len(chunks) if written is None else written
+    text, extra = body(row["title"], chunks, breaks), ""
+    current = okf.read_in(folder, row["file"]) if written else None
+    if current is not None:
+        blocks, found = current
+        if found.strip() != body(row["title"], chunks[:written], breaks).strip():
+            text = "\n\n".join([found.strip()] + parts(chunks, breaks, written)).strip()
+        if "title" in blocks and blocks["title"].strip() != okf.dump({"title": row["title"]}).split("\n")[1]:
+            extra = blocks["title"]
+            del frontmatter["title"]
+        extra += "".join(block for key, block in blocks.items() if key not in KEYS)
     okf.ensure_bundle(folder, BUNDLE_TITLE, BUNDLE_DESCRIPTION)
-    okf.write_in(folder, row["file"], frontmatter, body(row["title"], chunks, breaks))
+    okf.write_in(folder, row["file"], frontmatter, text, extra=extra)
     return row["file"]
 
 

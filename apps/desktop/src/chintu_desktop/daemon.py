@@ -7,7 +7,7 @@ Whether a listener really is the gateway is decided by a proven `/local/status`
 call (status.py / local.py), not by the TCP probe here.
 
 The port is chosen once per tray start (`resolve_port`, `relocate_if_taken`): an explicit
-`--port` wins, then the port saved in `<home>/desktop.json`, then 8765. When another program
+`--port` wins, then the port saved in `<home>/state/desktop.json`, then 8765. When another program
 already holds the port, the tray moves to the next free one and saves it, so the login item,
 the app menu launcher and `chintu-desktop status` all agree without extra arguments.
 """
@@ -185,7 +185,7 @@ class GatewaySupervisor:
             return self._remember("Gateway executable not found: %s" % self.executable)
         try:
             self.layout.ensure_home()
-            # The gateway is stopped here, so an older flat folder can be tidied into data/ and logs/.
+            # The gateway is stopped here, so a folder of an earlier release can be put in order.
             self.layout.migrate()
             if self.layout.owns_config:
                 # A fresh install gets the real provider straight away instead of the scripted fixture.

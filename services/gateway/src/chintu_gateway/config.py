@@ -86,12 +86,40 @@ def review_file(value, base):
     return path
 
 
+CONFIG_NAME = "config/chintu.json"   # in the Chintu folder (docs/11-packaging-and-releases.md)
+
+
+def chintu_folder(config):
+    """The folder paths in a config are relative to: the Chintu folder, or the config's own folder."""
+    return config.parent.parent if config.parts[-2:] == tuple(CONFIG_NAME.split("/")) else config.parent
+
+
+def watched(value):
+    """Check `services`: other programs the tray reports on in the Chintu folder's services/."""
+    if not isinstance(value, list) or len(value) > 20:
+        raise ValueError("services must be an array of at most 20 entries")
+    for entry in value:
+        object_fields(entry, ("name",), ("title", "systemd", "launchd", "port"))
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", text(entry["name"])) or entry["name"] in ("tray", "gateway", "ataria"):
+            raise ValueError("A service name is small letters, digits and -, and not one of Chintu's own")
+        for key in ("title", "systemd", "launchd"):
+            if key in entry and (text(entry[key], 120).startswith("-")):
+                raise ValueError("A service's " + key + " must not start with -")
+        if "port" in entry and (type(entry["port"]) is not int or not 0 < entry["port"] < 65536):
+            raise ValueError("A service's port must be a port number")
+        if not {"systemd", "launchd", "port"} & set(entry):
+            raise ValueError("A service needs systemd, launchd or port, so it can be checked")
+    if len({entry["name"] for entry in value}) != len(value):
+        raise ValueError("Service names must be unique")
+
+
 def own_files(directory, database, notes):
     """Chintu's and Ataria's settings, database, secrets and logs, which no agent may read. Never the notes.
 
     Only known names: a config kept in a project of the owner's must not close that project.
     """
-    names = ["gateway.local.json", "desktop.json", "ataria.json", "ataria.token", "ataria-remote.json"]
+    names = ["config", "state", "secrets", "services", "logs", "data"] if (directory / CONFIG_NAME).is_file() else []
+    names += ["gateway.local.json", "desktop.json", "ataria.json", "ataria.token", "ataria-remote.json"]
     with suppress(OSError):
         names += [e.name for e in directory.iterdir() if e.name.startswith(tuple(names)) and e.name not in names]   # backups
     if database.parent == directory / "data":                                                # the Chintu folder itself
@@ -125,7 +153,8 @@ class OperatorConfig:
         adapter = cls(runtime["executable"], evidence=evidence)
         if not adapter.capabilities().available:
             raise ValueError("Selected runtime is unavailable; reviewed auth/protocol/confinement/cancel checks are required")
-        settings = Settings(database=self.settings.database, projects=self.settings.projects, notes_dir=self.settings.notes_dir,
+        settings = Settings(database=self.settings.database, projects=self.settings.projects, notes_dir=self.settings.notes_dir, vault=self.settings.vault,
+                            secret_file=self.settings.secret_file,
             contract_path=self.settings.contract_path, queue_limit=self.settings.queue_limit,
             runtime_evidence=evidence, login_method=runtime["login_method"], token_ttl_days=self.settings.token_ttl_days,
             ataria=self.settings.ataria)
@@ -139,7 +168,7 @@ class OperatorConfig:
             extra["models"] = tuple(runtime["models"])
         # Only the notes folder set on this computer is readable from every workspace: one chosen on the
         # phone must not widen what the agent may read.
-        notes = Path(os.path.realpath(okf.notes_folder(self.settings.notes_dir, self.settings.database)))
+        notes = Path(os.path.realpath(okf.notes_folder(self.settings.notes_dir, self.settings.database, vault=self.settings.vault)))
         extra["private_paths"] = (*own_files(self.directory, self.settings.database, notes),
                                   *(Path(p).expanduser() for p in runtime.get("protected_paths", [])))
         extra["read_roots"] = (notes,)
@@ -159,18 +188,17 @@ def load_config(path, contract_path=DEFAULT_CONTRACT):
     if path.stat().st_size > 65536:
         raise ValueError("Operator config exceeds 64 KiB")
     value = json.loads(path.read_text())
-    object_fields(value, ("version", "database", "projects", "runtimes"), ("queue_limit", "notes_dir", "token_ttl_days", "ataria"))
+    object_fields(value, ("version", "database", "projects", "runtimes"), ("queue_limit", "notes_dir", "vault", "token_ttl_days", "ataria", "services"))
+    folder = chintu_folder(path)
+    watched(value.get("services", []))
     if type(value["version"]) is not int or value["version"] != 1:
         raise ValueError("Operator config version must be 1")
     database = Path(text(value["database"])).expanduser()
     if not database.is_absolute():
-        database = path.parent / database
-    notes_dir = None
-    if value.get("notes_dir") is not None:
-        notes_dir = Path(text(value["notes_dir"], 1024)).expanduser()
-        if not notes_dir.is_absolute():
-            notes_dir = path.parent / notes_dir
-        notes_dir = notes_dir.resolve()
+        database = folder / database
+    # Relative folders are inside the Chintu folder, so the Chintu folder can be moved whole.
+    notes_dir, vault = (None if value.get(key) is None else (folder / Path(text(value[key], 1024)).expanduser()).resolve()
+                        for key in ("notes_dir", "vault"))
     queue_limit = value.get("queue_limit", 10)
     if type(queue_limit) is not int or not 1 <= queue_limit <= 100:
         raise ValueError("queue_limit must be an integer between 1 and 100")
@@ -217,6 +245,7 @@ def load_config(path, contract_path=DEFAULT_CONTRACT):
             for key in evidence_fields - {"version", "execution_profiles", "record"}:
                 if type(evidence[key]) is not bool:
                     raise ValueError("Evidence flags must be booleans")
-    ataria = atarias.parse_config(value.get("ataria"), path.parent)
-    return OperatorConfig(Settings(database.resolve(), registered, Path(contract_path), queue_limit, notes_dir=notes_dir,
-                                   token_ttl_days=token_ttl_days, ataria=ataria), runtimes, path.parent)
+    ataria = atarias.parse_config(value.get("ataria"), folder)
+    return OperatorConfig(Settings(database.resolve(), registered, Path(contract_path), queue_limit, notes_dir=notes_dir, vault=vault,
+                                   token_ttl_days=token_ttl_days, ataria=ataria,
+                                   secret_file=folder / "secrets" / "local.secret" if folder != path.parent else None), runtimes, folder)

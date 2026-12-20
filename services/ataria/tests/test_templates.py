@@ -110,9 +110,35 @@ class ProfileTests(unittest.TestCase):
     def test_default_path(self):
         self.assertEqual(profile.default_path({"ATARIA_PROFILE": "/x/p.json"}), Path("/x/p.json"))
         self.assertEqual(profile.default_path({}, "darwin", "/Users/u"),
-                         Path("/Users/u/Library/Application Support/Chintu/ataria.json"))
-        self.assertEqual(profile.default_path({"XDG_DATA_HOME": "/d"}, "linux", "/h"), Path("/d/chintu/ataria.json"))
-        self.assertEqual(profile.default_path({}, "linux", "/h"), Path("/h/.local/share/chintu/ataria.json"))
+                         Path("/Users/u/chintu/config/ataria.json"))
+        self.assertEqual(profile.default_path({"CHINTU_HOME": "/c"}, "linux", "/h"), Path("/c/config/ataria.json"))
+        with tempfile.TemporaryDirectory() as root:
+            old = Path(root) / ".local/share/chintu"
+            old.mkdir(parents=True)
+            self.assertEqual(profile.default_path({}, "linux", root), Path(root) / "chintu/config/ataria.json")
+            (old / "ataria.json").write_text("{}")
+            self.assertEqual(profile.default_path({}, "linux", root), old / "ataria.json")
+            record = Path(root) / ".config/chintu/home"
+            record.parent.mkdir(parents=True)
+            record.write_text("/chosen\n")
+            self.assertEqual(profile.default_path({}, "linux", root), Path("/chosen/config/ataria.json"))
+
+    def test_the_vault_comes_from_chintus_settings(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "ataria.json"
+            value = json.loads((ROOT / "examples/profile.sam.json").read_text())
+            profile.save(value, path)
+            self.assertEqual(profile.load(path)["vault"], value["vault"])
+            (Path(root) / "gateway.local.json").write_text('{"vault": "vaults/main"}')
+            self.assertEqual(profile.load(path)["vault"], str(Path(root) / "vaults/main"))
+            (Path(root) / "config").mkdir()                       # the same from config/, which wins
+            (Path(root) / "config/chintu.json").write_text('{"vault": "/elsewhere"}')
+            profile.save(value, Path(root) / "config/ataria.json")
+            self.assertEqual(profile.load(Path(root) / "config/ataria.json")["vault"], "/elsewhere")
+            (Path(root) / "config/chintu.json").unlink()
+            del value["vault"]
+            profile.save(value, path)
+            self.assertEqual(profile.load(path)["vault"], str(Path(root) / "vaults/main"))
 
 
 class LeakTests(unittest.TestCase):

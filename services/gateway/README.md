@@ -51,8 +51,9 @@ Tasks, events and notes are private to the pairing client: another paired phone 
 
 ### Local-only endpoints and the local proof
 
-On every start the gateway writes a random 32-byte secret to `local.secret` beside the
-database (mode 0600, `var/local.secret` under the daemon configuration). The owner-only
+On every start the gateway writes a random 32-byte secret to `local.secret` (mode
+0600): in `secrets/` when its config is `config/chintu.json` in a Chintu folder, else beside the
+database (`var/local.secret` under the daemon configuration). The owner-only
 endpoints require all of the following, and answer one generic `403` otherwise, without
 saying which check failed:
 
@@ -103,8 +104,8 @@ appends one spoken phrase (up to 4000 characters, 500 chunks) and rewrites
 `GET /api/v1/notes` lists notes, open first; `POST /api/v1/notes/{id}/reopen` continues a finished one
 under a "Continued" heading; `DELETE /api/v1/notes/{id}` moves the file to the system Trash.
 The folder is the one set from the phone (`GET`/`POST /api/v1/notes/settings`, always inside the
-owner's home folder), else the operator's `notes_dir` (top-level config key, `~` allowed; new
-installs use `notes/` in `CHINTU_HOME`), else `notes/` beside the database. Notes belong to the
+owner's home folder), else the operator's `notes_dir` (top-level config key, `~` allowed),
+else `00-Inbox/Notes` in the `vault` the config names, else `notes/` beside the database. Notes belong to the
 pairing client; another client gets 404. Finishing is idempotent; appending after finish returns
 409, and a note file replaced by a link is refused with `409 note_file_unavailable`. No model
 touches a note; summarising or acting on notes is an ordinary instruction, and every

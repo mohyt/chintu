@@ -25,6 +25,8 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
+from .profile import chintu_folder, default_path
+
 LANES = ["work", "meetings", "finance", "ledger", "personal", "news", "notes"]   # item lanes, in merge rank order
 PRIORITIES = ["P0", "P1", "P2", "P3", "OK"]
 RESERVED = {"index.md", "log.md"}
@@ -85,7 +87,9 @@ class Vault:
         engine = profile.get("engine") or {}
         self.tz = ZoneInfo((profile.get("owner") or {}).get("timezone") or "UTC")
         self.home = Path(profile["vault"]).expanduser()
-        default_state = (Path(profile_path).parent if profile_path else Path.home() / ".local/share/chintu") / "ataria"
+        folder = chintu_folder(profile_path or default_path())
+        flat = folder / "ataria"
+        default_state = flat if flat.is_dir() and not (folder / "data" / "ataria").is_dir() else folder / "data" / "ataria"
         self.data = Path(engine.get("state_dir") or default_state).expanduser()
         self.layout = engine.get("layout", "vault")
         self.homes = {**VAULT_HOMES, **(engine.get("folders") or {})}

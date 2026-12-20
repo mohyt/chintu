@@ -7,14 +7,19 @@ Nothing is written until the owner confirms the summary. No question asks for a 
 those stay in the agents' own logins or the system's credential store (`secrets` holds references).
 """
 
+import json
 import os
 import re
 import shutil
+import socket
+import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
-from . import profile, templates
+from . import delivery as delivering, profile, templates
 
 AGENTS = {
     "claude": "Claude Code (`claude`): Anthropic's agent; uses your Claude Code login and its MCP connectors",
@@ -56,7 +61,6 @@ WORK_SOURCES = (
     ("jira", "Jira tickets", False),
     ("github", "GitHub pull requests, reviews and CI", False),
     ("meetings", "Meeting invites and transcripts", True),
-    ("whatsapp_groups", "WhatsApp work groups (needs a WhatsApp bridge on this computer)", False),
 )
 FEED_PACKS = ("world", "regional", "tech", "ai", "business", "cloud", "security", "regulators")
 DIGESTS = ("morning", "midday", "evening", "month")
@@ -160,19 +164,6 @@ def valid_clock(value):
     return None if ok else "Use 24-hour HH:MM, for example 07:00."
 
 
-def detected_vault():
-    if os.environ.get("DATA_HOME"):
-        return os.environ["DATA_HOME"]
-    try:
-        for line in Path("~/.config/ataria/data.env").expanduser().read_text().splitlines():
-            key, _, value = line.strip().partition("=")
-            if key == "DATA_HOME" and value.strip():
-                return value.strip().strip("'\"")
-    except OSError:
-        pass
-    return "~/vaults/main"
-
-
 def _sources(p, catalogue, current, packs=False):
     out = dict(current or {})
     for name, label, default in catalogue:
@@ -203,8 +194,10 @@ def _secret(p, secrets, name, question, why):
     secrets[name] = {"store": store, "ref": p.ask("File path" if store == "file" else "Name of the entry", now.get("ref"), required=True)}
 
 
-def interview(current=None, ask=None):
-    """Ask every part; returns the new profile (not yet saved). `current` supplies the defaults."""
+def interview(current=None, ask=None, folder=None):
+    """Ask every part; returns the new profile (not yet saved). `current` supplies the defaults.
+
+    `folder` is the Chintu folder: the vault its settings name is used without asking."""
     p = ask or Prompter()
     cur = current or {}
     first = current is None
@@ -225,8 +218,13 @@ def interview(current=None, ask=None):
         locale = "en-US"
     owner["locale"] = p.ask("Language and region", owner.get("locale") or locale, why="dates and number formats")
     out["owner"] = {k: v for k, v in owner.items() if v}
-    out["vault"] = p.ask("Vault folder", cur.get("vault") or detected_vault(), required=True,
-                         why="the folder of Markdown notes Ataria writes the board into")
+    shared = profile.chintu_vault(folder) if folder else None
+    if shared:
+        out["vault"] = str(shared)
+        p.say(f"Ataria writes its board into Chintu's vault, {shared}.")
+    else:
+        out["vault"] = p.ask("Vault folder", cur.get("vault") or profile.other_vault(folder or profile.chintu_folder(profile.default_path())),
+                             required=True, why="the folder of Markdown notes Ataria writes the board into")
     vault = Path(out["vault"]).expanduser()
     if not vault.exists() and p.yes(f"{vault} does not exist. Create it now?", True):
         vault.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -375,8 +373,8 @@ def interview(current=None, ask=None):
             delivery["email"] = mail
         if "whatsapp" in used:
             bridge = dict(delivery.get("whatsapp") or {})
-            bridge["url"] = p.ask("WhatsApp bridge on this computer", bridge.get("url") or "http://127.0.0.1:8790/send", required=True,
-                                  why="whatsmcp started with --send-token-file and --send-to")
+            bridge["url"] = p.ask("WhatsApp bridge on this computer", bridge.get("url") or bridge_url(), required=True,
+                                  why="the address whatsmcp listens on, with /send; it needs a send token and allowed numbers")
             bridge["secret"] = bridge.get("secret") or "whatsapp"
             _secret(p, secrets, bridge["secret"], "Where is the bridge token kept", "the file given to --send-token-file")
             delivery["whatsapp"] = bridge
@@ -443,7 +441,7 @@ def init(path=None, ask=None, assume_yes=False):
     else:
         p.say(f"Setting up Ataria. Your answers are saved only in {path}, readable by you alone.\n"
               "Enter accepts the answer in brackets; - leaves it empty. Ctrl+C stops without saving.")
-    value = interview(current, p)
+    value = interview(current, p, profile.chintu_folder(path))
     p.say("\nSummary\n" + summary(value))
     if not assume_yes and not p.yes(f"Save to {path}?", True):
         p.say("Nothing saved.")
@@ -459,11 +457,41 @@ def init(path=None, ask=None, assume_yes=False):
 
 # --- doctor -------------------------------------------------------------------------------------
 
+def bridge_url(home=None):
+    """Where whatsmcp listens according to its own settings, else the bridge's usual address for Chintu."""
+    try:
+        listen = json.loads((Path(home or Path.home()) / ".whatsmcp" / "config.json").read_text()).get("listen")
+        host, _, port = str(listen).rpartition(":")
+        if host in ("", "127.0.0.1", "localhost", "0.0.0.0") and port.isdigit():
+            return f"http://127.0.0.1:{port}/send"
+    except (OSError, ValueError, AttributeError):
+        pass
+    return "http://127.0.0.1:8790/send"
+
+
+def login_problem(agent, program, run=subprocess.run, now=None):
+    """Why this agent's sign-in cannot be used, or None. Asks the program itself; no model is called."""
+    command = [program, "auth", "status"] if agent == "claude" else [program, "login", "status"]
+    try:
+        result = run(command, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return "its sign-in could not be checked"
+    if agent != "claude":
+        return "not signed in; run: codex login" if result.returncode else None
+    try:
+        value = json.loads(result.stdout)
+        ends = value.get("loginExpiresAt")
+        ended = ends and datetime.fromisoformat(ends.replace("Z", "+00:00")) <= (now or datetime.now(timezone.utc))
+    except (ValueError, AttributeError, TypeError):
+        return "not signed in; run: claude auth login" if result.returncode else None
+    return "not signed in, or the sign-in expired; run: claude auth login" if value.get("loggedIn") is False or ended else None
+
+
 def enabled_jobs(value):
     return {name: job for name, job in (value.get("jobs") or {}).items() if job.get("enabled")}
 
 
-def doctor(path=None, out=None, which=shutil.which, home=None):
+def doctor(path=None, out=None, which=shutil.which, home=None, login=login_problem):
     """Check the profile and what it depends on. Returns (exit code, [(level, check, detail)])."""
     out = out or sys.stdout
     home = Path(home or Path.home())
@@ -522,15 +550,21 @@ def doctor(path=None, out=None, which=shutil.which, home=None):
                 note("fail", "delivery", "; ".join([f"{n} has no number or address" for n in without] + [f"{c} is not set up" for c in unset]))
             else:
                 note("ok", "delivery", f"on for {len(outside)}; try it with: chintu-desktop ataria send --test NAME")
+        if any(r["channel"] == "whatsapp" for r in outside) and delivery.get("enabled"):
+            bridge = urlparse((delivery.get("whatsapp") or {}).get("url") or delivering.BRIDGE)
+            try:
+                socket.create_connection((bridge.hostname, bridge.port or 80), timeout=2).close()
+            except OSError:
+                note("fail", "whatsapp", f"nothing answers at {bridge.hostname}:{bridge.port}; start whatsmcp, or correct the address with: chintu-desktop ataria init")
+            else:
+                note("ok", "whatsapp", f"a program answers at {bridge.hostname}:{bridge.port}")
         for agent in sorted({job["agent"] for job in jobs.values()}):
             users = ", ".join(sorted(name for name, job in jobs.items() if job["agent"] == agent))
             if not which(agent):
                 note("fail", agent, f"{agent} is not installed or not on PATH (used by: {users})")
                 continue
-            signed_in = (home / ".codex" / "auth.json").exists() if agent == "codex" else (home / ".claude").exists()
-            note("ok" if signed_in else "warn", agent,
-                 (f"installed and looks signed in (used by: {users})" if signed_in
-                  else f"installed; sign in by running `{agent}` once (used by: {users})"))
+            problem = login(agent, which(agent))
+            note("fail" if problem else "ok", agent, f"{problem or 'installed and signed in'} (used by: {users})")
         finance = (value.get("personal") or {}).get("finance") or {}
         if finance.get("enabled") and finance.get("statements_folder"):
             folder = Path(finance["statements_folder"]).expanduser()

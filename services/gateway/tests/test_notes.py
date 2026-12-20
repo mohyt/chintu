@@ -77,6 +77,30 @@ class NotesTest(unittest.TestCase):
         self.assertEqual(okf.notes_folder(None, db, {}, config), (base / "vault").resolve() / "00-Inbox" / "Notes")
         self.assertEqual(okf.notes_folder(None, db, {"DATA_HOME": str(base / "other")}, config), (base / "other").resolve() / "00-Inbox" / "Notes")
         self.assertEqual(okf.notes_folder(base / "mine", db, {"DATA_HOME": str(base / "other")}, config), base / "mine")
+        chosen = okf.notes_folder(None, db, {"DATA_HOME": str(base / "other")}, config, vault=base / "v")
+        self.assertEqual(chosen, (base / "v").resolve() / "00-Inbox" / "Notes")   # Chintu's own settings win
+
+    def test_edits_made_elsewhere_are_kept(self):
+        import yaml
+        from chintu_gateway import notes
+        folder = Path(self.temp.name) / "edited"
+        row = {"file": "n.md", "title": "Standup", "created_at": "2026-12-20T09:00:00Z", "note_id": "0b9f7c1e-3f52-4c57-9d0e-1a2b3c4d5e6f"}
+        path = folder / "n.md"
+        notes.write(folder, row, ["one"], {}, "Pixel", written=0)
+        notes.write(folder, row, ["one", "two"], {}, "Pixel", written=1)
+        untouched = path.read_text()
+        self.assertTrue(untouched.endswith("# Standup\n\none\n\ntwo\n"))
+        # Obsidian: a better title, tags, a corrected word and a line of one's own.
+        path.write_text(untouched.replace('title: "Standup"', "title: Monday standup").replace("---\n\n#", "tags:\n  - team\n---\n\n#")
+                        .replace("one", "ONE").rstrip() + "\n\n- [ ] call Ravi\n")
+        notes.write(folder, row, ["one", "two"], {}, "Pixel", "2026-12-20T09:05:00+00:00")                    # finished
+        notes.write(folder, row, ["one", "two"], {"3": "2026-12-20 10:00"}, "Pixel")                          # opened again
+        notes.write(folder, row, ["one", "two", "three"], {"3": "2026-12-20 10:00"}, "Pixel", written=2)
+        text = path.read_text()
+        self.assertTrue(text.endswith("# Standup\n\nONE\n\ntwo\n\n- [ ] call Ravi\n\n## Continued 2026-12-20 10:00\n\nthree\n"), text)
+        front = yaml.safe_load(text.split("---")[1])
+        self.assertEqual((front["title"], front["tags"], front["state"], front["words"]), ("Monday standup", ["team"], "open", 3))
+        self.assertEqual(text.count("tags:"), 1)
 
     def test_note_file_stays_in_notes_folder(self):
         from chintu_gateway import okf

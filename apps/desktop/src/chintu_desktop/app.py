@@ -18,8 +18,8 @@ import time
 import webbrowser
 from dataclasses import asdict
 
-from . import __version__, autostart, daemon, engine, full_access, local, notify, pairing, remote, setup_questions, status, \
-    tailscale
+from . import __version__, autostart, daemon, engine, full_access, local, notify, pairing, remote, services, \
+    setup_questions, status, tailscale
 from .layout import Layout
 
 SERVE_REFRESH_EVERY_POLLS = 6  # with a 5 s poll that is every 30 s
@@ -83,6 +83,7 @@ class DesktopApp:
         self.local = local.LocalClient(self.layout, self.port)
         self.poller = status.Poller(self.port, self.layout, args.interval, on_state=self._on_state)
         self.state = self.poller.state
+        self.register, self._others = services.Register(self.layout.services), []
         self.serve = tailscale.ServeStatus(False, False, None, "not checked yet")
         self.tailscale = tailscale.Installation(False, None, None, "Tailscale: not checked yet", None)
         self.tailscale_binary = tailscale.find_binary()
@@ -93,7 +94,7 @@ class DesktopApp:
         self.notice = getattr(args, "port_notice", None)  # last action result, shown as a menu line
         self.no_daemon = bool(getattr(args, "no_daemon", False))
         self._pending = None  # (kind, target, asked_at): an action awaiting its "Confirm" click
-        # Full access as last read from gateway.local.json; the lock keeps the menu switch and the
+        # Full access as last read from chintu.json; the lock keeps the menu switch and the
         # poll-time watcher (which notices `chintu-desktop full-access on|off`) from both restarting.
         self._full_access_lock = threading.Lock()
         self.full_access = full_access.read_status(self.layout.config)
@@ -114,7 +115,45 @@ class DesktopApp:
         if self._poll_count % SERVE_REFRESH_EVERY_POLLS == 1:
             self._refresh_tailscale()
         self._check_full_access(new_state.active_tasks)
+        self._record_services(new_state)
         self._call_on_main(self._apply_state, new_state)
+
+    def _record_services(self, state, stopped=False):
+        """Keep `services/` in the Chintu folder current; a checkout's var/ has none."""
+        if not self.layout.owns_config or not self.layout.home.is_dir():
+            return
+        try:
+            if stopped or self.register.due() or not self._others:
+                try:
+                    config = json.loads(self.layout.config.read_text())
+                except (OSError, ValueError):
+                    config = {}
+                self._others = [services.check(entry) for entry in services.named(config)]
+            own = [{"name": "tray", "title": "Chintu tray", "managed_by": "chintu", "status": "stopped" if stopped else "running",
+                    "pid": None if stopped else os.getpid(), "started_at": None if stopped else self.register.started("tray", os.getpid()),
+                    "log": str(self.layout.logs / "desktop.log")}]
+            for name, title, child, port, answers, uses in (
+                    ("gateway", "Chintu gateway", self.supervisor, self.port, state.daemon_running, True),
+                    ("ataria", "Ataria engine", self.engine, None, None, self.engine.enabled())):
+                if not uses:
+                    continue
+                port = port or self.engine.port()
+                pid = child._process.pid if child.child_running() else None
+                running = pid is not None or (answers if answers is not None else daemon.port_is_listening(port))
+                process = child._process
+                code = process.returncode if process is not None and pid is None else None
+                row = {"name": name, "title": title, "managed_by": "chintu", "port": port, "pid": pid, "log": str(child.log_path),
+                       "status": "running" if running else "failed" if code not in (None, 0, -15) else "stopped",
+                       "started_at": self.register.started(name, pid) if pid else None,
+                       "last_error": "exited with code %d" % code if not running and code not in (None, 0, -15) else None}
+                if name == "ataria":
+                    plan = (engine.read_profile(self.layout) or {}).get("schedule") or {}
+                    row["schedule"] = "at %s and %s" % (plan.get("morning") or "07:00", plan.get("midday") or "13:30") \
+                        if plan.get("enabled") else "only when you run them"
+                own.append(row)
+            self.register.write(own + self._others)
+        except OSError as error:
+            print("chintu-desktop: services/ could not be written: %s" % error, file=sys.stderr)
 
     def _refresh_tailscale(self):
         """Re-discover the CLI each time: installing Tailscale while the tray runs must be noticed."""
@@ -539,6 +578,7 @@ class DesktopApp:
             self.supervisor.stop()
         if self.engine.child_running():
             self.engine.stop()
+        self._record_services(status.derive_state(None, "stopped", port=self.port), stopped=True)
         with self._lock:
             if self._qr_process is not None and self._qr_process.poll() is None:
                 self._qr_process.terminate()
@@ -565,6 +605,10 @@ class DesktopApp:
         """
         if self.layout.kind == "repo" or getattr(self, "no_daemon", False):
             return False
+        try:
+            self.layout.migrate()      # before either program opens its files
+        except OSError as error:
+            self._say("Could not tidy the Chintu folder: %s" % error)
         # The engine first: preparing it can add the gateway's `ataria` block, read when the gateway starts.
         if self.engine.enabled() and not self.engine.child_running():
             self._say(self.engine.start())
@@ -604,19 +648,19 @@ def _shared_options(parser, defaults):
     The subparsers get `SUPPRESS` defaults so a value given before the subcommand is kept.
     """
     parser.add_argument("--port", type=int, default=defaults.get("port", argparse.SUPPRESS),
-                        help="loopback port of the gateway (default: the port saved in <home>/desktop.json, "
+                        help="loopback port of the gateway (default: the port saved in <home>/state/desktop.json, "
                              "else %d; the tray moves to a free port and saves it when another program "
                              "holds that one)" % status.DEFAULT_PORT)
     parser.add_argument("--repo", type=_path, default=defaults.get("repo", argparse.SUPPRESS),
                         help="force the repository layout: a checkout holding .venv/bin/chintu-gateway, "
                              "contracts/ and var/ (default: CHINTU_REPO, or detected from this package)")
     parser.add_argument("--home", type=_path, default=defaults.get("home", argparse.SUPPRESS),
-                        help="Chintu folder for the database, local secret, gateway.local.json and logs "
-                             "(default: CHINTU_HOME, ~/Library/Application Support/Chintu on macOS, "
-                             "$XDG_DATA_HOME/chintu elsewhere; <repo>/var in the repository layout unless given)")
+                        help="Chintu folder for settings, data, keys and logs "
+                             "(default: CHINTU_HOME, the folder chosen in setup, else ~/chintu; "
+                             "<repo>/var in the repository layout unless given)")
     parser.add_argument("--gateway-args", default=defaults.get("gateway_args", argparse.SUPPRESS),
                         help="arguments for chintu-gateway when starting it, as one shell-quoted string "
-                             "(default: --config <home>/gateway.local.json serve --provider claude-agent, or the "
+                             "(default: --config <home>/config/chintu.json serve --provider claude-agent, or the "
                              "scripted fixture when that config file does not exist)")
 
 
@@ -637,13 +681,17 @@ def build_parser():
                             ("setup-window", "open the Ataria setup window on its own (used by the tray)"),
                             ("pairing-code", "print a one-time code that pairs another computer with this one "
                                              "(for `chintu-desktop ataria connect` there)"),
-                            ("init", "create the Chintu folder and its default gateway.local.json when missing, "
+                            ("init", "create the Chintu folder and its default config/chintu.json when missing, "
                                      "then print the config path (no tray)"),
                             ("setup", "ask for the Chintu folder, vault, notes, agent folders and permissions, "
                                       "then write them (no tray)"),
                             ("install-autostart", "install the login item for this user"),
                             ("uninstall-autostart", "remove the login item for this user")):
         _shared_options(commands.add_parser(name, help=help_text), {})
+    listing = commands.add_parser("services", help="list what runs for Chintu on this computer, as recorded in "
+                                                   "services/ in the Chintu folder")
+    listing.add_argument("--json", action="store_true", help="print the records as JSON")
+    _shared_options(listing, {})
     switch = commands.add_parser("full-access", help="allow or forbid Full access (the desktop profile) on this "
                                                      "computer, or print whether it is allowed")
     switch.add_argument("action", choices=("on", "off", "status"))
@@ -697,7 +745,7 @@ def _is_our_gateway(layout, port, attempts=3, delay=1.0):
 def _init(layout):
     """`chintu-desktop init`: what "Start daemon" prepares, headless, for installers and smoke tests.
 
-    Creates the Chintu folder (0700) and the default `gateway.local.json` (0600) when missing;
+    Creates the Chintu folder (0700) and the default `config/chintu.json` (0600) when missing;
     a repository checkout never gets a generated config. Returns the config path either way.
     """
     layout.ensure_home()
@@ -710,6 +758,7 @@ def _setup(layout):
     """`chintu-desktop setup`. Exit code 0 saved, 1 refused, 3 left without saving."""
     on_mac = layout.kind == "bundle" and sys.platform == "darwin"
     try:
+        layout.migrate()
         setup_questions.run(layout, login_item=autostart.install if on_mac else None)
     except setup_questions.Cancelled:
         print("\nNothing was saved.")
@@ -772,7 +821,7 @@ def _run_ataria(argv):
         return _ataria_remote(list(argv))
     from chintu_ataria.cli import main as ataria_main
     if not os.environ.get("ATARIA_PROFILE"):
-        os.environ["ATARIA_PROFILE"] = str(Layout.detect().home / "ataria.json")
+        os.environ["ATARIA_PROFILE"] = str(Layout.detect().ataria_profile)
     return ataria_main(list(argv))
 
 
@@ -839,6 +888,8 @@ def main(argv=None):
         return 0
     if command == "setup":
         return _setup(args.layout)
+    if command == "services":
+        return services.main(args.layout, args.json)
     if command == "full-access":
         return _full_access(args.layout, args.action, args.port)
     if command == "pairing-code":

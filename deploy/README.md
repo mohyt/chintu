@@ -234,7 +234,7 @@ Where things live after installation:
 | `/opt/chintu/share/chintu/openapi.json` | the API contract; the launchers export `CHINTU_CONTRACT` pointing here |
 | `/opt/chintu/bin/chintu-desktop`, `/opt/chintu/bin/chintu-gateway` | launchers that `exec` the virtualenv's console scripts; `/usr/bin/chintu-desktop` and `/usr/bin/chintu-gateway` are symlinks to them |
 | `/usr/share/applications/ai.chintu.desktop`, `/usr/share/icons/hicolor/256x256/apps/chintu.png` | the "Chintu" entry in the app grid (`chintu-desktop run`) and its icon |
-| `~/.local/share/chintu/` (or `$XDG_DATA_HOME/chintu`, `CHINTU_HOME`) | per-user data, created on first use: `gateway.local.json`, `desktop.json`, `data/` (`chintu.sqlite3`, `local.secret`), `logs/`, `notes/` |
+| `~/chintu/` (or `CHINTU_HOME`; `~/.local/share/chintu/` where an earlier release made it) | per-user data, created on first use: `config/`, `data/`, `state/`, `secrets/`, `services/`, `logs/`, `vaults/main/` (the vault, with voice notes) and `work/` ([layout](../docs/11-packaging-and-releases.md#where-an-installed-chintu-keeps-its-files)) |
 
 The virtualenv sees the system site-packages so that `gi` from `python3-gi` and the
 AppIndicator typelib (`gir1.2-ayatanaappindicator3-0.1`) are importable; both are in
@@ -255,11 +255,11 @@ On GNOME the tray icon is an AppIndicator, so the shell extension
 `gnome-shell-extension-appindicator` (a `Recommends`) must be installed and enabled:
 `gnome-extensions enable ubuntu-appindicators@ubuntu.com`, then log out and in. Without
 it the app runs but no icon is shown. The first run from the app grid or
-`chintu-desktop run` writes a default `gateway.local.json` into the user's Chintu
+`chintu-desktop run` writes a default `config/chintu.json` into the user's Chintu
 folder and offers "Start daemon" in the menu; `chintu-desktop install-autostart` adds a
 `~/.config/autostart/chintu-desktop.desktop` entry so the tray starts at login
 (`uninstall-autostart` removes it). The gateway commands in the sections above work the
-same way with `chintu-gateway --config ~/.local/share/chintu/gateway.local.json ...`
+same way with `chintu-gateway --config ~/chintu/config/chintu.json ...`
 instead of `.venv/bin/chintu-gateway --config var/gateway.local.json ...`.
 
 ## Operating notes

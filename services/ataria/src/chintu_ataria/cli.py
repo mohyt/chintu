@@ -115,7 +115,7 @@ def main(argv=None):
                 print(f"{sum(r == 'sent' for r in results.values())} sent" if results else "nothing is waiting")
                 return 1 if set(results.values()) - {"sent"} else 0
             if args.command in ("run", "prompt"):
-                jobs = runner.Runner(value, v, path.parent, say=say)
+                jobs = runner.Runner(value, v, profile.chintu_folder(path), say=say)
                 if args.command == "prompt":
                     if args.job not in jobs.flow or args.job not in (value.get("jobs") or {}):
                         raise profile.ProfileError(f"no job called {args.job} in ataria.json")

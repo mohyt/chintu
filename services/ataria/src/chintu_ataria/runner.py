@@ -13,7 +13,7 @@ import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from importlib import resources
 from pathlib import Path
 
@@ -239,11 +239,24 @@ class Runner:
         return front
 
     # --- the flow ---
+    def unfinished(self, names, since):
+        """The jobs among `names` that have not succeeded since then, with the jobs that build on them."""
+        again = set()
+        for name in self.flow:                      # in order, so a job comes after those it builds on
+            if name in names:
+                try:
+                    good = datetime.fromisoformat(self.last_ok(name)) >= since
+                except (ValueError, TypeError):
+                    good = False
+                if not good or again & set(self.flow[name].get("after", ())):
+                    again.add(name)
+        return [name for name in self.flow if name in again]
+
     def run(self, slot=None, only=None, outbox=True):
-        """Run a slot's jobs (or just `only`), then merge. Returns {job: report frontmatter}."""
+        """Run a slot's jobs (or just `only`; an empty list only merges), then merge. Returns {job: report frontmatter}."""
         slot = slot or ("morning" if self.v.now().hour < 12 else "midday")
         names = self.enabled(slot)
-        if only:
+        if only is not None:
             unknown = [n for n in only if n not in self.flow]
             off = [n for n in only if n in self.flow and n not in self.enabled()]
             if unknown or off:

@@ -23,6 +23,7 @@ from xml.etree import ElementTree
 import yaml
 
 from . import vault as okf
+from .profile import chintu_settings
 
 MAX_FEED_BYTES = 8 * 1024 * 1024
 FEED_AGE_HOURS = 36
@@ -170,10 +171,7 @@ def notes_folder(profile, home, vault_home):
     if settings.get("folder"):
         return Path(settings["folder"]).expanduser()
     home = Path(home)
-    try:
-        config = json.loads((home / "gateway.local.json").read_text())
-    except (OSError, ValueError):
-        config = {}
+    config = chintu_settings(home)
     database = home / Path(config.get("database") or "data/chintu.sqlite3").expanduser()
     if database.is_file():
         try:

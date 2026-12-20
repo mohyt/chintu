@@ -3,8 +3,10 @@
 It runs only when `schedule.enabled` is true in the profile, so a computer that still runs the jobs
 another way never runs them twice. Each slot is claimed once per day in `engine.sqlite3`, before it
 starts. A slot missed while the computer slept runs once on wake when `catch_up` is on, up to `catch_up_hours`
-(six) late; only the newest missed slot runs. A run cut short by a stop or restart is marked interrupted and
-is not repeated by itself: use `chintu-desktop ataria run`.
+(six) late. When several were missed the newest one runs, together with the jobs of the others. A run that
+failed or was cut short by a stop or restart is tried again, up to three times in all and only the jobs that
+did not succeed. Jobs only read their sources and write their own folders, so repeating one is safe, and a
+message that went out is never sent twice (delivery.py).
 """
 
 import sqlite3
@@ -17,6 +19,10 @@ from .runner import SLOTS, Busy, Runner
 
 ON_TIME = timedelta(minutes=10)
 CATCH_UP_HOURS = 6
+TRIES = 3
+RETRY_AFTER = timedelta(minutes=20)      # longer before each further try
+AGAIN = ("failed", "interrupted", "skipped")
+WITH = "ran with "
 DEFAULTS = {"morning": "07:00", "midday": "13:30", "evening": "20:00"}
 
 
@@ -30,7 +36,7 @@ def slots_of(value):
 class Scheduler:
     def __init__(self, path, say=print, make_runner=None, clock=None):
         self.path, self.say = path, say
-        self.make_runner = make_runner or (lambda value, v: Runner(value, v, self.path.parent, say=say))
+        self.make_runner = make_runner or (lambda value, v: Runner(value, v, profiles.chintu_folder(self.path), say=say))
         self.clock = clock
         self._stop = threading.Event()
         self._warned = None
@@ -39,7 +45,9 @@ class Scheduler:
         v.data.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(v.data / "engine.sqlite3", timeout=10)
         db.execute("CREATE TABLE IF NOT EXISTS slots(day TEXT, slot TEXT, started_at TEXT NOT NULL, finished_at TEXT, "
-                   "result TEXT NOT NULL, PRIMARY KEY(day, slot))")
+                   "result TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(day, slot))")
+        if "tries" not in {row[1] for row in db.execute("PRAGMA table_info(slots)")}:
+            db.execute("ALTER TABLE slots ADD COLUMN tries INTEGER NOT NULL DEFAULT 1")
         return db
 
     @staticmethod
@@ -48,19 +56,35 @@ class Scheduler:
         return now.replace(hour=int(hour), minute=int(minute), second=0, microsecond=0)
 
     def due(self, value, v, now):
-        """The slot to run now, or None."""
+        """(slot, jobs or None for all of the slot's, earlier slots included, number of the try), or None."""
         schedule = value.get("schedule") or {}
         if not schedule.get("enabled"):
             return None
-        passed = [(self.slot_time(value, slot, now), slot) for slot in slots_of(value) if self.slot_time(value, slot, now) <= now]
-        if not passed:
-            return None
-        at, slot = max(passed)
-        if now - at > (timedelta(hours=schedule.get("catch_up_hours", CATCH_UP_HOURS)) if schedule.get("catch_up", True) else ON_TIME):
-            return None
         with closing(self._open(v)) as db:
-            taken = db.execute("SELECT 1 FROM slots WHERE day=? AND slot=?", (f"{now:%Y-%m-%d}", slot)).fetchone()
-        return None if taken else slot
+            rows = {slot: row for slot, *row in db.execute(
+                "SELECT slot, started_at, finished_at, result, tries FROM slots WHERE day=?", (f"{now:%Y-%m-%d}",))}
+        hours = timedelta(hours=schedule.get("catch_up_hours", CATCH_UP_HOURS))
+        late = hours if schedule.get("catch_up", True) else ON_TIME
+        passed = [slot for slot in slots_of(value) if self.slot_time(value, slot, now) <= now]
+        jobs = [slot for slot in passed if slot in SLOTS]
+        for slot in jobs[-1:] + [slot for slot in passed if slot not in SLOTS]:
+            waited = now - self.slot_time(value, slot, now)
+            if slot not in rows:
+                if waited <= late:
+                    missed = [s for s in jobs[:-1] if s not in rows] if slot in SLOTS and schedule.get("catch_up", True) else []
+                    return slot, self._jobs(value, v, [slot] + missed) if missed else None, missed, 1
+                continue
+            started, finished, result, tries = rows[slot]
+            last = v.parse_dt(finished or started)
+            if result.startswith(AGAIN) and tries < TRIES and waited <= hours and now - last >= RETRY_AFTER * tries:
+                names = self._jobs(value, v, [slot] + [s for s, row in rows.items() if row[2] == WITH + slot])
+                return slot, self.make_runner(value, v).unfinished(names, v.parse_dt(started)), [], tries + 1
+        return None
+
+    def _jobs(self, value, v, slots):
+        runner = self.make_runner(value, v)
+        wanted = {name for slot in slots if slot in SLOTS for name in runner.enabled(slot)}
+        return [name for name in runner.enabled() if name in wanted]
 
     def recover(self, v):
         """After a restart: what was running is not running any more."""
@@ -72,17 +96,26 @@ class Scheduler:
         value = profiles.load(self.path)
         v = vault.Vault(value, self.path)
         now = self.clock() if self.clock else v.now()
-        slot = self.due(value, v, now)
-        if slot is None:
+        due = self.due(value, v, now)
+        if due is None:
             self.resend(value, v)
             return None
+        slot, only, missed, tries = due
         day = f"{now:%Y-%m-%d}"
         with closing(self._open(v)) as db, db:
-            if not db.execute("INSERT OR IGNORE INTO slots VALUES (?,?,?,NULL,'running')", (day, slot, v.iso(now))).rowcount:
+            if tries > 1:
+                claimed = db.execute("UPDATE slots SET result='running', finished_at=NULL, tries=? WHERE day=? AND slot=? AND tries=?",
+                                     (tries, day, slot, tries - 1)).rowcount
+            else:
+                claimed = db.execute("INSERT OR IGNORE INTO slots(day, slot, started_at, finished_at, result, tries) VALUES (?,?,?,NULL,'running',1)", (day, slot, v.iso(now))).rowcount
+            if not claimed:
                 return None
-        self.say(f"schedule: {slot} run started")
+            for other in missed:
+                db.execute("INSERT OR IGNORE INTO slots(day, slot, started_at, finished_at, result, tries) VALUES (?,?,?,?,?,1)", (day, other, v.iso(now), v.iso(now), WITH + slot))
+        self.say(f"schedule: {slot} run started" + (f" (try {tries})" if tries > 1 else ""))
         try:
-            reports = self.make_runner(value, v).run(slot)
+            reports = (self.make_runner(value, v).run(slot) if only is None
+                       else self.make_runner(value, v).run(slot, only=only))
             bad = [n for n, r in reports.items() if r["result"] == "failed"]
             result = "failed: " + ", ".join(bad) if bad else "ok"
         except Busy:
@@ -110,8 +143,8 @@ class Scheduler:
             jobs = "the evening digest" if slot == "evening" else ", ".join(runner.enabled(slot)) or "no jobs"
             lines.append(f"{slot} {self.slot_time(value, slot, now):%H:%M}: {jobs}")
         with closing(self._open(v)) as db:
-            for day, slot, started, _, result in db.execute("SELECT * FROM slots ORDER BY started_at DESC LIMIT 6"):
-                lines.append(f"{day} {slot}: {result} (started {started[11:16]})")
+            for day, slot, started, tries, result in db.execute("SELECT day, slot, started_at, tries, result FROM slots ORDER BY started_at DESC LIMIT 6"):
+                lines.append(f"{day} {slot}: {result} (started {started[11:16]}" + (f", {tries} tries)" if tries > 1 else ")"))
         return lines
 
     def _loop(self, seconds):
