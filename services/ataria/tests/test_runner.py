@@ -107,12 +107,16 @@ class SourceTests(Case):
 class RunnerTests(Case):
     def test_a_morning(self):
         reports = self.runner().run("morning")
-        self.assertEqual(set(reports), {"google", "work", "meetings", "notes", "personal", "finance", "ledger", "review"})
+        self.assertEqual(set(reports), {"google", "work", "meetings", "notes", "personal", "news", "finance", "ledger", "review"})
         order = [spec.prompt.split("Lane `")[1].split("`")[0] for spec in self.ran]
         for first, then in (("google", "personal"), ("google", "finance"), ("finance", "ledger"), ("ledger", "review")):
             self.assertLess(order.index(first), order.index(then))
         specs = dict(zip(order, self.ran))
-        self.assertTrue(specs["personal"].web_search)
+        # Only the news job reaches the web, and it sees nothing but its own folder and the feeds.
+        self.assertEqual([name for name, spec in specs.items() if spec.web_search], ["news"])
+        self.assertEqual([p for p in specs["news"].readable() if "feeds" not in p.parts], [self.v.path("news")])
+        self.assertNotIn("Robin", specs["news"].prompt)
+        self.assertNotIn(str(self.v.path("app")), specs["news"].prompt)
         self.assertFalse(specs["personal"].connectors)
         self.assertEqual(specs["google"].connectors, ("gmail", "google_calendar"))
         # The work job never sees finance or family folders.
@@ -124,6 +128,29 @@ class RunnerTests(Case):
         self.assertEqual((board["lanes"]["work"]["result"], board["lanes"]["interviews"]["result"]), ("ok", "off"))
         self.assertNotIn("Needs a look", board["summary"])
         self.assertNotEqual(self.runner().last_ok("work"), "never")
+
+    def test_the_web_stays_away_from_private_folders(self):
+        self.profile["jobs"]["news"]["agent"] = "codex"        # its sandbox can read every file
+        self.assertFalse(self.runner().may_search("news"))
+        self.profile["jobs"]["news"]["agent"] = "claude"
+        self.assertTrue(self.runner().may_search("news"))
+        for step in ({"reads": ["FEEDS", "inbox/google/personal"]}, {"connectors": ["gmail"]}, {"writes": ["personal"]}):
+            run = self.runner()
+            run.flow["news"] = {**run.flow["news"], **step}
+            with self.assertRaisesRegex(ValueError, "only public news"):
+                run.may_search("news")
+        self.profile["engine"] = {"folders": {"news": "70-Home/Ataria/personal/news"}}
+        self.save()
+        self.assertEqual(self.runner().run("midday", ["news"])["news"]["result"], "failed")
+        self.assertEqual(self.ran, [])
+
+    def test_a_profile_from_before_the_news_job_keeps_its_digest(self):
+        del self.profile["jobs"]["news"]
+        self.save()
+        self.assertEqual(profiles.load(self.path)["jobs"]["news"], {"enabled": True, "agent": "codex", "model": "gpt-6.1-sol"})
+        self.assertIn("news", self.runner().enabled("morning"))
+        self.profile["jobs"]["personal"]["enabled"] = False
+        self.assertNotIn("news", self.runner().enabled("morning"))
 
     def test_failures_are_reported_and_the_board_is_still_built(self):
         reports = self.runner(text="I forgot the report").run("midday", ["work"])

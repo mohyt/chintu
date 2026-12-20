@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
+import isolated  # noqa: F401 - never the owner's own vault
 from chintu_gateway import Settings, Store, create_app
 from chintu_gateway.cli import main
 from chintu_gateway.config import load_config
@@ -38,14 +39,14 @@ class OperatorConfigTests(unittest.TestCase):
         self.review.write_text("Fixture subprocess review only. No real account, confinement or billing evidence.\n")
         self.config_path = self.root / "gateway.json"
         self.evidence = {
-            "version": "1.2.3", "execution_profiles": ["inspect"],
+            "version": "1.2.3", "execution_profiles": ["inspect", "develop"],
             "auth_verified": True, "protocol_verified": True, "confinement_verified": True,
             "cancellation_verified": True, "continuation_verified": True, "record": "fixture-review.md"
         }
         self.value = {
             "version": 1, "database": "db.sqlite3", "queue_limit": 10,
             "projects": [{"project_id": "local", "display_name": "Fixture workspace",
-                          "path": str(self.root), "execution_profiles": ["inspect"]}],
+                          "path": str(self.root), "execution_profiles": ["inspect", "develop"]}],
             "runtimes": {name: {"enabled": False, "executable": str(self.runtime),
                                "login_method": None, "evidence": None} for name in ("claude", "codex")}
         }
@@ -70,9 +71,9 @@ class OperatorConfigTests(unittest.TestCase):
         headers = {"X-Chintu-Protocol": "1", "Authorization": "Bearer " + paired.json()["token"]}
         return client, headers
 
-    def submit(self, client, headers, text="hello", expected=202, project="local", provider="codex"):
+    def submit(self, client, headers, text="hello", expected=202, project="local", provider="codex", profile="develop"):
         response = client.post("/api/v1/tasks", headers=headers, json={"submission_key": uid(),
-            "provider": provider, "project_id": project, "execution_profile": "inspect", "instruction": text})
+            "provider": provider, "project_id": project, "execution_profile": profile, "instruction": text})
         self.assertEqual(response.status_code, expected, response.text)
         return response.json()
 
@@ -202,7 +203,51 @@ class OperatorConfigTests(unittest.TestCase):
         for project in ("local", "alias"):
             denied = self.submit(client, headers, "new task", expected=409, project=project)
             app.state.contract.validate("Error", denied)
-            self.assertEqual(denied["error"]["code"], "invalid_state")
+            self.assertEqual(denied["error"]["code"], "workspace_interrupted")
+            named = denied["error"]["details"]["tasks"][0]
+            self.assertEqual((named["task_id"], named["instruction"]), (task["task_id"], "[death]"))
+        # The owner checked what it changed, from the phone: the folder works again and nothing is run again.
+        released = client.post("/api/v1/tasks/" + task["task_id"] + "/release", headers=headers)
+        self.assertEqual((released.status_code, released.json()["released"]), (200, True))
+        app.state.contract.validate("TaskReleased", released.json())
+        self.assertFalse(client.post("/api/v1/tasks/" + task["task_id"] + "/release", headers=headers).json()["released"])
+        self.assertEqual(client.post("/api/v1/tasks/" + uid() + "/release", headers=headers).status_code, 404)
+        self.assertEqual(client.post("/api/v1/tasks/" + task["task_id"] + "/release", headers={"X-Chintu-Protocol": "1"}).status_code, 401)
+        self.assertEqual(app.state.store.get(task["task_id"])["state"], "interrupted")
+        self.wait(app, self.submit(client, headers, "new task")["task"]["task_id"], "succeeded")
+
+    def test_chintu_s_own_files_are_closed_and_the_notes_are_not(self):
+        from chintu_gateway.config import own_files
+        home = self.root / "Chintu"
+        home.mkdir()
+        (home / "gateway.local.json.bak").write_text("{}")
+        (home / "app.py").write_text("")
+        closed = own_files(home, home / "data/chintu.sqlite3", home / "notes")
+        for name in ("gateway.local.json", "gateway.local.json.bak", "ataria.json", "data", "signing", "data/local.secret"):
+            self.assertIn(home / name, closed)
+        self.assertNotIn(home / "app.py", closed)
+        self.assertNotIn(home / "notes", closed)
+        self.assertNotIn(home / "data", own_files(home, self.root / "db.sqlite3", home / "notes"))
+
+    def test_sandbox_settings_are_checked(self):
+        agent = {"enabled": True, "executable": str(self.runtime), "model": "claude-opus-5-5", "profiles": ["inspect"],
+                 "load_user_settings": True, "persona": None}
+        self.value["runtimes"]["claude-agent"] = {**agent, "allowed_domains": ["github.com", "*.npmjs.org"], "protected_paths": ["~/taxes"]}
+        _, adapter = self.load().selected("claude-agent")
+        self.assertEqual(adapter.allowed_domains, ("github.com", "*.npmjs.org"))
+        self.assertIn(Path("~/taxes").expanduser(), adapter.guard.secret)
+        for wrong in ({"allowed_domains": ["*"]}, {"allowed_domains": ["https://github.com"]}, {"protected_paths": ["taxes"]}):
+            self.value["runtimes"]["claude-agent"] = {**agent, **wrong}
+            with self.assertRaises(ValueError):
+                self.load()
+
+    def test_an_interrupted_read_only_task_blocks_nothing(self):
+        settings, adapter = self.selected()
+        app = create_app(settings, adapter)
+        client, headers = self.client(app)
+        self.wait(app, self.submit(client, headers, "[death]", profile="inspect")["task"]["task_id"], "interrupted")
+        self.assertEqual(app.state.store.workspace_blocks(), [])
+        self.wait(app, self.submit(client, headers, "next")["task"]["task_id"], "succeeded")
 
     def test_unclean_restart_keeps_queued_real_work_blocked_until_local_review(self):
         settings, adapter = self.selected()
@@ -221,7 +266,7 @@ class OperatorConfigTests(unittest.TestCase):
         self.assertEqual(restored.state.store.get(queued["task_id"])["state"], "queued")
         self.assertEqual(adapter._processes, {})
         events_before = restored.state.store.events_page(0, 100)["events"]
-        # Release is an offline operator assertion, never an HTTP request.
+        # The command-line form is offline; the phone and the tray use the release routes.
         args = ["chintu-gateway", "--config", str(self.config_path), "reconcile", "--task-id", active["task_id"],
                 "--confirmed-stopped", "--record", str(self.review)]
         with patch("sys.argv", args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:

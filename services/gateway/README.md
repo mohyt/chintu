@@ -41,8 +41,9 @@ and is consumed transactionally once; at most five unconsumed secrets exist at a
 creation. `POST /api/v1/pair` allows ten attempts per minute, then answers `429` with
 `Retry-After`. Keep secrets out of URLs and command history. Pairing returns an opaque
 bearer token; SQLite stores SHA-256 verifiers of randomly generated secrets and tokens.
-Each token expires `token_ttl_days` after pairing (top-level config key, default 30,
-range 1–365); an expired or revoked token gets `401` and the phone pairs again.
+Each token expires after `token_ttl_days` without use (top-level config key, default 30,
+range 1–365); an expired or revoked token gets `401` and the phone pairs again, sending it
+as `previous_token` to keep its client ID, chats and notes.
 `DELETE /api/v1/clients/me` revokes the caller. API requests other than health/info
 require `X-Chintu-Protocol: 1`; authenticated routes also require the bearer credential.
 Tasks, events and notes are private to the pairing client: another paired phone gets
@@ -211,7 +212,9 @@ pins its model, and a saved Claude Code session can be forked into a new convers
 (`GET /api/v1/sessions`, `from_session`). `desktop` must be listed
 explicitly in both the runtime and the project to exist, and the adapter logs a one-line
 warning at start when it is. `inspect` and `develop` are confined to the registered
-workspace by a PreToolUse hook with no bare tool allows; `desktop` is unconfined
+workspace by a PreToolUse hook with no bare tool allows, and `develop` commands run in the
+operating-system sandbox; the optional `allowed_domains` opens internet domains to them and
+`protected_paths` closes more folders. `desktop` is unconfined
 (`bypassPermissions`). The exact guarantees and limits of each profile are in
 [deploy/README.md](../../deploy/README.md#execution-profiles).
 
@@ -250,14 +253,17 @@ recovery/restart. Physical Ubuntu confinement and crash/process ownership checks
 approvals, clarification resolution and artifacts still require M3/M6/M7 evidence.
 Unimplemented controls return `501`, rather than fabricated success.
 
-Every interrupted real-provider attempt quarantines its canonical workspace path.
+Every interrupted real-provider attempt that could change files quarantines its canonical workspace path.
 Startup records unresolved active work as interrupted before any queue claim. Tasks
-already queued for that path remain queued, and new work returns `409 invalid_state`;
+already queued for that path remain queued, and new work returns `409 workspace_interrupted`;
 another project slug pointing at the same directory cannot bypass quarantine. Other
 unblocked workspaces may proceed. Workspace remapping cannot silently move accepted
 work into another directory.
 
-Stop the gateway, check externally that the affected runtime and its descendants have
+After checking the folder, the owner releases it from the phone or the tray
+(`POST /api/v1/tasks/{id}/release`, `POST /local/interrupted/{id}/release`).
+
+To do it offline instead, stop the gateway, check externally that the affected runtime and its descendants have
 stopped, inspect partial effects, and save a nonempty local reconciliation record. Then:
 
 ```sh
@@ -267,7 +273,7 @@ stopped, inspect partial effects, and save a nonempty local reconciliation recor
 The command refuses to run while the worker lock is held. It records the operator's
 assertion and clears that task's quarantine; the file alone cannot prove process stop.
 It never relaunches the interrupted task or changes its result/events. After restart,
-already queued work may proceed. No remote route clears workspace quarantine.
+already queued work may proceed.
 
 ## Python integration
 

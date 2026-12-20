@@ -19,7 +19,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import full_access
-from .layout import HOME_ENV, NOTES_DIR, _write_private, data_home, default_config, home_file
+from .layout import HOME_ENV, NOTES_DIR, _write_private, data_home, default_config, default_workspace, home_file
 
 NOTES_INBOX = Path("00-Inbox") / "Notes"  # the gateway's place for notes inside DATA_HOME
 NONE = "none"
@@ -155,14 +155,28 @@ class Questions:
             paths = [self.path(part.strip()) for part in answer.split(",") if part.strip()]
             if not paths or None in paths:
                 continue
-            missing = [str(path) for path in paths if not path.is_dir()]
+            missing = [str(path) for path in paths if not path.is_dir() and path != default_workspace()]
             if not missing:
+                if Path.home() in paths:
+                    self.say("That is your whole home folder. Keys, sign-ins and Chintu's own files stay closed, but the agent "
+                             "can read everything else there. A smaller folder is safer.")
                 return list(dict.fromkeys(paths))
             self.say("Not a folder: " + ", ".join(missing))
 
+    def domains(self, current):
+        """Commands in read-and-write chats run in a sandbox without internet, except for these."""
+        while True:
+            answer = self.text("Internet domains the agent's commands may reach, such as github.com, separated by commas; %s for no internet"
+                               % NONE, ", ".join(current) or NONE)
+            names = [] if answer.lower() == NONE else [part.strip().lower() for part in answer.split(",") if part.strip()]
+            wrong = [name for name in names if not re.fullmatch(r"(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+", name)]
+            if not wrong:
+                return list(dict.fromkeys(names))
+            self.say("Not a domain: " + ", ".join(wrong))
+
     def days(self, current):
         while True:
-            answer = self.text("Days a paired phone stays signed in (1-365)", current)
+            answer = self.text("Days a paired phone stays signed in without being used (1-365)", current)
             if answer.isdigit() and 1 <= int(answer) <= 365:
                 return int(answer)
             self.say("Give a number from 1 to 365.")
@@ -214,7 +228,7 @@ def run(layout, env=None, ask=input, say=print, login_item=None, platform=None):
         config["notes_dir"] = notes
 
     current = [Path(project["path"]).expanduser() for project in config["projects"]]
-    folders = q.folders(current or [Path.home()])
+    folders = q.folders(current or [default_workspace()])
     had_full = full_access.status(config)
     everything = [name for project in config["projects"] for name in project["execution_profiles"]] + agent["profiles"]
     picked = q.choice("What may the phone ask the agent to do in those folders?",
@@ -224,6 +238,10 @@ def run(layout, env=None, ask=input, say=print, login_item=None, platform=None):
     if folders != current or profiles != [name for name in full_access.ORDER[:2] if name in everything]:
         config["projects"] = projects_for(folders, profiles, config["projects"])
         agent["profiles"] = list(profiles)
+    if picked == 2:
+        domains = q.domains(agent.get("allowed_domains", []))
+        if domains or "allowed_domains" in agent:
+            agent["allowed_domains"] = domains
     say(full_access.WARNING)
     full = q.yes("Allow Full access from the phone?", had_full)
     config = full_access.apply(config, full)
@@ -235,13 +253,17 @@ def run(layout, env=None, ask=input, say=print, login_item=None, platform=None):
     say("  Voice notes     %s" % (vault / NOTES_INBOX if notes is None else layout.home / Path(notes).expanduser()))
     say("  Agent folders   %s" % ", ".join(map(str, folders)))
     say("  Permissions     %s%s" % ("read and write" if picked == 2 else "read only", ", Full access" if full else ""))
-    say("  Phone sign-in   %d days" % config["token_ttl_days"])
+    if picked == 2:
+        say("  Internet        %s" % (", ".join(agent.get("allowed_domains", [])) or "closed to the agent's commands"))
+    say("  Phone sign-in   %d days without use" % config["token_ttl_days"])
     if login_item is not None:
         say("  Start at login  %s" % ("yes" if at_login else "no"))
     if not q.yes("\nSave these settings?", True):
         raise Cancelled
 
     layout.ensure_home()
+    if default_workspace() in folders:
+        default_workspace().mkdir(mode=0o700, exist_ok=True)
     _write_private(layout.config, json.dumps(config, indent=2) + "\n")
     remember_home(layout.home, env, platform)
     if vault is not None:

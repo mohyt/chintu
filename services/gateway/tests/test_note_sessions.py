@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 from fastapi.testclient import TestClient
 
+import isolated  # noqa: F401 - never the owner's own vault
 from chintu_gateway import Settings, create_app
 
 

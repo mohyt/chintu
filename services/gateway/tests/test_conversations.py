@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from uuid import uuid4
 
+import isolated  # noqa: F401 - never the owner's own vault
 from chintu_adapters import AdapterEvent
 from chintu_gateway import Settings, create_app
 from chintu_gateway.store import result
@@ -215,7 +216,9 @@ class ConversationTests(unittest.TestCase):
         root, _ = self.create("")
         sibling, _ = self.create("src")
         for value in (inner, root):
-            self.assertIn("reconciliation", self.turn(value["conversation_id"], "hello", 409)["error"]["message"])
+            error = self.turn(value["conversation_id"], "hello", 409)["error"]
+            self.assertEqual(error["code"], "workspace_interrupted")
+            self.assertEqual((error["details"]["tasks"][0]["folder"], error["details"]["tasks"][0]["instruction"]), ("docs", None))
         self.finished(self.turn(sibling["conversation_id"], "hello")["task"]["task_id"])
 
 

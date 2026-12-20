@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
+import isolated  # noqa: F401 - never the owner's own vault
 from chintu_adapters import AdapterEvent, ScriptedAdapter
 from chintu_gateway import Settings, Store, create_app
 from chintu_gateway.app import RateLimiter, local_secret_path
@@ -171,6 +172,49 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(kinds, {mine["task_id"], theirs["task_id"]})
         self.post("/api/v1/tasks/" + mine["task_id"] + "/cancel", {"message_id": uid()})
         self.wait(mine["task_id"], "cancelled")
+
+    def set_expiry(self, client_id, value):
+        with self.app.state.store.transaction() as db:
+            db.execute("UPDATE clients SET expires_at=? WHERE client_id=?", (value, client_id))
+
+    def test_a_credential_in_use_is_renewed(self):
+        store = self.app.state.store
+        client = store.clients()[0]["client_id"]
+        self.set_expiry(client, time.time() + 60)
+        self.assertEqual(self.client.get("/api/v1/projects", headers=self.headers).status_code, 200)
+        self.assertAlmostEqual(store.clients()[0]["expires_at"], time.time() + 30 * 86400, delta=5)
+        # Not a write on every request: only once a tenth of the lifetime has gone.
+        self.set_expiry(client, time.time() + 29 * 86400)
+        self.client.get("/api/v1/projects", headers=self.headers)
+        self.assertAlmostEqual(store.clients()[0]["expires_at"], time.time() + 29 * 86400, delta=5)
+
+    def test_pairing_again_keeps_the_phones_history(self):
+        store = self.app.state.store
+        _, task = self.submit("remember me")
+        self.wait(task["task_id"], "succeeded")
+        note = self.client.post("/api/v1/notes", headers=self.headers, json={}).json()
+        client, old = store.clients()[0]["client_id"], self.headers["Authorization"][7:]
+
+        def again(previous):
+            return self.client.post("/api/v1/pair", headers={"X-Chintu-Protocol": "1"}, json={
+                "enrollment_secret": store.create_enrollment(), "client_name": "Test phone", "previous_token": previous})
+        for end in (lambda: self.set_expiry(client, time.time() - 1), lambda: store.revoke(client)):
+            end()
+            self.assertEqual(self.client.get("/api/v1/projects", headers=self.headers).status_code, 401)
+            response = again(old)
+            self.schema(response, "PairResponse")
+            self.assertEqual(response.json()["client_id"], client)
+            self.headers["Authorization"], replaced, old = "Bearer " + response.json()["token"], old, response.json()["token"]
+            self.assertEqual(self.get(task["task_id"])["instruction"], "remember me")
+            self.assertEqual([n["note_id"] for n in self.client.get("/api/v1/notes", headers=self.headers).json()["notes"]], [note["note_id"]])
+            self.assertEqual(self.client.get("/api/v1/projects", headers={**self.headers, "Authorization": "Bearer " + replaced}).status_code, 401)
+        # The old credential alone gives nothing: a fresh code from the computer is always needed.
+        refused = self.client.post("/api/v1/pair", headers={"X-Chintu-Protocol": "1"}, json={
+            "enrollment_secret": "x" * 43, "client_name": "Test phone", "previous_token": old})
+        self.assertEqual(refused.status_code, 401)
+        # An unknown one starts a new client, without another phone's history.
+        stranger = again("y" * 64).json()
+        self.assertNotEqual(stranger["client_id"], client)
 
     def test_credentials_expire_and_can_be_revoked_locally(self):
         store = self.app.state.store
@@ -371,7 +415,7 @@ class GatewayTests(unittest.TestCase):
         recovered = self.get(task["task_id"])
         self.assertEqual(recovered["state"], "interrupted")
         self.assertEqual(recovered["attempt_id"], active["attempt_id"])
-        self.assertIn("Reconciliation", recovered["result"]["summary"])
+        self.assertIn("not run again", recovered["result"]["summary"])
         self.assertEqual(len(self.adapter.commands), 0)
         replay = self.post("/api/v1/tasks", value)
         self.assertTrue(replay["replayed"])

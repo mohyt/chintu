@@ -1,14 +1,16 @@
 """Strict local operator config; contains references/evidence, never credentials."""
 
 import json
+import os
 import re
+from contextlib import suppress
 from dataclasses import dataclass, fields
 from pathlib import Path
 
 from chintu_adapters import ClaudeAdapter, ClaudeAgentAdapter, CodexAdapter, RuntimeEvidence
 from chintu_adapters.agent_sdk import DEFAULT_MODEL, PROFILE_POLICIES
 
-from . import ataria as atarias
+from . import ataria as atarias, okf, workspace
 from .app import Settings
 from .auth_env import assert_auth_environment
 from .contract import Contract, DEFAULT_CONTRACT
@@ -19,6 +21,7 @@ CLI_PROVIDERS = {"claude", "codex"}
 AGENT_PROVIDER = "claude-agent"
 # The contract's model name shape: a conversation's model reaches the SDK only from this list.
 MODEL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+DOMAIN = re.compile(r"(\*\.)?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
 PROVIDERS = CLI_PROVIDERS | {AGENT_PROVIDER}
 CLI_PROFILES = frozenset({"inspect", "develop"})
 PROJECT_PROFILES = frozenset(PROFILE_POLICIES)
@@ -46,7 +49,7 @@ def profiles(value, allowed=CLI_PROFILES):
 def agent_runtime(runtime):
     """Validate the claude-agent block. The desktop profile must be listed explicitly to exist."""
     object_fields(runtime, ("enabled", "executable", "model", "profiles", "load_user_settings"),
-                  ("max_turns", "timeout_seconds", "persona", "models"))
+                  ("max_turns", "timeout_seconds", "persona", "models", "allowed_domains", "protected_paths"))
     persona = runtime.get("persona")
     if persona is not None and (not isinstance(persona, str) or not 1 <= len(persona) <= 4000):
         raise ValueError("claude-agent persona must be a string of 1 to 4000 characters")
@@ -63,6 +66,13 @@ def agent_runtime(runtime):
     max_turns = runtime.get("max_turns")
     if max_turns is not None and (type(max_turns) is not int or not 1 <= max_turns <= 1000):
         raise ValueError("claude-agent max_turns must be an integer between 1 and 1000")
+    domains = runtime.get("allowed_domains", [])
+    if not isinstance(domains, list) or len(domains) > 100 or not all(isinstance(d, str) and DOMAIN.fullmatch(d) for d in domains):
+        raise ValueError("claude-agent allowed_domains must be a list of domains such as github.com or *.example.com")
+    places = runtime.get("protected_paths", [])
+    if not isinstance(places, list) or len(places) > 100 or not all(
+            isinstance(p, str) and 2 <= len(p) <= 1024 and Path(p).expanduser().is_absolute() for p in places):
+        raise ValueError("claude-agent protected_paths must be a list of full paths, starting with / or ~")
     timeout = runtime.get("timeout_seconds")
     if timeout is not None and (type(timeout) is not int or not 30 <= timeout <= 86400):
         raise ValueError("claude-agent timeout_seconds must be an integer between 30 and 86400")
@@ -74,6 +84,21 @@ def review_file(value, base):
     if not path.is_file() or path.stat().st_size > 65536 or not path.read_bytes().strip():
         raise ValueError("Review record must be an existing, nonempty file of at most 64 KiB")
     return path
+
+
+def own_files(directory, database, notes):
+    """Chintu's and Ataria's settings, database, secrets and logs, which no agent may read. Never the notes.
+
+    Only known names: a config kept in a project of the owner's must not close that project.
+    """
+    names = ["gateway.local.json", "desktop.json", "ataria.json", "ataria.token", "ataria-remote.json"]
+    with suppress(OSError):
+        names += [e.name for e in directory.iterdir() if e.name.startswith(tuple(names)) and e.name not in names]   # backups
+    if database.parent == directory / "data":                                                # the Chintu folder itself
+        names += ["data", "logs", "ataria", "signing"]
+    found = [directory / name for name in names]
+    found += [database.with_name(database.name + end) for end in ("", "-wal", "-shm")] + [database.parent / "local.secret"]
+    return tuple(path for path in found if not workspace.overlaps(str(path), str(notes)))
 
 
 @dataclass(frozen=True)
@@ -112,6 +137,13 @@ class OperatorConfig:
         extra = {key: runtime[key] for key in ("max_turns", "timeout_seconds", "persona") if runtime.get(key) is not None}
         if runtime.get("models") is not None:
             extra["models"] = tuple(runtime["models"])
+        # Only the notes folder set on this computer is readable from every workspace: one chosen on the
+        # phone must not widen what the agent may read.
+        notes = Path(os.path.realpath(okf.notes_folder(self.settings.notes_dir, self.settings.database)))
+        extra["private_paths"] = (*own_files(self.directory, self.settings.database, notes),
+                                  *(Path(p).expanduser() for p in runtime.get("protected_paths", [])))
+        extra["read_roots"] = (notes,)
+        extra["allowed_domains"] = tuple(runtime.get("allowed_domains", []))
         # The notes folder joins the persona per task (TaskCommand.notes_dir), because the phone can change it.
         adapter = ClaudeAgentAdapter(runtime["executable"], model=runtime["model"],
                                      profiles=tuple(runtime["profiles"]),

@@ -6,6 +6,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import isolated  # noqa: F401 - never the owner's own vault
 from chintu_gateway import Settings, create_app
 from chintu_gateway import ataria
 from chintu_gateway.config import load_config

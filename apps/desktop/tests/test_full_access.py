@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import isolated  # noqa: F401 - never the owner's home folder
 from chintu_desktop import app as desktop_app
 from chintu_desktop import full_access
 from chintu_desktop.layout import Layout, default_config

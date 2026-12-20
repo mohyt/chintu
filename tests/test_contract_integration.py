@@ -11,7 +11,10 @@ from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator, FormatChecker
 
 from chintu_adapters import ScriptedAdapter
-from chintu_gateway import Settings, create_app
+from chintu_gateway import Settings, create_app, okf
+
+# Never the owner's own vault, on a computer whose DATA_HOME is set up.
+okf.DATA_HOME_FILE = Path("/dev/null")
 
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -114,7 +114,7 @@
           "enabled": {"type": "boolean"},
           "agent": {"enum": ["codex", "claude"]},
           "model": {"type": ["string", "null"], "maxLength": 100},
-          "web_search": {"type": "boolean"},
+          "web_search": {"type": "boolean", "description": "Only the news job, run by Claude, can search the web; this switches it off"},
           "instructions": {"$ref": "#/$defs/long", "description": "Your own words added to this job's prompt"},
           "slots": {"type": "array", "uniqueItems": true, "items": {"enum": ["morning", "midday"]}},
           "minutes": {"type": "integer", "minimum": 1, "maximum": 180},
@@ -193,7 +193,7 @@
         "folders": {
           "type": "object",
           "description": "Where each section lives inside the vault, instead of the bundled folder names",
-          "propertyNames": {"enum": ["work", "meetings", "finance", "ledger", "personal", "notes", "app", "inbox/google/personal", "inbox/google/finance", "inbox/whatsapp", "inbox/notes"]},
+          "propertyNames": {"enum": ["work", "meetings", "finance", "ledger", "personal", "news", "notes", "app", "inbox/google/personal", "inbox/google/finance", "inbox/whatsapp", "inbox/notes"]},
           "additionalProperties": {"type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.\\.?(/|$))[^\\u0000\\\\]{1,200}$"}
         },
         "port": {"type": "integer", "minimum": 1024, "maximum": 65535},

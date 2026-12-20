@@ -157,7 +157,7 @@ class Manager:
                     break
             if not terminal:
                 self.store.adapter_event(task_id, attempt_id, "interrupted", result(
-                    "Worker ended without a confirmed outcome. Reconciliation is required.", "worker_lost",
+                    "The agent ended without saying whether it finished.", "worker_lost",
                     partial_effects=snapshot["provider"] != "scripted"))
         except asyncio.CancelledError:
             raise
@@ -168,7 +168,7 @@ class Manager:
                 await self.adapter.cancel(attempt_id)
             # Never expose exceptions containing prompts, credentials, or host paths.
             self.store.adapter_event(task_id, attempt_id, "interrupted", result(
-                "Worker could not confirm an outcome. Reconciliation is required.", "worker_lost",
+                "This task stopped without saying whether it finished.", "worker_lost",
                 partial_effects=snapshot["provider"] != "scripted"))
         finally:
             if iterator is not None and hasattr(iterator, "aclose"):

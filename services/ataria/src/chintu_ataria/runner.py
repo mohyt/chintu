@@ -19,10 +19,11 @@ from pathlib import Path
 
 import yaml
 
-from . import board, delivery, sources, templates, vault as okf
+from . import board, delivery, profile as profiles, sources, templates, vault as okf
 
 SLOTS = ("morning", "midday")
 RESULTS = ("ok", "partial", "failed")
+PUBLIC = {"FEEDS"}    # prepared sources with nothing private in them: all a job with web search may read
 PARALLEL = 3
 
 
@@ -58,6 +59,7 @@ def clean_health(values):
 
 class Runner:
     def __init__(self, profile, v, home, run_agent=None, say=print):
+        profile = profiles.with_news(profile)
         self.profile, self.v, self.home = profile, v, Path(home)
         self.flow = {name: self.configured(name, step) for name, step in flow().items()}
         self._run_agent = run_agent
@@ -111,7 +113,7 @@ class Runner:
         """The folders the engine prepares, and the health of the sources it read itself."""
         ready, health = {"NOTES": sources.notes_folder(self.profile, self.home, self.v.home),
                          "STATEMENTS": sources.statements_folder(self.profile)}, {}
-        for job, key, load in (("personal", "FEEDS", lambda: sources.fetch_feeds(self.profile, self.v, now)),
+        for job, key, load in (("news", "FEEDS", lambda: sources.fetch_feeds(self.profile, self.v, now)),
                                ("work", "GITHUB", lambda: sources.github_snapshot(self.profile, self.v))):
             if job in names:
                 try:
@@ -125,6 +127,23 @@ class Runner:
         read = [ready.get(r) if r.isupper() else self.v.path(r) for r in step.get("reads", ())]
         return [self.v.path(w) for w in step.get("writes", ())], [r for r in read if r and r.is_dir()]
 
+    def may_search(self, name):
+        """Whether a job may search the web. Raises when a web job could also see something private.
+
+        Its pages and feeds are written by strangers, and a search sends words out, so it must hold
+        nothing worth sending. Codex's sandbox can read any file on the computer, so only Claude, which
+        is held to the job's folders, gets the web.
+        """
+        step, job = self.flow[name], self.profile["jobs"][name]
+        if not step.get("web"):
+            return False
+        mine = self.lane_dir(name).resolve()
+        others = [self.v.path(p).resolve() for p in okf.VAULT_HOMES if p != step["folder"]]
+        if (step.get("connectors") or step.get("writes") or set(step.get("reads", ())) - PUBLIC
+                or any(mine == other or mine.is_relative_to(other) or other.is_relative_to(mine) for other in others)):
+            raise ValueError(f"the {name} job may search the web, so it needs a folder of its own and may read only public news")
+        return job["agent"] == "claude" and job.get("web_search", True)
+
     def runtime(self, name, slot, now, ready):
         lane = self.lane_dir(name)
         previous = now.replace(day=1) - timedelta(days=1)
@@ -134,7 +153,7 @@ class Runner:
             "LANE": name, "AGENT": self.profile["jobs"][name]["agent"], "RUN_TYPE": slot, "NOW": self.v.iso(now),
             "LAST_OK": self.last_ok(name), "LANE_DIR": lane, "DAY_DIR": okf.day_dir(lane, now),
             "MONTH_DIR": lane / f"{now:%Y/%m}", "LAST_MONTH_DIR": lane / f"{previous:%Y/%m}",
-            "DONE_DIR": self.v.path("app/done"),
+            "DONE_DIR": missing if self.flow[name].get("web") else self.v.path("app/done"),
             "FEEDS_DIR": ready.get("FEEDS") or missing, "GITHUB_DIR": ready.get("GITHUB") or missing,
             "NOTES_DIR": ready.get("NOTES") or missing, "STATEMENTS_DIR": ready.get("STATEMENTS") or missing,
             "GOOGLE_PERSONAL_DIR": google("personal"), "GOOGLE_FINANCE_DIR": google("finance"),
@@ -177,11 +196,13 @@ class Runner:
         write, read = self.job_folders(name, ready)
         for folder in write:
             folder.mkdir(parents=True, exist_ok=True)
-        done = self.v.path("app/done")
-        done.mkdir(parents=True, exist_ok=True)
+        if not step.get("web"):       # the names of the ticks tell what the other jobs found
+            done = self.v.path("app/done")
+            done.mkdir(parents=True, exist_ok=True)
+            read.append(done)
         return RoutineSpec(
-            agent=job["agent"], prompt=self.prompt(name, slot, now, ready), cwd=lane, write=tuple(write), read=(*read, done),
-            connectors=tuple(step.get("connectors", ())), web_search=bool(step.get("web") and not step.get("connectors") and job.get("web_search", True)),
+            agent=job["agent"], prompt=self.prompt(name, slot, now, ready), cwd=lane, write=tuple(write), read=tuple(read),
+            connectors=tuple(step.get("connectors", ())), web_search=self.may_search(name),
             model=job.get("model") or None, timeout_seconds=step["minutes"] * 60)
 
     def run_job(self, name, slot, ready=None, health=()):

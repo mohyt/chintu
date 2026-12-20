@@ -31,8 +31,10 @@ JOBS = (
      "claude", "claude-opus-5-5", False),
     ("google", "personal", "Reads personal Gmail and Google Calendar and saves extracts the other personal jobs use",
      "codex", "gpt-6.1-sol", False),
-    ("personal", "personal", "Family and school, your interests and the news digest; looks things up on the web",
-     "codex", "gpt-6.1-sol", True),
+    ("personal", "personal", "Family and school, home, travel and events, from the mail and calendar extracts",
+     "codex", "gpt-6.1-sol", False),
+    ("news", "personal", "The news digest from your feeds and interests; sees nothing private, so Claude may search the web for it",
+     "claude", "claude-opus-5-5", True),
     ("notes", "personal", "Turns voice notes you dictate to Chintu into todos and notes",
      "claude", "claude-opus-5-5", False),
     ("finance", "finance", "Reads bank and card statements and bills; tracks spending and budget",
@@ -301,6 +303,7 @@ def interview(current=None, ask=None):
            "Each job is one agent run. Choose which agent runs it and which model; Enter keeps the suggestion.\n"
            + "\n".join(f"  {name}: {text}" for name, text in AGENTS.items()))
     areas = {"always": True, "work": work_on, "personal": True, "finance": out["personal"]["finance"]["enabled"]}
+    feeds_on = bool(((out["personal"].get("sources") or {}).get("feeds") or {}).get("enabled"))
     jobs = dict(cur.get("jobs") or {})
     for name, area, what, agent, model, search in JOBS:
         entry = dict(jobs.get(name) or {})
@@ -308,7 +311,7 @@ def interview(current=None, ask=None):
             jobs[name] = {**entry, "enabled": False, "agent": entry.get("agent", agent)}
             continue
         p.heading(f"Job: {name}", what)
-        default_on = entry.get("enabled", name != "interviews")
+        default_on = entry.get("enabled", feeds_on if name == "news" else name != "interviews")
         entry["enabled"] = p.yes(f"Run the {name} job?", default_on)
         entry["agent"] = p.choice("Agent", ("claude", "codex"), entry.get("agent", agent))
         if "model" in entry and entry["agent"] == (jobs.get(name) or {}).get("agent"):
@@ -316,8 +319,8 @@ def interview(current=None, ask=None):
         else:
             suggested = model if entry["agent"] == agent else ""
         entry["model"] = p.ask("Model (- for the agent's own default)", suggested) or None
-        if entry["agent"] == "codex":
-            entry["web_search"] = p.yes("Let it search the web?", entry.get("web_search", search))
+        if search and entry["agent"] == "claude":
+            entry["web_search"] = p.yes("Let it search the web?", entry.get("web_search", True))
         else:
             entry.pop("web_search", None)
         jobs[name] = entry

@@ -172,6 +172,12 @@ class LocalClient:
             raise ValueError("invalid client id")
         self.post_json("/local/clients/%s/revoke" % urllib.parse.quote(client_id, safe=""))
 
+    def release(self, task_id):
+        """`POST /local/interrupted/{task_id}/release`: the owner checked what an interrupted task left."""
+        if not task_id or "/" in task_id:
+            raise ValueError("invalid task id")
+        self.post_json("/local/interrupted/%s/release" % urllib.parse.quote(task_id, safe=""))
+
 
 @dataclass(frozen=True)
 class Client:

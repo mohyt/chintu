@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import isolated  # noqa: F401 - never the owner's own vault
 from chintu_gateway import Settings, create_app
 from chintu_gateway.contract import Contract
 from chintu_gateway.systems import TailscaleDiscovery, canonical_dns, parse_status

@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import types
@@ -9,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from chintu_adapters import ClaudeAgentAdapter, TaskCommand
+from chintu_adapters.confinement import decide, guard_for, sandbox_available, sandbox_settings
 from chintu_adapters.agent_sdk import DEFAULT_MODEL, PROFILE_POLICIES, describe_tool_use, speech_summary
 
 import fake_agent_sdk as fake
@@ -30,6 +32,7 @@ class ClaudeAgentAdapterTests(unittest.IsolatedAsyncioTestCase):
     def adapter(self, **kwargs):
         kwargs.setdefault("sdk", fake)
         kwargs.setdefault("stop_seconds", 0.2)
+        kwargs.setdefault("sandbox", True)
         return ClaudeAgentAdapter(str(self.executable), **kwargs)
 
     def command(self, instruction="hello", **kwargs):
@@ -94,7 +97,7 @@ class ClaudeAgentAdapterTests(unittest.IsolatedAsyncioTestCase):
         expectations = {
             "inspect": ("dontAsk", ["Read", "Glob", "Grep"], ["user"]),
             "develop": ("dontAsk", ["Read", "Glob", "Grep", "Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"],
-                        ["user", "project"]),
+                        ["user"]),
             "desktop": ("bypassPermissions", {"type": "preset", "preset": "claude_code"}, ["user", "project"]),
         }
         for profile, (mode, tools, sources) in expectations.items():
@@ -123,6 +126,70 @@ class ClaudeAgentAdapterTests(unittest.IsolatedAsyncioTestCase):
         for profile in ("inspect", "develop"):
             self.assertNotIn("WebFetch", PROFILE_POLICIES[profile].tools)
             self.assertNotIn("WebSearch", PROFILE_POLICIES[profile].tools)
+
+    def test_the_linux_sandbox_is_tried_not_only_looked_up(self):
+        def found(tool):
+            return "/usr/bin/" + tool
+
+        def ending(code):
+            return lambda argv, **kwargs: types.SimpleNamespace(returncode=code)
+
+        def slow(argv, **kwargs):
+            raise subprocess.TimeoutExpired(argv, 10)
+        self.assertTrue(sandbox_available("darwin", lambda tool: None))
+        self.assertTrue(sandbox_available("linux", found, ending(0)))
+        self.assertFalse(sandbox_available("linux", found, ending(1)))
+        self.assertFalse(sandbox_available("linux", found, slow))
+        self.assertFalse(sandbox_available("linux", lambda tool: None if tool == "socat" else found(tool), ending(0)))
+
+    def test_the_target_of_a_linked_secret_is_closed_too(self):
+        target = self.root / "dotfiles/ssh"
+        target.mkdir(parents=True)
+        (self.root / ".ssh").symlink_to(target)
+        settings = sandbox_settings(guard_for(self.root))
+        for place in (self.root / ".ssh", target.resolve()):
+            self.assertIn(str(place), settings["sandbox"]["filesystem"]["denyRead"])
+            self.assertIn(f"Read(/{place}/**)", settings["permissions"]["deny"])
+
+    def test_confined_profiles_run_sandboxed_and_full_access_does_not(self):
+        adapter = self.adapter(profiles=("inspect", "develop", "desktop"), home=self.root, allowed_domains=("github.com",),
+                               private_paths=(self.root / "chintu",))
+        def settings(profile, adapter=adapter):
+            return json.loads(adapter.build_options(self.command(execution_profile=profile), self.root).kwargs["settings"])
+        develop = settings("develop")
+        sandbox = develop["sandbox"]
+        self.assertTrue(sandbox["enabled"] and sandbox["failIfUnavailable"])
+        self.assertFalse(sandbox["allowUnsandboxedCommands"])
+        self.assertEqual(sandbox["network"]["allowedDomains"], ["github.com"])
+        for place in (self.root / ".ssh", self.root / "chintu"):
+            self.assertIn(str(place), sandbox["filesystem"]["denyRead"])
+            self.assertIn(f"Read(/{place}/**)", develop["permissions"]["deny"])
+        self.assertIn(str(self.root / ".zshrc"), sandbox["filesystem"]["denyWrite"])
+        self.assertNotIn("sandbox", settings("inspect"))
+        self.assertIn(f"Read(/{self.root}/.ssh/**)", settings("inspect")["permissions"]["deny"])
+        self.assertNotIn("settings", adapter.build_options(self.command(execution_profile="desktop"), self.root).kwargs)
+        # No sandbox on this computer: files only, no commands, and the tools list says why.
+        bare = self.adapter(sandbox=False)
+        self.assertNotIn("Bash", bare.build_options(self.command(execution_profile="develop"), self.root).kwargs["tools"])
+        self.assertNotIn("sandbox", settings("develop", bare))
+
+    def test_protected_places_are_closed_even_inside_the_workspace(self):
+        root = self.root.resolve()
+        guard = guard_for(self.root, (self.root / "chintu",), (self.root.parent / "notes",))
+        (self.root / ".ssh").mkdir()
+        (self.root / "innocent").symlink_to(self.root / ".ssh")
+        def allowed(tool, path):
+            return decide(root, "develop", tool, {"file_path": str(path)}, guard)[0]
+        for path in (".ssh/id", ".SSH/id", "innocent/id", "chintu/gateway.local.json", ".aws/credentials", ".claude.json"):
+            self.assertFalse(allowed("Read", self.root / path), path)
+            self.assertFalse(allowed("Write", self.root / path), path)
+        for path in (".zshrc", ".claude/settings.json", "Library/LaunchAgents/x.plist", "app/.git/hooks/post-commit", "app/.claude/settings.json", "app/.mcp.json"):
+            self.assertTrue(allowed("Read", self.root / path), path)
+            self.assertFalse(allowed("Write", self.root / path), path)
+        self.assertTrue(allowed("Write", self.root / "app/main.py"))
+        self.assertTrue(allowed("Read", self.root.parent / "notes/a.md"))
+        self.assertFalse(allowed("Write", self.root.parent / "notes/a.md"))
+        self.assertFalse(decide(root, "develop", "Bash", {"command": "ls", "dangerouslyDisableSandbox": True}, guard)[0])
 
     async def test_workspace_hook_decisions(self):
         outside = Path(self.temp.name).parent
@@ -268,7 +335,7 @@ class ClaudeAgentAdapterTests(unittest.IsolatedAsyncioTestCase):
         plain = adapter.build_options(self.command(), self.root).kwargs["system_prompt"]["append"]
         self.assertNotIn("Voice notes", plain)
         named = adapter.build_options(self.command(notes_dir="/home/sam/Notes"), self.root).kwargs["system_prompt"]["append"]
-        self.assertTrue(named.startswith(plain))
+        self.assertIn("AGENTS.md", plain)
         self.assertIn("Markdown files in /home/sam/Notes ", named)
 
     async def test_fork_copies_the_saved_session_and_reports_the_new_one(self):

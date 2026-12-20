@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-LANES = ["work", "meetings", "finance", "ledger", "personal", "notes"]   # item lanes, in merge rank order
+LANES = ["work", "meetings", "finance", "ledger", "personal", "news", "notes"]   # item lanes, in merge rank order
 PRIORITIES = ["P0", "P1", "P2", "P3", "OK"]
 RESERVED = {"index.md", "log.md"}
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,160}$")
@@ -36,6 +36,7 @@ VAULT_HOMES = {
     "finance": "40-Finance/Ataria/finance",
     "ledger": "40-Finance/Ataria/ledger",
     "personal": "70-Home/Ataria/personal",
+    "news": "70-Home/Ataria/news",
     "notes": "80-Notes/Ataria/notes",
     "app": "10-Today/Ataria",
     "inbox/google/personal": "00-Inbox/Google/personal",

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+import isolated  # noqa: F401 - never the owner's own vault
 from chintu_gateway import pairing_page
 from chintu_gateway.app import create_app
 from chintu_gateway.config import Settings
@@ -39,6 +40,18 @@ def proof(app, **extra):
 
 
 class PairingPageTest(unittest.TestCase):
+    def test_the_tray_lists_and_releases_interrupted_tasks(self):
+        client, app = make_client(FakeDiscovery(SELF))
+        task = "6f2c1f0e-0f43-4b43-9d6f-6a1f3f1f9d10"
+        with app.state.store.transaction() as db:
+            db.execute("INSERT INTO workspace_blocks VALUES (?,'p','/work/app',NULL,'2026-01-01T00:00:00Z',NULL,NULL)", (task,))
+        listed = client.get("/local/status", headers=proof(app)).json()["interrupted"]
+        self.assertEqual(listed, [{"task_id": task, "folder": "app", "interrupted_at": "2026-01-01T00:00:00Z"}])
+        route = f"/local/interrupted/{task}/release"
+        self.assertEqual(client.post(route).status_code, 403)
+        self.assertTrue(client.post(route, headers=proof(app)).json()["released"])
+        self.assertEqual(client.get("/local/status", headers=proof(app)).json()["interrupted"], [])
+
     def test_payload_shape_is_stable(self):
         value = json.loads(pairing_page.pairing_payload("https://h.ts.net", "Mac", "s" * 43, "mac"))
         self.assertEqual(value, {"chintu": 1, "url": "https://h.ts.net", "name": "Mac", "aliases": "mac", "secret": "s" * 43})

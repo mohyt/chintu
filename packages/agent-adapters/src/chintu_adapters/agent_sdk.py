@@ -19,6 +19,7 @@ import asyncio
 from contextlib import suppress
 from dataclasses import dataclass
 import importlib
+import json
 import logging
 from pathlib import Path
 import shutil
@@ -26,7 +27,7 @@ import sys
 from typing import AsyncIterator
 import uuid
 
-from .confinement import PROFILE_TOOLS, workspace_hook
+from .confinement import PROFILE_TOOLS, guard_for, sandbox_available, sandbox_settings, workspace_hook
 from .types import (MAX_INSTRUCTION, AdapterCapabilities, AdapterEvent, BUILTIN_TOOLS, TaskCommand, bounded_text, builtin_tools,
                     result, tool_catalog)
 
@@ -60,7 +61,8 @@ class ProfilePolicy:
 PROFILE_POLICIES = {
     # A cloned repository's .claude/settings.json is untrusted input for read-only inspection.
     "inspect": ProfilePolicy("dontAsk", READ_ONLY_TOOLS, (), confined=True, project_settings=False),
-    "develop": ProfilePolicy("dontAsk", DEVELOP_TOOLS, (), confined=True, project_settings=True),
+    # The same holds for develop: those settings could open its sandbox. PROJECT_HINT covers CLAUDE.md instead.
+    "develop": ProfilePolicy("dontAsk", DEVELOP_TOOLS, (), confined=True, project_settings=False),
     "desktop": ProfilePolicy("bypassPermissions", None, (), confined=False, project_settings=True),
 }
 DEFAULT_PROFILES = ("inspect", "develop")
@@ -156,6 +158,10 @@ NOTES_HINT = (
 )
 
 
+PROJECT_HINT = (" When the working folder has a CLAUDE.md or AGENTS.md, read it before you change anything there and "
+                "follow the owner's conventions in it.")
+
+
 class ClaudeAgentAdapter:
     provider = PROVIDER
 
@@ -165,7 +171,9 @@ class ClaudeAgentAdapter:
                  max_progress_events: int = 150, max_output_events: int = 60, sdk=None,
                  persona: str | None = DEFAULT_PERSONA, probe_seconds: float = 10,
                  catalog_seconds: float = 300, stream_text: bool = True, max_delta_events: int = 800,
-                 max_delta_bytes: int = 256 * 1024, delta_chars: int = 400, delta_seconds: float = 0.4) -> None:
+                 max_delta_bytes: int = 256 * 1024, delta_chars: int = 400, delta_seconds: float = 0.4,
+                 home: Path | None = None, private_paths: tuple[Path, ...] = (), read_roots: tuple[Path, ...] = (),
+                 allowed_domains: tuple[str, ...] = (), sandbox: bool | None = None) -> None:
         self.executable = executable
         self.persona = persona
         self.model = model
@@ -173,6 +181,10 @@ class ClaudeAgentAdapter:
         self.models = tuple(dict.fromkeys((model, *(DEFAULT_MODELS if models is None else models))))
         self.profiles = tuple(profiles)
         self.load_user_settings = load_user_settings
+        # What confined profiles may never touch, and the internet domains their commands may reach.
+        self.guard = guard_for(home or Path.home(), private_paths, read_roots)
+        self.allowed_domains = tuple(allowed_domains)
+        self.sandbox = sandbox_available() if sandbox is None else sandbox
         self.max_turns = max_turns
         self.timeout_seconds = timeout_seconds
         self.stop_seconds = stop_seconds
@@ -248,6 +260,10 @@ class ClaudeAgentAdapter:
 
     # -- options ----------------------------------------------------------
 
+    def _profile_tools(self, policy: ProfilePolicy) -> tuple[str, ...]:
+        """A confined profile's tools; without a sandbox on this computer its commands are left out."""
+        return tuple(name for name in policy.tools if name != "Bash" or self.sandbox)
+
     def build_options(self, command: TaskCommand, project: Path, sdk=None, notes: list[str] | None = None):
         """SDK options for one attempt. Raises ValueError for an unconfigured profile."""
         if command.execution_profile not in self.profiles or command.execution_profile not in PROFILE_POLICIES:
@@ -268,18 +284,24 @@ class ClaudeAgentAdapter:
             sources.append("project")
         options = dict(
             cwd=str(project), model=command.model or self.model, permission_mode=policy.permission_mode,
-            tools=list(policy.tools) if policy.tools is not None else dict(CLAUDE_CODE_PRESET),
+            tools=list(self._profile_tools(policy)) if policy.tools is not None else dict(CLAUDE_CODE_PRESET),
             allowed_tools=list(policy.allowed_tools),
             setting_sources=sources,
         )
         if policy.confined:
             # The hook is the single authority for every tool call; the callback only backs it up.
-            options["hooks"] = {"PreToolUse": [sdk.HookMatcher(hooks=[workspace_hook(project, profile, notes)])]}
+            options["hooks"] = {"PreToolUse": [sdk.HookMatcher(hooks=[workspace_hook(project, profile, notes, guard=self.guard)])]}
             options["can_use_tool"] = deny
+            settings = sandbox_settings(self.guard, self.allowed_domains)
+            if "Bash" not in options["tools"]:
+                del settings["sandbox"]  # it would refuse to start, and no command can run anyway
+            options["settings"] = json.dumps(settings)
         if self.persona:
             # Keep Claude Code's own preset (tools, safety, CLAUDE.md loading) and append the voice-assistant persona.
             # The notes folder is read per task: the owner can change it from the phone while the gateway runs.
             persona = self.persona + (NOTES_HINT.format(folder=command.notes_dir) if command.notes_dir else "")
+            if policy.confined:
+                persona += PROJECT_HINT
             options["system_prompt"] = {"type": "preset", "preset": "claude_code", "append": persona}
         if command.provider_session_id:
             options["resume"] = command.provider_session_id
@@ -309,9 +331,12 @@ class ClaudeAgentAdapter:
             return tool_catalog("static", reason="This execution profile is not enabled for the claude-agent runtime.")
         policy = PROFILE_POLICIES[execution_profile]
         if policy.tools is not None:
-            return tool_catalog("static", builtin_tools(policy.tools), reason=(
+            missing = "" if self.sandbox or "Bash" not in policy.tools else (
+                " Commands are off because the sandbox for them does not work on this computer. On Ubuntu it needs bubblewrap, "
+                "socat and an AppArmor change; see deploy/README.md.")
+            return tool_catalog("static", builtin_tools(self._profile_tools(policy)), reason=(
                 f"The {execution_profile} profile is confined to the working directory. MCP servers, connectors, "
-                "skills and web tools need the desktop profile."))
+                "skills and web tools need the desktop profile." + missing))
         key = (execution_profile, str(project_path))
         now = asyncio.get_running_loop().time()
         cached = self._catalogs.get(key)

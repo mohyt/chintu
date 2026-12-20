@@ -154,6 +154,8 @@ class DesktopApp:
             yield MenuItem("Quit Chintu Desktop", self._quit)
             return
         yield MenuItem(lambda item: status.tasks_line(self.state), None, enabled=False)
+        if state.interrupted:
+            yield MenuItem("Interrupted work (%d)" % len(state.interrupted), Menu(self._interrupted_items))
         yield MenuItem(lambda item: status.gateway_url_line(self.state), None, enabled=False)
         yield MenuItem(lambda item: self.tailscale.message, None, enabled=False)
         if not self.tailscale.installed:
@@ -393,6 +395,25 @@ class DesktopApp:
         finally:
             self._full_access_lock.release()
         self._say(message)
+
+    # --- interrupted tasks: the owner looks at the folder, then lets work go on there ---
+
+    def _interrupted_items(self):
+        MenuItem, Menu = self.pystray.MenuItem, self.pystray.Menu
+        for task_id, folder in self.state.interrupted:
+            yield MenuItem("%s: I checked it, continue" % folder, functools.partial(self._release, task_id, folder))
+        yield Menu.SEPARATOR
+        yield MenuItem("A task stopped midway there. Look at what it changed first.", None, enabled=False)
+
+    def _release(self, task_id, folder, icon, item):
+        def work():
+            try:
+                self.local.release(task_id)
+                self._say("Chintu can work in %s again. The interrupted task is not run again." % folder)
+            except (local.LocalError, ValueError) as error:
+                self._say("Could not continue in %s: %s" % (folder, error))
+            self.poller.poll_soon()
+        self._in_background(work)
 
     def _ask_revoke(self, client_id, name, icon, item):
         self._ask("revoke", client_id, "Revoking %s signs the phone out of this computer for good. Open Paired "

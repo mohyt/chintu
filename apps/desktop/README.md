@@ -296,7 +296,7 @@ when that config exists, otherwise the scripted fixture
 `chintu-gateway --database <folder>/data/chintu.sqlite3 serve --scripted --contract <contract> --port <port>`.
 In the `bundle` and `installed` layouts the app first writes a default
 `gateway.local.json` (mode 0600) when there is none, so a fresh install goes straight to
-the real provider: one project `home` (the user's home folder, profiles `inspect` and
+the real provider: one project `chintu-work` (a new folder in the user's home, profiles `inspect` and
 `develop`), the `claude-agent` runtime enabled with model `claude-opus-5-5` and
 `executable: "claude"`, the `claude` and `codex` CLI runtimes disabled, and `notes_dir`
 `notes` (the folder's `notes/`). It matches `config/gateway.example.json` and passes

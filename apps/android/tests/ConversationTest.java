@@ -43,6 +43,11 @@ public final class ConversationTest {
         answer(Question.RECAP_OR_FRESH, "start fresh", Answer.FRESH);
         answer(Question.RECAP_OR_FRESH, "no recap", Answer.FRESH);
         answer(Question.RECAP_OR_FRESH, "recap the meeting notes", Answer.OTHER);
+        answer(Question.CHECK_INTERRUPTED, "Checked, continue.", Answer.CONTINUE);
+        answer(Question.CHECK_INTERRUPTED, "I've checked it", Answer.CONTINUE);
+        answer(Question.CHECK_INTERRUPTED, "not yet", Answer.LATER);
+        answer(Question.CHECK_INTERRUPTED, "check the tests", Answer.OTHER);
+        answer(Question.CHECK_INTERRUPTED, "ok", Answer.OTHER);
         // Labels: tags, models, permissions and gateway versions.
         check(ChatLabels.tagName("  1byz Launch!! ").equals("1byz-launch"), "Tag words joined");
         check(ChatLabels.tagName("--").isEmpty() && ChatLabels.tagName(null).isEmpty(), "Nothing left");

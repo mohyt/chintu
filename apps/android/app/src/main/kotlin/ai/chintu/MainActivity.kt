@@ -342,9 +342,11 @@ class MainActivity : Activity() {
             label(bar, questionText, 14f, ink)
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
             bar.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-            val answers = if (question == ResumeAnswer.Question.CONTINUE_OR_NEW)
-                listOf("Continue" to ResumeAnswer.Answer.CONTINUE, "New chat" to ResumeAnswer.Answer.NEW)
-            else listOf("Recap" to ResumeAnswer.Answer.RECAP, "Start fresh" to ResumeAnswer.Answer.FRESH)
+            val answers = when (question) {
+                ResumeAnswer.Question.CONTINUE_OR_NEW -> listOf("Continue" to ResumeAnswer.Answer.CONTINUE, "New chat" to ResumeAnswer.Answer.NEW)
+                ResumeAnswer.Question.RECAP_OR_FRESH -> listOf("Recap" to ResumeAnswer.Answer.RECAP, "Start fresh" to ResumeAnswer.Answer.FRESH)
+                ResumeAnswer.Question.CHECK_INTERRUPTED -> listOf("Not yet" to ResumeAnswer.Answer.LATER, "Checked, continue" to ResumeAnswer.Answer.CONTINUE)
+            }
             answers.forEach { (name, answer) ->
                 row.addView(pill(name, name) { answerQuestion(answer) }, LinearLayout.LayoutParams(-2, dp(40)).apply { marginStart = dp(6) })
             }
@@ -1207,7 +1209,11 @@ class MainActivity : Activity() {
                 command.kind() != VoiceCommand.Kind.TASK -> dropQuestion()
                 heldInstruction == null -> { gapConfirmedFor = store.conversation?.optString("conversation_id"); dropQuestion() }
                 else -> {
-                    respond(if (question == ResumeAnswer.Question.RECAP_OR_FRESH) "Say recap, or start fresh." else "Say continue, or new chat.")
+                    respond(when (question) {
+                        ResumeAnswer.Question.RECAP_OR_FRESH -> "Say recap, or start fresh."
+                        ResumeAnswer.Question.CHECK_INTERRUPTED -> "Say checked, or not yet."
+                        ResumeAnswer.Question.CONTINUE_OR_NEW -> "Say continue, or new chat."
+                    })
                     return
                 }
             }
@@ -1257,6 +1263,14 @@ class MainActivity : Activity() {
         resumeQuestion = null; heldInstruction = null; renderQuestion()
     }
     private fun answerQuestion(answer: ResumeAnswer.Answer) {
+        if (resumeQuestion == ResumeAnswer.Question.CHECK_INTERRUPTED) {
+            if (answer != ResumeAnswer.Answer.CONTINUE) { dropQuestion(); respond("Your message is kept. Send it again once you've checked."); return }
+            if (busy) { showStatus("Wait for the current request to finish."); return }
+            val held = heldInstruction.orEmpty()
+            resumeQuestion = null; heldInstruction = null; renderQuestion()
+            setTranscript(held); store.draft = held; submit(heldRestart, interruptedTasks)
+            return
+        }
         val held = heldInstruction
         resumeQuestion = null; heldInstruction = null; renderQuestion()
         val chat = store.conversation
@@ -1277,7 +1291,7 @@ class MainActivity : Activity() {
             }
             ResumeAnswer.Answer.RECAP -> send("recap")
             ResumeAnswer.Answer.FRESH -> send("fresh")
-            ResumeAnswer.Answer.OTHER -> Unit
+            ResumeAnswer.Answer.LATER, ResumeAnswer.Answer.OTHER -> Unit
         }
     }
     /** After ten quiet minutes, opening Chintu asks whether to continue the current chat or start a new one. */
@@ -1421,8 +1435,17 @@ class MainActivity : Activity() {
                     computers.save(target); renderComputers(); secret.setText(""); dialog.dismiss()
                     if (enrollment.isEmpty()) connect(target, true)
                     else background("Pairing with ${target.name}…") { ticket ->
-                        val response = GatewayApi(target.url).call("POST", "/api/v1/pair", JSONObject()
-                            .put("enrollment_secret", enrollment).put("client_name", "Chintu Android").toString())
+                        val body = JSONObject().put("enrollment_secret", enrollment).put("client_name", "Chintu Android")
+                        // The credential this phone held before, even expired, keeps its chats and notes on the computer.
+                        val previous = runCatching { candidate.token() }.getOrNull()
+                        val pairing = GatewayApi(target.url)
+                        val response = try {
+                            pairing.call("POST", "/api/v1/pair", (previous?.let { JSONObject(body.toString()).put("previous_token", it) } ?: body).toString())
+                        } catch (e: ApiFailure) {
+                            // A gateway before API 1.2.0 refuses the extra field without using up the code.
+                            if (previous == null || e.status !in listOf(400, 422)) throw e
+                            pairing.call("POST", "/api/v1/pair", body.toString())
+                        }
                         candidate.paired(response.getString("client_id"), response.getString("token"))
                         val catalog = loadCatalog(candidate)
                         ui(ticket) { activate(target, candidate, catalog, true) }
@@ -2566,7 +2589,17 @@ class MainActivity : Activity() {
         openOverlay("Tools · $profileName", scroller)
     }
     /** [restart] answers a session_unavailable refusal: "recap" or "fresh" starts a new agent session in the same chat. */
-    private fun submit(restart: String? = null) {
+    private var heldRestart: String? = null
+    private var interruptedTasks = emptyList<String>()
+    private fun interruptedLine(tasks: List<JSONObject>): String {
+        val words = tasks.firstOrNull()?.text("instruction").orEmpty()
+        val folder = tasks.firstOrNull()?.text("folder").orEmpty().ifEmpty { "that folder" }
+        return (if (tasks.size > 1) "${tasks.size} tasks stopped midway, the first in $folder." else "A task in $folder stopped midway" +
+            (if (words.isEmpty()) "." else ": “${words.take(120)}”.")) +
+            " Check what it changed, then say checked to send your message."
+    }
+    /** [release] names interrupted tasks the owner has just checked, so their folder takes work again before this is sent. */
+    private fun submit(restart: String? = null, release: List<String> = emptyList()) {
         if (busy) { showStatus("Wait for the current request to finish."); reviewPending = true; return }
         val origin = store; val submission = guard; val destination = selectedComputer?.name ?: "computer"
         val registered = projects.getOrNull(project.selectedItemPosition - 1); val enabled = capabilities.getOrNull(provider.selectedItemPosition - 1)
@@ -2601,6 +2634,9 @@ class MainActivity : Activity() {
         }
         speech.cancelRecognition(); handler.removeCallbacks(listenAgain); origin.draft = text
         background("Sending to $destination…") { ticket ->
+            release.forEach { id ->
+                try { api(origin).call("POST", "/api/v1/tasks/$id/release") } catch (e: ApiFailure) { if (e.status != 404) throw e }
+            }
             // Every instruction is a turn of the current conversation, so the agent resumes the same session.
             val request = submission.prepare { key ->
                 val chat = ensureConversation(origin, choice ?: error("Choose a workspace, agent and permission profile in Settings first."))
@@ -2610,6 +2646,18 @@ class MainActivity : Activity() {
                     .put("conversation_id", chat.getString("conversation_id")).apply { restart?.let { put("restart", it) } }.toString() }
             val response = try { api(origin).call("POST", "/api/v1/tasks", request) } catch (e: ApiFailure) {
                 if (e.status in listOf(400, 413, 422, 501)) submission.rejected()
+                if (e.status == 409 && e.code == "workspace_interrupted") {
+                    // Nothing runs where a task stopped midway until the owner has looked: hold the words and ask.
+                    submission.rejected()
+                    val found = e.details.optJSONArray("tasks")?.let { list -> (0 until list.length()).map { list.getJSONObject(it) } }.orEmpty()
+                    ui(ticket) {
+                        if (transcript.text.toString().trim() == text) setTranscript("")
+                        origin.draft = transcript.text.toString()
+                        heldRestart = restart; interruptedTasks = found.map { it.getString("task_id") }
+                        ask(ResumeAnswer.Question.CHECK_INTERRUPTED, interruptedLine(found), text)
+                    }
+                    return@background
+                }
                 if (e.status == 409 && e.code == "session_unavailable") {
                     // The chat's agent session can't be resumed: hold the words and ask how to start the next session.
                     submission.rejected()

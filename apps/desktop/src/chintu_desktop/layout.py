@@ -224,6 +224,7 @@ class Layout:
         if not self.owns_config or self.config.exists():
             return False
         self.ensure_home()
+        default_workspace().mkdir(mode=0o700, exist_ok=True)
         text = json.dumps(default_config(self), indent=2) + "\n"
         fd = os.open(self.config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
@@ -240,6 +241,11 @@ class Layout:
                 "gateway_command": list(self.gateway_command)}
 
 
+def default_workspace():
+    """The folder a new install lets the agent work in: one of its own, not everything the owner has."""
+    return Path.home() / "chintu-work"
+
+
 def default_config(layout):
     """The operator config a fresh install starts with; must pass `chintu-gateway check-config`.
 
@@ -252,7 +258,7 @@ def default_config(layout):
         "database": DATABASE_RELATIVE,
         "queue_limit": 10,
         "token_ttl_days": 30,
-        "projects": [{"project_id": "home", "display_name": "Home folder", "path": str(Path.home()),
+        "projects": [{"project_id": "chintu-work", "display_name": "Chintu work", "path": str(default_workspace()),
                       "execution_profiles": ["inspect", "develop"]}],
         "runtimes": {
             "claude": {"enabled": False, "executable": "claude", "login_method": None, "evidence": None},

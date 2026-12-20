@@ -170,15 +170,15 @@ The wake word is recognised on the phone (Vosk, offline); no audio leaves the ph
 
 ### Permission profiles
 
-Each task runs under a permission profile that decides what the agent may do on the computer. The workspace is your home folder.
+Each task runs under a permission profile that decides what the agent may do on the computer. The workspace is one of the folders you chose during setup; a new install starts with `chintu-work` in your home folder.
 
 | Profile | What it can do | Available |
 | --- | --- | --- |
 | `inspect` (default) | Read and search files inside the workspace. Nothing is changed. | Always |
-| `develop` | Also create and edit files and run commands, confined to the workspace. | Always |
+| `develop` | Also create and edit files and run commands, in a sandbox: changes stay in the workspace and the internet is closed except for domains you list. | Always |
 | `desktop` (Full access) | Everything Claude Code can do on the whole computer, including connectors (mail, calendar, Slack), MCP servers and web search. | Only when allowed on that computer: **Allow Full access** in the tray, or `chintu-desktop full-access on` |
 
-`inspect` and `develop` allow only file tools (and commands in `develop`), so connectors, MCP servers and web tools are refused there. The confinement is enforced by a hook before every tool call; its exact guarantees and gaps are in [deploy/README.md](deploy/README.md#execution-profiles), which also explains [how to enable `desktop`](deploy/README.md#enabling-the-desktop-profile).
+`inspect` and `develop` allow only file tools (and commands in `develop`), so connectors, MCP servers and web tools are refused there. Keys, sign-ins and Chintu's own files stay closed even inside the workspace. A hook checks every tool call and commands run in the system's sandbox; the exact guarantees and gaps are in [deploy/README.md](deploy/README.md#execution-profiles), which also explains [how to enable `desktop`](deploy/README.md#enabling-the-desktop-profile).
 
 To switch: on the home screen tap the gear (⚙) to open Settings, open the permission profile dropdown and choose `develop`. The home screen then says "\<Computer\> is online in develop mode." The choice is per computer and remembered.
 
@@ -281,9 +281,9 @@ Uninstall the app. Then, on each computer you no longer want to reach from that 
 
 - The phone talks to a computer only over your tailnet through Tailscale Serve; the gateway binds to loopback and is never exposed to the internet.
 - The tray and local pages prove themselves to the gateway with a secret that is regenerated on every gateway start.
-- Each phone gets its own token, with an expiry (30 days by default) and revocation from the tray. Tasks are isolated per phone.
+- Each phone gets its own token, which expires after 30 days without use (you can change that), and revocation from the tray. Pairing the same phone again keeps its chats and notes. Tasks are isolated per phone.
 - Result notifications are private on the lock screen.
-- `inspect` and `develop` are confined to the workspace by a hook that checks every tool call.
+- `inspect` and `develop` are confined to the workspace by a hook that checks every tool call and, for commands, the operating system's sandbox.
 
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 

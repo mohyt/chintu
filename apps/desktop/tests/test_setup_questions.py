@@ -3,6 +3,7 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from chintu_desktop import full_access, setup_questions
 from chintu_desktop.layout import Layout, data_home
@@ -18,6 +19,9 @@ class SetupTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name).resolve()
         self.env = {"HOME": str(self.home)}
+        patcher = mock.patch.dict("os.environ", {"HOME": str(self.home)})   # the default work folder is made there
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.code = self.home / "Code Work"
         self.code.mkdir()
         self.said = []
@@ -66,6 +70,19 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(config["projects"][0]["execution_profiles"], ["inspect", "develop"])
         self.assertEqual(config["notes_dir"], "notes")
         self.assertFalse((self.home / ".config").exists())
+        load_config(layout.config, CONTRACT)
+
+    def test_a_new_install_gets_a_folder_of_its_own_and_no_internet(self):
+        layout = self.run_setup({})
+        config = json.loads(layout.config.read_text())
+        self.assertEqual([p["path"] for p in config["projects"]], [str(self.home / "chintu-work")])
+        self.assertTrue((self.home / "chintu-work").is_dir())
+        self.assertNotIn("allowed_domains", config["runtimes"]["claude-agent"])
+        self.run_setup({"Internet domains": ["not a domain", "github.com, *.npmjs.org"], "Folders the agent": str(self.home)})
+        config = json.loads(layout.config.read_text())
+        self.assertEqual(config["runtimes"]["claude-agent"]["allowed_domains"], ["github.com", "*.npmjs.org"])
+        self.assertIn("Not a domain: not a domain", self.said)
+        self.assertTrue(any("whole home folder" in line for line in self.said))
         load_config(layout.config, CONTRACT)
 
     def test_nothing_is_written_before_confirmation(self):

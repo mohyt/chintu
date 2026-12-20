@@ -16,7 +16,7 @@ All custom inbound access is through the private Tailscale endpoint. Bind the ga
 4. Ubuntu records the enrolled client and stores a verifier rather than logging the credential.
 5. The phone keeps its credential in platform-protected storage. Provider credentials remain off the phone.
 
-Enrollment secrets require expiry, attempt limits, and consumption after a successful exchange. Implemented: secrets expire (default five minutes), at most five are outstanding, pairing is limited to ten attempts per minute, and each phone credential expires after `token_ttl_days` (default 30). Tailscale restricts network reachability; application authorization identifies the client allowed to issue Chintu requests. A request body containing a client ID is not proof of identity, and each client sees only its own tasks, events and notes.
+Enrollment secrets require expiry, attempt limits, and consumption after a successful exchange. Implemented: secrets expire (default five minutes), at most five are outstanding, pairing is limited to ten attempts per minute, and each phone credential expires after `token_ttl_days` without use (default 30); use renews it, and a phone that pairs again with a fresh code and its old credential keeps its identity (D36). Tailscale restricts network reachability; application authorization identifies the client allowed to issue Chintu requests. A request body containing a client ID is not proof of identity, and each client sees only its own tasks, events and notes.
 
 The local setup surface (`/pair`, `/local/*`) is not reachable merely by being a local process or a web page the owner visits: it requires a loopback peer, no proxy headers, a loopback `Host`, no cross-origin browser markers, and a per-start secret from `local.secret` (mode 0600) presented as a header or, for the browser page, as the printed `pair-url` query. Any failure is one generic refusal.
 
@@ -36,7 +36,7 @@ V1 permission elevation uses an unlocked authenticated phone UI. Voice can resol
 
 Run Chintu as a normal Ubuntu user. Do not grant it root as a convenience. Provider processes inherit only needed credentials and tool configuration. A task selects a registered project and a tested permission profile.
 
-Path validation includes canonical resolution and an explicit policy for symlinks. The gateway's project allowlist does not, by itself, confine a subprocess that can access the rest of the user's files. For the `claude-agent` runtime, `inspect` and `develop` enforce the boundary with a PreToolUse hook that resolves symlinks and `..` before checking every file-tool path, denies unlisted tools, and (in `develop`) filters Bash command text; the filter is not a sandbox, as [deploy/README.md](../deploy/README.md#execution-profiles) spells out. The boundary was validated live: an `inspect` task asked to read `~/.ssh/config` was refused by the hook while a workspace listing succeeded. Repeat that out-of-scope read/write check after any runtime upgrade before claiming a profile is restricted.
+Path validation includes canonical resolution and an explicit policy for symlinks. The gateway's project allowlist does not, by itself, confine a subprocess that can access the rest of the user's files. For the `claude-agent` runtime, `inspect` and `develop` enforce the boundary with a PreToolUse hook that resolves symlinks and `..` before checking every file-tool path, denies unlisted tools, refuses protected places, and (in `develop`) filters Bash command text. Commands then run in Claude Code's operating-system sandbox, which is the real boundary for them (D37); what remains open is listed in [deploy/README.md](../deploy/README.md#execution-profiles). The boundary was validated live: an `inspect` task asked to read `~/.ssh/config` was refused by the hook while a workspace listing succeeded. Repeat that out-of-scope read/write check after any runtime upgrade before claiming a profile is restricted.
 
 If native runtime controls do not enforce the desired profile, use a dedicated execution identity or a tested container/sandbox with explicitly mounted workspaces. GUI access and credential stores require separate treatment in that environment. This is a release gate, not an assumed feature of setting a working directory.
 
@@ -68,7 +68,7 @@ Before dispatch, verify that the desktop, database, workspace, and selected runt
 | Agent authentication expired | Fail or block the affected run with a sign-in requirement; never expose credentials in the error |
 | Provider throttling | Bounded retry only where execution has not started or the provider supports safe retry; show the delay |
 | Gateway restart | Reconcile workers and attempts before dispatch; do not blindly rerun in-progress tasks |
-| Desktop reboot | Preserve history; mark uncertain attempts interrupted until reconciled |
+| Desktop reboot | Preserve history; mark uncertain attempts interrupted; the owner checks them from the phone or the tray (D35) |
 | Database/disk failure | Stop accepting new jobs before acknowledgment; preserve observable errors and avoid untracked execution |
 | Oversized output | Bound memory, preserve state events, store a bounded artifact or explicit truncation marker |
 | Cancellation timeout | Report cancelling/interrupted state; confirm process-group termination before claiming cancellation |

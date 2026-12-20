@@ -13,6 +13,7 @@ import types
 import unittest
 from pathlib import Path
 
+import isolated  # noqa: F401 - never the owner's home folder
 from chintu_desktop import app as desktop_app
 from chintu_desktop import full_access, local, status, tailscale
 from chintu_desktop.layout import Layout, default_config
@@ -356,6 +357,18 @@ class PairedPhonesTests(_AppCase):
             headers = gateway.requests[-1][2]
             self.assertEqual(headers["X-Chintu-Local"], "correct-secret")
             self.assertEqual(headers["Host"], "127.0.0.1:%d" % gateway.port)
+
+    def test_interrupted_work_is_released_after_the_owner_checked(self):
+        write_secret(self.repo, "correct-secret")
+        with FakeGateway(secret="correct-secret") as gateway:
+            self.app = self._make_app(port=gateway.port)
+            self._connected(self._clients())
+            self.assertFalse([text for text in _texts(self._menu()) if text.startswith("Interrupted")])
+            self.app.state = dataclasses.replace(self.app.state, interrupted=(("t1", "app"),))
+            _find(_find(self._menu(), "Interrupted work (1)").submenu, "app: I checked it, continue").click()
+            self._run_pending_threads()
+            self.assertEqual(gateway.paths("POST"), ["/local/interrupted/t1/release"])
+            self.assertIn("not run again", self.app.notice)
 
     def test_cancel_clears_the_pending_revoke(self):
         self._connected(self._clients())

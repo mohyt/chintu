@@ -68,7 +68,8 @@ say "(b) status: layout.kind == bundle, presence $(printf '%s\n' "$STATUS" | jso
 say "(c) gateway --help ok"
 
 # --- (d) generated config, bundled CLI, gateway up, local proof, pairing page ---------------------------
-CONFIG=$("$BIN" --home "$CHINTU_HOME" init)
+# A first config also makes the agent's work folder in the home folder: not the real one.
+CONFIG=$(HOME="$CHINTU_HOME" "$BIN" --home "$CHINTU_HOME" init)
 [ -f "$CONFIG" ] || fail "init did not create $CONFIG"
 CHECK=$("$BIN" gateway --config "$CONFIG" check-config)
 printf '%s\n' "$CHECK" | grep -q '"config_valid": true' || { printf '%s\n' "$CHECK"; fail "check-config rejected the generated config"; }
@@ -136,13 +137,14 @@ if [ -z "${CI:-}" ]; then
   [ -n "$TOKEN" ] || fail "no token in the pairing response"
   say "(e) paired as smoke-macos"
 
-  INSTRUCTION="List the files in my Documents folder and tell me how many there are"
+  printf 'one\n' > "$CHINTU_HOME/chintu-work/one.txt"
+  INSTRUCTION="List the files in this folder and tell me how many there are"
   SUBMIT=$(curl -s -X POST -H 'X-Chintu-Protocol: 1' -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d "{\"submission_key\":\"$(uuidgen | tr 'A-Z' 'a-z')\",\"project_id\":\"home\",\"provider\":\"claude-agent\",\"instruction\":\"$INSTRUCTION\",\"execution_profile\":\"inspect\"}" \
+    -d "{\"submission_key\":\"$(uuidgen | tr 'A-Z' 'a-z')\",\"project_id\":\"chintu-work\",\"provider\":\"claude-agent\",\"instruction\":\"$INSTRUCTION\",\"execution_profile\":\"inspect\"}" \
     "http://127.0.0.1:$PORT/api/v1/tasks")
   TASK_ID=$(printf '%s' "$SUBMIT" | json_get 'd["task"]["task_id"]') || { printf '%s\n' "$SUBMIT"; fail "task submission failed"; }
   [ -n "$TASK_ID" ] || { printf '%s\n' "$SUBMIT"; fail "task submission returned no task_id"; }
-  say "(e) submitted task $TASK_ID (project home, profile inspect)"
+  say "(e) submitted task $TASK_ID (project chintu-work, profile inspect)"
 
   STATE=""; CLI_SEEN=""; SNAPSHOT=""
   for _ in $(seq 1 100); do
