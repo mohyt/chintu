@@ -332,7 +332,8 @@ class ClaudeAgentAdapter:
         policy = PROFILE_POLICIES[execution_profile]
         if policy.tools is not None:
             missing = "" if self.sandbox or "Bash" not in policy.tools else (
-                " Commands are off because this computer has no sandbox for them; install bubblewrap and socat.")
+                " Commands are off because the sandbox for them does not work on this computer. On Ubuntu it needs bubblewrap, "
+                "socat and an AppArmor change; see deploy/README.md.")
             return tool_catalog("static", builtin_tools(self._profile_tools(policy)), reason=(
                 f"The {execution_profile} profile is confined to the working directory. MCP servers, connectors, "
                 "skills and web tools need the desktop profile." + missing))

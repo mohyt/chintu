@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import types
@@ -9,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from chintu_adapters import ClaudeAgentAdapter, TaskCommand
-from chintu_adapters.confinement import decide, guard_for, sandbox_settings
+from chintu_adapters.confinement import decide, guard_for, sandbox_available, sandbox_settings
 from chintu_adapters.agent_sdk import DEFAULT_MODEL, PROFILE_POLICIES, describe_tool_use, speech_summary
 
 import fake_agent_sdk as fake
@@ -125,6 +126,21 @@ class ClaudeAgentAdapterTests(unittest.IsolatedAsyncioTestCase):
         for profile in ("inspect", "develop"):
             self.assertNotIn("WebFetch", PROFILE_POLICIES[profile].tools)
             self.assertNotIn("WebSearch", PROFILE_POLICIES[profile].tools)
+
+    def test_the_linux_sandbox_is_tried_not_only_looked_up(self):
+        def found(tool):
+            return "/usr/bin/" + tool
+
+        def ending(code):
+            return lambda argv, **kwargs: types.SimpleNamespace(returncode=code)
+
+        def slow(argv, **kwargs):
+            raise subprocess.TimeoutExpired(argv, 10)
+        self.assertTrue(sandbox_available("darwin", lambda tool: None))
+        self.assertTrue(sandbox_available("linux", found, ending(0)))
+        self.assertFalse(sandbox_available("linux", found, ending(1)))
+        self.assertFalse(sandbox_available("linux", found, slow))
+        self.assertFalse(sandbox_available("linux", lambda tool: None if tool == "socat" else found(tool), ending(0)))
 
     def test_the_target_of_a_linked_secret_is_closed_too(self):
         target = self.root / "dotfiles/ssh"

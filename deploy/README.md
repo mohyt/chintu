@@ -85,6 +85,15 @@ no program can read the protected places, and the network is closed except for t
 ask to leave the sandbox. Without a sandbox on the computer, `develop` has no Bash, and the
 Tools sheet says why.
 
+**Ubuntu 24.04 and later** restrict user namespaces with AppArmor, and the profile Ubuntu ships
+for bubblewrap (`bwrap-userns-restrict`) refuses the inner namespace Claude's sandbox makes. The
+gateway tries the sandbox when it starts and offers no commands when it cannot work.
+`scripts/allow-claude-sandbox.sh`, run with `sudo`, replaces that profile with the one in
+[Claude Code's documentation](https://code.claude.com/docs/en/sandbox-troubleshooting) and tests
+the result; `--undo` restores Ubuntu's. The cost: any program on the computer can then use
+bubblewrap to make full user namespaces, which Ubuntu restricts to make kernel bugs harder to
+reach. Restart Chintu afterwards.
+
 A workspace's own `.claude` settings are not loaded for either profile, because they could
 open the sandbox; the agent is told to read `CLAUDE.md` or `AGENTS.md` instead.
 

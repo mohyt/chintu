@@ -33,6 +33,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -110,10 +111,22 @@ def _runs_later(candidate: Path) -> bool:
     return ".git" in parts or ".claude" in parts or parts[-1:] == (".mcp.json",)
 
 
-def sandbox_available(platform=None, which=shutil.which) -> bool:
-    """Claude Code's sandbox is built in on macOS and needs bubblewrap and socat on Linux."""
+def sandbox_available(platform=None, which=shutil.which, run=subprocess.run) -> bool:
+    """Whether Claude Code's sandbox can work here: built in on macOS, bubblewrap and socat on Linux.
+
+    Claude makes a second user namespace inside bubblewrap's. Ubuntu's AppArmor profile for bubblewrap
+    refuses that one, and then every command fails, so Linux is tried and not only looked up.
+    """
     platform = platform or sys.platform
-    return platform == "darwin" or (platform.startswith("linux") and bool(which("bwrap") and which("socat")))
+    if platform == "darwin":
+        return True
+    if not platform.startswith("linux") or not all(which(tool) for tool in ("bwrap", "socat", "unshare")):
+        return False
+    probe = ["bwrap", "--ro-bind", "/", "/", "--unshare-user", "--unshare-pid", "--proc", "/proc", "unshare", "-U", "-r", "true"]
+    try:
+        return run(probe, stdin=subprocess.DEVNULL, capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def sandbox_settings(guard: Guard, domains=()) -> dict:
