@@ -111,6 +111,8 @@ Manual alternative: download `Chintu-<version>-arm64.dmg` from [Releases](https:
    Run it in a real terminal: `sudo` has to ask for your password, which it cannot do over a non-interactive session. The installer verifies the package's SHA-256, installs the `.deb` with `apt`, creates the login item and starts the Chintu tray in the top bar.
 3. On GNOME the tray icon needs the AppIndicator extension. Ubuntu ships it enabled; on other GNOME setups see [Troubleshooting](#tray-icon-missing-on-gnome).
 
+**A computer nobody logs in to.** Without a desktop session there is no top bar, so the installer offers to run Chintu as a service instead (`--background` answers yes). The service starts with the computer, before anyone logs in, and does what the tray does: it runs the gateway and the Ataria engine, starts either again if it stops, and shares the gateway on your tailnet with Tailscale Serve. Pair a phone from a terminal with `chintu-desktop pair`, which prints the QR code. `chintu-desktop services` shows what runs. To set this up later: `chintu-desktop install-service --tailscale-serve`, then `sudo loginctl enable-linger $USER` once. Logging in to the desktop later is fine: the tray then only shows the service's state.
+
 `curl … | bash -s -- --version 0.6.0` pins a version and `--pre` installs the newest test release (see `--help` for the rest). Running the same command later upgrades Chintu in place: it stops the running tray and gateway, installs, and starts them again. On a first install it also offers to set up [Ataria](#ataria-daily-board). The `.deb` bundles wheels for the system Python 3.12, 3.13 and 3.14, so it installs on Ubuntu 24.04, Ubuntu 26.04 and Debian 13.
 
 <img src="docs/images/install/ubuntu-1-installer.png" width="700" alt="Terminal output of the one-line installer on Ubuntu: checksum verified, chintu-desktop 0.4.2 installed, login item created, Chintu running in the top panel">
@@ -139,19 +141,21 @@ On the phone:
   <img src="docs/images/install/phone-5-add-computer.png" width="240" alt="Add a computer form on the phone with name, voice aliases, address, enrollment secret and the Scan the QR code shown by the computer button">
 </p>
 
+Without a desktop, run `chintu-desktop pair` on that computer, in a terminal wide enough for the QR code, and scan it the same way.
+
 Pair each computer separately. After the first one, the other computers on your tailnet appear under "Also on your Tailscale network"; tap one to open its pairing form, then scan that computer's QR code. Switch between computers by voice, using their names or aliases: "Chintu, switch to my Mac" or "Chintu, connect me to Cobra".
 
 ## Using Chintu
 
 - Tap the mic and speak. Chintu sends the final transcript to the selected computer and speaks the reply. The orb shows what is happening: listening, thinking (while the computer works) and speaking.
-- **Chats remember.** Everything you say or type joins the current chat, and the agent keeps the context of that chat: follow-ups like "and the one before?" work. Tap the chat name under the computer selector (or hold the mic) to see the thread: every step the agent takes and its full reply stream in as it works. Type there, stop a running request, or tap a reply to hear it again.
-- **New chat** (＋ on the home screen or in the chat, or say "Chintu, new chat") starts a fresh session. Pick the folder the agent works in, the permission, the model and tags; say "Chintu, new chat in Downloads with sonnet" to choose by voice. **Continue a saved session** starts the chat from a copy of a Claude Code or Codex session saved in that folder. **Chats** lists earlier conversations on that computer and filters them by tag ("Chintu, tag this release", or **#** in the chat), and **Tools** shows the tools, MCP servers and skills the agent can use in the current chat.
+- **Chats remember.** Everything you say or type joins the current chat, and the agent keeps the context of that chat: follow-ups like "and the one before?" work. Tap **💬** beside the mic for your chats, listed like a messaging app with the newest first, and tap one to open it (hold 💬, or the mic, for the current chat). **‹** or the back gesture returns to the list and then to the home screen. In a chat, **🔊** mutes spoken replies (**🔇**) until you tap it again. Inside a chat you see the thread: every step the agent takes and its full reply stream in as it works. Type there, stop a running request, or tap a reply to hear it again.
+- **New chat** (＋ at the top of the chat list or in a chat, or say "Chintu, new chat") starts a fresh session. Pick the folder the agent works in, the permission, the model and tags; say "Chintu, new chat in Downloads with sonnet" to choose by voice. **Continue a saved session** starts the chat from a copy of a Claude Code or Codex session saved in that folder. **Chats** lists earlier conversations on that computer and filters them by tag ("Chintu, tag this release", or **#** in the chat), and **Tools** shows the tools, MCP servers and skills the agent can use in the current chat.
 - **Resuming safely.** After a quiet spell Chintu asks whether to continue the current chat or start a new one, and if the computer can't resume a chat's session it asks whether to start again with a recap of the chat or fresh. Answer by voice or with the buttons.
 - **Stop speaking** stops the audio only. The task on the computer keeps running.
 - **Notes** (✎ on the home screen, or "Chintu, new note called standup") dictate into a Markdown file on the computer, updated after every phrase. Say "finish note", or just "Chintu", or tap ✎ or the banner to save. Hold ✎ for your notes: tap one to continue it ("Chintu, continue note standup" also works) or hold it to move its file to the computer's Trash. Notes go to `00-Inbox/Notes` in your vault; change the folder from the notes list.
-- **Quiet mode** (Settings) mutes spoken output and queues instructions; read the results in **Activity** (☰ on the home screen).
-- **Automatic sending** is on by default. Turn it off in Settings to review each transcript before it is sent.
-- **Hands-free while the app is open** (Settings) keeps listening between turns while Chintu is in the foreground.
+- **Quiet mode** (System settings) mutes spoken output and queues instructions; read the results in the chat, or in **System settings → Activity log**.
+- **Automatic sending** is on by default. Turn it off in System settings to review each transcript before it is sent.
+- **Hands-free while the app is open** (System settings) keeps listening between turns while Chintu is in the foreground.
 
 ### Wake word: "Chintu"
 
@@ -180,7 +184,7 @@ Each task runs under a permission profile that decides what the agent may do on 
 
 `inspect` and `develop` allow only file tools (and commands in `develop`), so connectors, MCP servers and web tools are refused there. Keys, sign-ins and Chintu's own files stay closed even inside the workspace. A hook checks every tool call and commands run in the system's sandbox; the exact guarantees and gaps are in [deploy/README.md](deploy/README.md#execution-profiles), which also explains [how to enable `desktop`](deploy/README.md#enabling-the-desktop-profile).
 
-To switch: on the home screen tap the gear (⚙) to open Settings, open the permission profile dropdown and choose `develop`. The home screen then says "\<Computer\> is online in develop mode." The choice is per computer and remembered.
+To switch: on the home screen tap the gear (⚙) to open System settings, open the permission profile dropdown and choose `develop`. The home screen then says "\<Computer\> is online in develop mode." The choice is per computer and remembered.
 
 ## Ataria daily board
 
@@ -289,6 +293,7 @@ The tray's **Open daemon log** and **Open Chintu folder** open them, and `chintu
 
 ```sh
 chintu-desktop uninstall-autostart
+chintu-desktop uninstall-service   # only if Chintu ran in the background
 sudo apt purge chintu-desktop
 tailscale serve reset          # only if you enabled Serve
 ```
@@ -304,7 +309,7 @@ Your Chintu folder stays. Deleting it also deletes **your vault and voice notes*
 
 **Phone**
 
-Uninstall the app. Then, on each computer you no longer want to reach from that phone, revoke it from the tray: **Paired phones ▸ Revoke \<name\>…**, then confirm.
+Uninstall the app. Then, on each computer you no longer want to reach from that phone, revoke it from the tray: **Paired phones ▸ Revoke \<name\>…**, then confirm. Without a desktop: `chintu-desktop gateway revoke --client-id <id>`, with the id from `chintu-desktop status`.
 
 ## Security and privacy
 

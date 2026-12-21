@@ -17,6 +17,7 @@
 #   --no-ataria-runtime    Ataria runs on another computer; this one  CHINTU_ATARIA_RUNTIME=0
 #                          only shows its dashboard (no profile here)
 #   --no-start             install without starting the tray          CHINTU_NO_START=1
+#   --background / --no-background   Linux without a desktop: run as a service  CHINTU_BACKGROUND=1 / 0
 #   CHINTU_HOME            keep Chintu's settings, data and notes in this folder
 #   GITHUB_TOKEN           only needed while the repository is private
 #
@@ -39,6 +40,7 @@ Install or upgrade Chintu (and its Ataria daily board).
 
   install.sh [--version X.Y.Z[-rcN] | --pre | --file PATH] [--force]
              [--ataria | --no-ataria | --ataria-profile PATH | --no-ataria-runtime] [--no-setup] [--no-start]
+             [--background | --no-background]
 
   --version   install that release            --pre        newest release, test releases included
   --file      install a package you have      --force      reinstall the same version, or downgrade
@@ -47,6 +49,9 @@ Install or upgrade Chintu (and its Ataria daily board).
   --ataria-profile PATH   use an ataria.json you already have; no setup questions
   --no-ataria-runtime     Ataria runs on another computer: no profile here, just its dashboard
   --no-start  install without starting the tray
+  --background     Linux without a desktop session: run Chintu as a service that starts with the
+                   computer and shares it on your tailnet (asked when there is a terminal)
+  --no-background  do not ask; start Chintu at the next desktop login only
 USAGE
 }
 
@@ -236,6 +241,10 @@ package_from_file() {
 stop_running() {
   case "$OS" in
     Linux)
+      if background_service is-active; then
+        say "Stopping the Chintu background service"
+        systemctl --user stop chintu.service || true
+      fi
       if pgrep -u "$(id -u)" -f '^/opt/chintu/venv/bin/python3? /opt/chintu/venv/bin/chintu-(desktop|gateway)' > /dev/null 2>&1; then
         say "Stopping the running Chintu"
         pkill -u "$(id -u)" -f '^/opt/chintu/venv/bin/python3? /opt/chintu/venv/bin/chintu-(desktop|gateway)' || true
@@ -324,6 +333,45 @@ install_macos() {
   $sudo xattr -dr com.apple.quarantine /Applications/Chintu.app 2> /dev/null || true
 }
 
+# True when questions can be asked. /dev/tty exists without a terminal too (under `!` in an agent,
+# cron or CI), and only opening it tells.
+have_terminal() {
+  { : < /dev/tty > /dev/tty; } 2> /dev/null
+}
+
+# `background_service is-enabled|is-active`: the state of the service `chintu-desktop install-service` made.
+background_service() {
+  command -v systemctl > /dev/null 2>&1 && systemctl --user --quiet "$1" chintu.service 2> /dev/null
+}
+
+# No desktop session: run Chintu as a service instead, if the owner wants that.
+start_background() {
+  local want="${CHINTU_BACKGROUND:-}"
+  if [ -z "$want" ] && have_terminal; then
+    cat > /dev/tty <<'ASK'
+
+Nobody is logged in to a desktop here, so the tray cannot start. Chintu can run as a service
+instead: it starts with the computer, before anyone logs in (sudo turns that on), and shares
+the gateway on your tailnet with Tailscale Serve so your phone can reach it.
+ASK
+    printf 'Run Chintu in the background? (y/n) [y]: ' > /dev/tty
+    local answer=""
+    read -r answer < /dev/tty || true
+    case "$answer" in n|N|no|No) want=0 ;; *) want=1 ;; esac
+  fi
+  if [ "$want" != 1 ]; then
+    say "No desktop session found. Start it with: chintu-desktop run (it also starts at your next login), or without a desktop: chintu-desktop install-service --tailscale-serve"
+    return 0
+  fi
+  "$APP_BIN" install-service --tailscale-serve > /dev/null || { warn "the background service did not start; see: chintu-desktop install-service"; return 1; }
+  say "Chintu runs in the background (log: logs/background.log in the Chintu folder)"
+  if [ "$(loginctl show-user "$(id -un)" --property=Linger 2> /dev/null)" != "Linger=yes" ]; then
+    say "Letting Chintu start at boot without a login (sudo may ask for your password)"
+    sudo loginctl enable-linger "$(id -un)" || warn "it starts at your next login only; to change that: sudo loginctl enable-linger $(id -un)"
+  fi
+  say "Pair your phone with: chintu-desktop pair"
+}
+
 # Starts the tray in the desktop session, also when this script runs over SSH.
 start_tray() {
   [ "${CHINTU_NO_START:-0}" != 1 ] || { say "Not starting Chintu (--no-start)"; return 0; }
@@ -338,6 +386,9 @@ start_tray() {
       say "Chintu is running in the menu bar" ;;
     Linux)
       [ "$(id -u)" -ne 0 ] || return 0
+      if background_service is-enabled; then
+        systemctl --user restart chintu.service && say "Chintu runs in the background (chintu-desktop services shows it)"
+      fi
       local runtime
       runtime="/run/user/$(id -u)"
       if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && [ -S "$runtime/bus" ]; then
@@ -358,8 +409,8 @@ start_tray() {
           nohup chintu-desktop run > /dev/null 2>&1 &
         fi
         say "Chintu is running in the top panel"
-      else
-        say "No desktop session found. Start it with: chintu-desktop run (it also starts at your next login)"
+      elif ! background_service is-enabled; then
+        start_background
       fi ;;
   esac
 }
@@ -382,7 +433,7 @@ setup_chintu() {
   [ ! -f "$(chintu_file config/chintu.json gateway.local.json)" ] || return 0
   # Releases before 0.7.0-rc2 have no such command.
   "$APP_BIN" setup --help > /dev/null 2>&1 || return 0
-  if ! { : < /dev/tty; } 2> /dev/null; then
+  if ! have_terminal; then
     say "No terminal, so Chintu uses its default settings. Change them any time with: $APP_BIN setup"
     return 0
   fi
@@ -445,7 +496,7 @@ setup_ataria() {
   fi
   local want="${CHINTU_ATARIA:-}"
   if [ -z "$want" ]; then
-    if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+    if have_terminal; then
       cat > /dev/tty <<'ASK'
 
 Ataria builds a daily board from your mail, calendar, work and news, and shows it in the
@@ -469,7 +520,7 @@ ASK
     fi
   fi
   if [ "$want" = 1 ]; then
-    [ -r /dev/tty ] || die "Ataria setup asks questions, but there is no terminal; run: chintu-desktop ataria init"
+    have_terminal || die "Ataria setup asks questions, but there is no terminal; run: chintu-desktop ataria init"
     say "Setting up Ataria"
     "$cli" ataria init < /dev/tty > /dev/tty 2>&1 || warn "Ataria setup did not finish; run it again with: chintu-desktop ataria init"
   else
@@ -516,6 +567,8 @@ parse_args() {
       --ataria-profile=*) CHINTU_ATARIA_PROFILE="${1#*=}" ;;
       --no-ataria-runtime) CHINTU_ATARIA_RUNTIME=0 ;;
       --no-start) CHINTU_NO_START=1 ;;
+      --background) CHINTU_BACKGROUND=1 ;;
+      --no-background) CHINTU_BACKGROUND=0 ;;
       -h|--help) usage; exit 0 ;;
       *) die "unknown option: $1 (see --help)" ;;
     esac

@@ -32,7 +32,7 @@ scripts/package/build-apk.sh | build-dmg.sh | build-deb.sh
 ## Conventions
 
 - Python 3.12, standard library first, `unittest` for tests, no formatter or linter configured; keep modules small and functions pure where the tray or the gateway renders state from them.
-- Kotlin for Android with procedural Canvas drawing and no third-party UI libraries; keep dialogs as in-app sheets.
+- Kotlin for Android with procedural Canvas drawing and no third-party UI libraries; keep short questions as in-app sheets and full-screen views as in-app pages (`MainActivity.Page`) with ‹ and the back gesture (D43).
 - Every HTTP route must exist in `contracts/openapi.json` first; the gateway validates payloads against it and the checker runs in CI.
 - Documents follow the `NN-kebab-case.md` pattern with requirement IDs (`FR-01`, `NFR-01`) and decision IDs (`D1`); keep confirmed facts, proposals and measured evidence distinct. Record behaviour changes in the validation matrix of `docs/06-delivery-plan.md`.
 

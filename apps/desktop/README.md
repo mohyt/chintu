@@ -279,6 +279,23 @@ without `DISPLAY`/`WAYLAND_DISPLAY` it exits the same way instead of raising. Th
 [`chintu-desktop.desktop`](src/chintu_desktop/autostart/chintu-desktop.desktop) to
 `~/.config/autostart/`.
 
+## Without a desktop (Linux)
+
+`chintu-desktop background` ([`background.py`](src/chintu_desktop/background.py)) is the tray
+without its icon: the same `DesktopApp` code puts the folder in order, starts the Ataria engine
+and the gateway, applies a Full access switch, keeps `services/` current (as `background`) and
+stops both on SIGTERM. What the menu would show goes to its output, one line per change. A
+gateway or engine it started that stops by itself is started again after 5, 15, 60, then every
+300 seconds, back to 5 once it has run for 10 minutes. `--tailscale-serve` turns Serve on once
+the gateway answers, as the menu's Enable Tailscale Serve does.
+
+`install-service [--tailscale-serve]` writes `~/.config/systemd/user/chintu.service`
+(`KillMode=mixed`, so its own stop runs first; output appended to `logs/background.log`),
+enables and restarts it, and says when `sudo loginctl enable-linger $USER` is still needed for
+a start at boot. `uninstall-service` stops and removes it. `pair` prints the tray's pairing QR
+code in the terminal. A tray started later on the same computer finds the gateway running and
+only shows it.
+
 ## Configuration
 
 | Option | Default | Purpose |

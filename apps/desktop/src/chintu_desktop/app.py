@@ -73,6 +73,8 @@ def main_thread_caller():
 class DesktopApp:
     """Owns the tray icon, the gateway supervisor, the poller and the QR window process."""
 
+    ROLE = ("tray", "Chintu tray", "desktop.log")   # its record in services/: name, title, log
+
     def __init__(self, pystray, args, call_on_main=None):
         self.pystray = pystray
         self._call_on_main = call_on_main or main_thread_caller()
@@ -129,9 +131,10 @@ class DesktopApp:
                 except (OSError, ValueError):
                     config = {}
                 self._others = [services.check(entry) for entry in services.named(config)]
-            own = [{"name": "tray", "title": "Chintu tray", "managed_by": "chintu", "status": "stopped" if stopped else "running",
-                    "pid": None if stopped else os.getpid(), "started_at": None if stopped else self.register.started("tray", os.getpid()),
-                    "log": str(self.layout.logs / "desktop.log")}]
+            name, title, log = self.ROLE
+            own = [{"name": name, "title": title, "managed_by": "chintu", "status": "stopped" if stopped else "running",
+                    "pid": None if stopped else os.getpid(), "started_at": None if stopped else self.register.started(name, os.getpid()),
+                    "log": str(self.layout.logs / log)}]
             for name, title, child, port, answers, uses in (
                     ("gateway", "Chintu gateway", self.supervisor, self.port, state.daemon_running, True),
                     ("ataria", "Ataria engine", self.engine, None, None, self.engine.enabled())):
@@ -605,6 +608,9 @@ class DesktopApp:
         """
         if self.layout.kind == "repo" or getattr(self, "no_daemon", False):
             return False
+        return self._start_both()
+
+    def _start_both(self):
         try:
             self.layout.migrate()      # before either program opens its files
         except OSError as error:
@@ -685,9 +691,19 @@ def build_parser():
                                      "then print the config path (no tray)"),
                             ("setup", "ask for the Chintu folder, vault, notes, agent folders and permissions, "
                                       "then write them (no tray)"),
+                            ("pair", "print a one-time QR code that pairs a phone, in the terminal (no window)"),
+                            ("uninstall-service", "stop and remove the background service (Linux)"),
                             ("install-autostart", "install the login item for this user"),
                             ("uninstall-autostart", "remove the login item for this user")):
         _shared_options(commands.add_parser(name, help=help_text), {})
+    for name, help_text in (("background", "run the gateway and the Ataria engine without the tray, for a computer "
+                                           "nobody logs in to; stops on SIGTERM"),
+                            ("install-service", "run `background` as a systemd user service now and at every boot (Linux)")):
+        command = commands.add_parser(name, help=help_text)
+        command.add_argument("--tailscale-serve", action="store_true",
+                             help="also share the gateway on your tailnet with Tailscale Serve, as the tray's "
+                                  "Enable Tailscale Serve does")
+        _shared_options(command, {})
     listing = commands.add_parser("services", help="list what runs for Chintu on this computer, as recorded in "
                                                    "services/ in the Chintu folder")
     listing.add_argument("--json", action="store_true", help="print the records as JSON")
@@ -904,6 +920,22 @@ def main(argv=None):
             return 1
         print(value["payload"])
         return 0
+    if command in ("background", "install-service", "uninstall-service", "pair"):
+        from . import background
+        if command == "pair":
+            return background.pair(args.port, args.layout)
+        if command == "uninstall-service":
+            return background.uninstall_service()
+        if not args.layout.owns_config:
+            print("chintu-desktop: a checkout's own var/ is for development; give --home or CHINTU_HOME.",
+                  file=sys.stderr)
+            return 2
+        if command == "install-service":
+            return background.install_service(args.layout, serve=args.tailscale_serve)
+        if explicit_port is None:
+            args.port, args.port_notice = daemon.relocate_if_taken(
+                args.layout, args.port, lambda port: _is_our_gateway(args.layout, port))
+        return background.Background(args, serve=args.tailscale_serve).run()
     if command == "install-autostart":
         target, hint = autostart.install(args.layout)
         print("Installed %s\n%s" % (target, hint))

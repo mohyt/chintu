@@ -4,8 +4,9 @@ The dashboard is the engine's own web page. A browser cannot send the phone's be
 paired device (or the tray, with the local proof) first asks for a one-time link:
 
   POST /api/v1/ataria/link    -> {"path": "/ataria/open?code=...", "expires_in": 60}
-  GET  /ataria/open?code=...  -> sets an HttpOnly, SameSite=Strict session cookie, redirects to /ataria/
+  GET  /ataria/open?code=...  -> sets an HttpOnly, SameSite=Strict session cookie and moves on to /ataria/ from its own page
   ANY  /ataria/<path>         -> with that cookie, passed to the engine's web root on loopback
+  GET  /ataria/manifest.webmanifest, /ataria/icon.svg -> without it too, so the browser can install the app
 
 The code works once, for 60 seconds. A session lasts 12 hours, lives only in this process (a
 restart signs everyone out), and ends at once when the device that opened it is revoked. Writes
@@ -29,11 +30,20 @@ SESSION_SECONDS = 12 * 3600
 MAX_SESSIONS = 64
 MAX_PAGE = 16 * 1024 * 1024
 COOKIE = "chintu_ataria"
+# What a browser needs to offer "Install app". It fetches these without the session cookie, so they are
+# served to anyone who can reach the gateway; both are the same for every owner.
+PUBLIC = frozenset({"manifest.webmanifest", "icon.svg"})
 LOCAL = "local"
 SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._=+-]{0,200}$")
 TYPES = ("text/html", "text/css", "text/javascript", "application/javascript", "application/json",
          "application/manifest+json", "text/markdown", "text/plain", "image/svg+xml", "image/png",
          "image/jpeg", "image/webp")
+# What /ataria/open answers: no script (the policy below allows none inline), a refresh and a link.
+ONWARD_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Ataria</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="0; url=/ataria/">
+</head><body><p><a href="/ataria/">Open the Ataria dashboard</a></p></body></html>
+"""
+
 HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",

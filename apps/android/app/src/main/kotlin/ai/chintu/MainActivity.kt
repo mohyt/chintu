@@ -99,6 +99,20 @@ class MainActivity : Activity() {
     private fun activityStore() = ActivityStore(this, store.gateway)
     /** Voice output is allowed unless the owner muted replies or switched on quiet mode. */
     private fun speakingAllowed() = ::quiet.isInitialized && autoSpeech.isChecked && !quiet.isChecked
+    /** The chat's 🔊/🔇: the same setting as "Read replies aloud"; muting also stops what is being said. */
+    private fun setMuted(muted: Boolean) {
+        if (autoSpeech.isChecked == muted) autoSpeech.isChecked = !muted
+        if (muted && ::speech.isInitialized && speech.isSpeaking) speech.stopSpeaking()
+        preferences.edit().putBoolean("auto_speech", !muted).apply()
+        updateMuteButton()
+        showStatus(if (muted) "Muted. Replies appear in the chat only." else "Replies are read aloud again.")
+    }
+    private fun updateMuteButton() {
+        if (!::muteButton.isInitialized || !::autoSpeech.isInitialized) return
+        val muted = !autoSpeech.isChecked
+        muteButton.text = if (muted) "🔇" else "🔊"
+        muteButton.contentDescription = if (muted) "Replies are muted. Tap to read them aloud" else "Replies are read aloud. Tap to mute"
+    }
     private var city: String? = null
     private var greeted = false
     private var suggestionIndex = 0
@@ -119,11 +133,7 @@ class MainActivity : Activity() {
         override fun run() {
             if (!foreground) return
             if (avatar.phase == VoicePhase.IDLE && !busy && !noteMode) {
-                suggestionIndex = (suggestionIndex + 1) % suggestions.size
-                phaseLabel.animate().alpha(0f).setDuration(160).withEndAction {
-                    if (avatar.phase == VoicePhase.IDLE) phaseLabel.text = currentSuggestion()
-                    phaseLabel.animate().alpha(1f).setDuration(220).start()
-                }.start()
+                suggestionIndex = (suggestionIndex + 1) % suggestions.size     // only the spoken greeting uses it
             }
             handler.postDelayed(this, 7000)
         }
@@ -144,6 +154,7 @@ class MainActivity : Activity() {
     private lateinit var autoSend: Switch
     private lateinit var online: Switch
     private lateinit var autoSpeech: Switch
+    private lateinit var muteButton: Button
     private lateinit var audioList: LinearLayout
     private lateinit var computerList: LinearLayout
     private lateinit var discoveryList: LinearLayout
@@ -284,22 +295,94 @@ class MainActivity : Activity() {
         parent.addView(this, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
     }
     /** App-styled bottom sheet: dark rounded panel, bold title, × close. Caller shows it. */
-    private fun bottomSheet(title: String, body: View, tall: Boolean = false, onDismiss: () -> Unit = {}): android.app.Dialog {
-        val panel = column().apply { background = shape(base, 28) }
-        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(20), dp(10), dp(12), dp(4)) }
+    /**
+     * A screen of its own inside this window, opened over the one before it, as in a messaging app.
+     * It behaves like a Dialog (show, dismiss, isShowing, a dismiss listener), so every caller stays
+     * the same; ‹ or the system back gesture returns to the screen below. Being part of the activity's
+     * window, it gets the keyboard's insets, which an Android 15 dialog no longer does.
+     */
+    inner class Page : android.app.Dialog(this@MainActivity) {
+        private var content: View? = null
+        private var dismissed: android.content.DialogInterface.OnDismissListener? = null
+        private var open = false
+        /** What ‹ and the back gesture do; closing the page by default. */
+        var onBack: () -> Unit = { dismiss() }
+        override fun setContentView(view: View) { content = view }
+        override fun setOnDismissListener(listener: android.content.DialogInterface.OnDismissListener?) { dismissed = listener }
+        override fun isShowing() = open
+        override fun show() {
+            val view = content ?: return
+            if (open) return
+            (view.parent as? ViewGroup)?.removeView(view)
+            open = true; pageStack.add(this); hideKeyboard()
+            host.addView(view, FrameLayout.LayoutParams(-1, -1))
+            view.requestApplyInsets()
+            view.translationX = host.width.toFloat()
+            view.animate().translationX(0f).setDuration(180).withEndAction { showTopPage() }.start()
+        }
+        override fun dismiss() {
+            val view = content ?: return
+            if (!open) return
+            open = false; pageStack.remove(this); hideKeyboard(); showTopPage()
+            view.animate().translationX(host.width.toFloat()).setDuration(160).withEndAction { host.removeView(view) }.start()
+            dismissed?.onDismiss(this)
+        }
+    }
+    private val pageStack = mutableListOf<Page>()
+    private lateinit var host: FrameLayout
+    /** Only the top screen is shown; the ones below wait, the home screen at the bottom. */
+    private fun showTopPage() {
+        if (!::host.isInitialized) return
+        val top = pageStack.lastOrNull()
+        for (index in 0 until host.childCount) {
+            val child = host.getChildAt(index)
+            child.visibility = if (top == null && index == 0 || child.tag === top) View.VISIBLE else View.INVISIBLE
+        }
+    }
+    private fun hideKeyboard() {
+        if (!::host.isInitialized) return
+        (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(host.windowToken, 0)
+    }
+    @Deprecated("Also handles the back gesture on Android 12 and later without predictive back.")
+    override fun onBackPressed() {
+        val top = pageStack.lastOrNull()
+        if (top != null) top.onBack() else @Suppress("DEPRECATION") super.onBackPressed()
+    }
+    /**
+     * Full-screen pages for anything tall or with text to type (`page`), small bottom sheets for questions.
+     * Both lift their content above the keyboard and the navigation bar.
+     */
+    private fun bottomSheet(title: String, body: View, tall: Boolean = false, page: Boolean = tall, onDismiss: () -> Unit = {}): android.app.Dialog {
+        val panel = column().apply { background = if (page) android.graphics.drawable.ColorDrawable(base) else shape(base, 28) }
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(if (page) 8 else 20), dp(10), dp(12), dp(4)) }
         panel.addView(header)
-        header.addView(TextView(this).apply { text = title; textSize = 20f; setTextColor(ink); typeface = Typeface.DEFAULT_BOLD },
-            LinearLayout.LayoutParams(0, -2, 1f))
-        val dialog = android.app.Dialog(this)
-        header.addView(Button(this).apply {
+        val dialog = if (page) Page() else android.app.Dialog(this)
+        if (page) header.addView(Button(this).apply {
+            text = "‹"; textSize = 30f; contentDescription = "Back"; setTextColor(ink); background = shape(base)
+            setPadding(0, 0, 0, dp(4)); minWidth = 0; minimumWidth = 0; setOnClickListener { (dialog as Page).onBack() }
+        }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(4) })
+        header.addView(TextView(this).apply { text = title; textSize = 20f; setTextColor(ink); typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, -2, 1f))
+        if (!page) header.addView(Button(this).apply {
             text = "×"; textSize = 28f; contentDescription = "Close $title"; setTextColor(muted); background = shape(base)
             setPadding(0, 0, 0, 0); setOnClickListener { dialog.dismiss() }
         }, LinearLayout.LayoutParams(dp(48), dp(48)))
         val banner = noteBanner(panel)
         panel.addView(body, LinearLayout.LayoutParams(-1, if (tall) 0 else -2, if (tall) 1f else 0f))
+        panel.tag = dialog
         dialog.setContentView(panel)
         dialog.setOnDismissListener { noteBanners.remove(banner); onDismiss() }
+        // Edge to edge: the panel keeps clear of the status bar (a page), the keyboard and the navigation bar.
+        val top = panel.paddingTop; val bottom = panel.paddingBottom
+        panel.setOnApplyWindowInsetsListener { view, insets ->
+            val ime = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
+            val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
+            view.setPadding(bars.left, top + if (page) bars.top else 0, bars.right, bottom + maxOf(ime, bars.bottom))
+            insets
+        }
+        if (page) return dialog
         dialog.window?.apply {
+            setDecorFitsSystemWindows(false)
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
             setGravity(Gravity.BOTTOM)
             setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -376,17 +459,20 @@ class MainActivity : Activity() {
         greetingLabel = TextView(this).apply {
             text = greetingText(); textSize = 15f; setTextColor(muted); gravity = Gravity.CENTER
         }
-        header.addView(greetingLabel, FrameLayout.LayoutParams(-1, -1).apply { marginStart = dp(48); marginEnd = dp(48) })
-        activityButton = Button(this).apply {
-            text = "☰"; textSize = 22f; setTextColor(muted); background = shape(base, 24)
-            setPadding(0, 0, 0, 0); minWidth = 0; minimumWidth = 0
-            contentDescription = "Activity"; setOnClickListener { showActivity() }
+        greetingLabel.maxLines = 1; greetingLabel.ellipsize = android.text.TextUtils.TruncateAt.END
+        header.addView(greetingLabel, FrameLayout.LayoutParams(-1, -1).apply { marginStart = dp(96); marginEnd = dp(96) })
+        audioButton = ImageButton(this).apply {
+            setImageResource(android.R.drawable.ic_lock_silent_mode_off)
+            imageTintList = android.content.res.ColorStateList.valueOf(muted)
+            background = shape(base, 24); setPadding(dp(12), dp(12), dp(12), dp(12))
+            contentDescription = "Switch audio device"
+            setOnClickListener { showAudioPicker() }
         }
-        header.addView(activityButton, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.START or Gravity.CENTER_VERTICAL))
+        header.addView(audioButton, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.START or Gravity.CENTER_VERTICAL))
         val settingsButton = Button(this).apply {
             text = "⚙"; textSize = 24f; setTextColor(muted); background = shape(base, 24)
             setPadding(0, 0, 0, 0); minWidth = 0; minimumWidth = 0
-            contentDescription = "Settings"; setOnClickListener { showPage(2) }
+            contentDescription = "System settings"; setOnClickListener { showPage(2) }
         }
         header.addView(settingsButton, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL))
         todayButton = Button(this).apply {
@@ -396,7 +482,8 @@ class MainActivity : Activity() {
         }
         header.addView(todayButton, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(48) })
         noteBanner(root)
-        phaseLabel = label(root, currentSuggestion(), 23f, ink, true).apply { gravity = Gravity.CENTER; maxLines = 2; minHeight = dp(76) }
+        // Says what is happening (listening, working, speaking); nothing at all while idle.
+        phaseLabel = label(root, "", 23f, ink, true).apply { gravity = Gravity.CENTER; maxLines = 2; minHeight = dp(76); visibility = View.GONE }
         val stage = FrameLayout(this).apply { minimumHeight = dp(160) }
         root.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
         avatar = ChintuAvatar(this).apply { isFocusable = true; setOnClickListener { mic.performClick() } }
@@ -405,7 +492,8 @@ class MainActivity : Activity() {
         orbBadge = TextView(this).apply {
             textSize = 13f; setTextColor(base); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             background = shape(accent, 16); setPadding(dp(12), dp(6), dp(12), dp(6)); visibility = View.GONE
-            contentDescription = "New results. Open activity"; setOnClickListener { showActivity() }
+            contentDescription = "New results. Open the chat"
+            setOnClickListener { if (store.gateway.isNotBlank()) { activityStore().markAllSeen(); updateActivityBadge() }; showConversation() }
         }
         stage.addView(orbBadge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { topMargin = dp(8); marginEnd = dp(8) })
         label(root, "CHINTU", 20f, ink).apply {
@@ -425,16 +513,13 @@ class MainActivity : Activity() {
             setOnClickListener { showPage(1) }; isFocusable = true; contentDescription = "Choose execution computer"
         }
         questionBar(root)
-        // Voice and chat share one conversation: this row names it and starts a fresh one (a new agent session).
-        val chatRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        root.addView(chatRow, LinearLayout.LayoutParams(-1, dp(44)))
+        // Voice and chat share one conversation. Its name is kept here, but the home screen shows only the
+        // 💬 button, which lists every chat like a messaging app.
         chatLabel = TextView(this).apply {
             text = "💬  New chat  ›"; textSize = 13f; setTextColor(muted); gravity = Gravity.CENTER; maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END; isFocusable = true; minHeight = dp(44)
             contentDescription = "Open the current chat"; setOnClickListener { showConversation() }
         }
-        chatRow.addView(chatLabel, LinearLayout.LayoutParams(0, -2, 1f))
-        chatRow.addView(pill("＋ New chat", "Start a new chat with a fresh session") { showNewChat() }, LinearLayout.LayoutParams(-2, dp(40)))
         val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         root.addView(controls, LinearLayout.LayoutParams(-1, dp(76)))
         val keyboard = Button(this).apply {
@@ -473,14 +558,15 @@ class MainActivity : Activity() {
         mic.setOnLongClickListener { showConversation(); true }
         controls.addView(slot(noteButton), LinearLayout.LayoutParams(0, dp(72), 1f))
         controls.addView(mic, LinearLayout.LayoutParams(dp(72), dp(72)))
-        audioButton = ImageButton(this).apply {
-            setImageResource(android.R.drawable.ic_lock_silent_mode_off)
-            imageTintList = android.content.res.ColorStateList.valueOf(muted)
-            background = shape(base, 26); setPadding(dp(13), dp(13), dp(13), dp(13))
-            contentDescription = "Switch audio device"
-            setOnClickListener { showAudioPicker() }
+        // Chats sit beside the mic and look like it: tap for the list of chats, hold for the current one.
+        val chatsButton = Button(this).apply {
+            text = "💬"; textSize = 22f; setTextColor(ink); background = shape(surface, 28, Color.rgb(72, 48, 109))
+            setPadding(0, 0, 0, 0); minWidth = 0; minimumWidth = 0
+            contentDescription = "Chats. Hold to open the current chat"
+            setOnClickListener { showChats() }
+            setOnLongClickListener { showConversation(); true }
         }
-        controls.addView(slot(audioButton), LinearLayout.LayoutParams(0, dp(72), 1f))
+        controls.addView(slot(chatsButton), LinearLayout.LayoutParams(0, dp(72), 1f))
         gap(root, 8)
         // Configuration and conversation remain detached until a sheet is requested.
         val chat = column().apply { setPadding(dp(16), 0, dp(16), dp(12)) }
@@ -492,9 +578,10 @@ class MainActivity : Activity() {
         chatTitle = label(titles, "New chat", 17f, ink, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
         chatSubtitle = label(titles, "", 12f, muted).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
         chatHeader.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+        muteButton = pill("🔊", "Replies are read aloud. Tap to mute") { setMuted(autoSpeech.isChecked) }
+        chatHeader.addView(muteButton, LinearLayout.LayoutParams(-2, dp(40)).apply { marginEnd = dp(6) })
         chatHeader.addView(pill("#", "Tag this chat") { showTagChat() }, LinearLayout.LayoutParams(-2, dp(40)).apply { marginEnd = dp(6) })
         chatHeader.addView(pill("Tools", "Tools the agent can use") { showTools() }, LinearLayout.LayoutParams(-2, dp(40)))
-        chatHeader.addView(pill("Chats", "All chats on this computer") { showChats() }, LinearLayout.LayoutParams(-2, dp(40)).apply { marginStart = dp(6) })
         chatHeader.addView(pill("＋", "Start a new chat") { showNewChat() }, LinearLayout.LayoutParams(-2, dp(40)).apply { marginStart = dp(6) })
         output = label(chat, "", 13f, muted).apply { maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(0, dp(6), 0, dp(6)) }
         chatScroll = ScrollView(this).apply { isFillViewport = true; clipToPadding = false }
@@ -546,7 +633,10 @@ class MainActivity : Activity() {
         button(audioCard, "Switch audio device") { showAudioPicker() }; gap(audioCard, 8)
         button(audioCard, "Bluetooth settings") { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
         val settings = column(pages[2], 20)
-        button(settings, "Computers & audio  ›") { showPage(1) }; gap(settings, 16)
+        button(settings, "Computers & audio  ›") { showPage(1) }; gap(settings, 8)
+        // Every result, to look back at; the current ones are read in the chat.
+        activityButton = button(settings, "Activity log  ›") { showActivity() }.apply { contentDescription = "Activity log" }
+        gap(settings, 16)
         val voice = card(settings)
         label(voice, "Conversation", 20f, ink, true)
         handsFree = toggle(voice, "Hands-free while the app is open")
@@ -564,8 +654,9 @@ class MainActivity : Activity() {
             else { preferences.edit().putBoolean(WakeWordService.PREF_ENABLED, false).apply(); WakeWordService.stop(this) }
         }
         autoSpeech = toggle(voice, "Read replies aloud", preferences.getBoolean("auto_speech", true))
+        autoSpeech.setOnCheckedChangeListener { _, _ -> updateMuteButton() }; updateMuteButton()
         autoSend = toggle(voice, "Send voice instructions automatically", preferences.getBoolean("auto_send", true))
-        quiet = toggle(voice, "Quiet mode · queue silently, read results in Activity", preferences.getBoolean("quiet", false))
+        quiet = toggle(voice, "Quiet mode · queue silently, read results in the Activity log", preferences.getBoolean("quiet", false))
         label(voice, "Off means you review your words in the conversation sheet before each send. Hands-free stops when you leave the app.", 12f, muted)
         gap(voice)
         language = field(voice, "Speech language · en-IN", preferences.getString("language", java.util.Locale.getDefault().toLanguageTag()).orEmpty(), true)
@@ -609,7 +700,9 @@ class MainActivity : Activity() {
         gap(settings, 8)
         button(settings, "Open-source licences") { showLicences() }
         gap(settings, 16)
-        setContentView(root)
+        host = FrameLayout(this).apply { setBackgroundColor(base) }
+        host.addView(root, FrameLayout.LayoutParams(-1, -1))
+        setContentView(host)
     }
     private fun dismissSheet() { sheet?.dismiss() }
     private fun showConversation() {
@@ -752,7 +845,7 @@ class MainActivity : Activity() {
         val home = current.text("home").trimEnd('/')
         val folder = field(body, "Notes folder, e.g. Documents/notes", current.text("path").removePrefix("$home/"), true)
         gap(body)
-        val dialog = bottomSheet("Notes folder", body)
+        val dialog = bottomSheet("Notes folder", body, page = true)
         button(body, "Save", true) {
             val value = folder.text.toString().trim().trim('/')
             if (value.isEmpty()) { showStatus("Name a folder inside your home folder."); return@button }
@@ -841,7 +934,7 @@ class MainActivity : Activity() {
         if (!::activityButton.isInitialized) return
         val unseen = if (store.gateway.isBlank()) 0 else activityStore().unseen()
         activityButton.setTextColor(if (unseen > 0) accent else muted)
-        activityButton.contentDescription = if (unseen > 0) "Activity, $unseen new results" else "Activity"
+        activityButton.contentDescription = if (unseen > 0) "Activity log, $unseen new results" else "Activity log"
         if (::orbBadge.isInitialized) {
             orbBadge.text = if (unseen == 1) "1 new result" else "$unseen new results"
             if (unseen > 0 && orbBadge.visibility != View.VISIBLE) {
@@ -851,7 +944,7 @@ class MainActivity : Activity() {
     }
     private fun showActivity() {
         olderEntries.clear(); olderCursor = null; olderExhausted = false
-        renderActivity(); openSheet(3, "Activity")
+        renderActivity(); openSheet(3, "Activity log")
         if (store.gateway.isNotBlank()) { activityStore().markAllSeen(); updateActivityBadge() }
     }
     private fun timeAgo(stamp: Long): String {
@@ -909,7 +1002,7 @@ class MainActivity : Activity() {
     }
     private fun showPage(index: Int) {
         if (index == 0) dismissSheet()
-        else openSheet(index, if (index == 1) "Computers & audio" else "Settings")
+        else openSheet(index, if (index == 1) "Computers & audio" else "System settings")
         if (index == 1) autoDiscover()
     }
     private fun openSheet(index: Int, title: String) {
@@ -926,6 +1019,8 @@ class MainActivity : Activity() {
                 sheet = null; chatOpen = false; inDialog = audioPicker?.isShowing == true || overlay?.isShowing == true; scheduleListening()
             }
         }
+        // Back from a chat goes to the list of chats, as in a messaging app; from there to the home screen.
+        if (index == 0) (dialog as? Page)?.onBack = { dialog.dismiss(); if (overlay?.isShowing != true) showChats() }
         sheet = dialog
         showSheet(dialog, tall = true)
     }
@@ -941,7 +1036,7 @@ class MainActivity : Activity() {
         avatar.phase = phase
         phaseLabel.alpha = 1f
         phaseLabel.text = when (phase) {
-            VoicePhase.IDLE -> currentSuggestion(); VoicePhase.LISTENING -> "I'm listening…"
+            VoicePhase.IDLE -> ""; VoicePhase.LISTENING -> "I'm listening…"
             VoicePhase.THINKING -> if (working) "${selectedComputer?.name ?: "Your computer"} is working on it…" else "One moment…"
             VoicePhase.SPEAKING -> "Here's what I found"
         }
@@ -963,8 +1058,8 @@ class MainActivity : Activity() {
             listening -> "Finish speaking"; speaking -> "Stop speaking"; else -> "Tap to speak"
         }
         if (noteMode && phase != VoicePhase.SPEAKING) phaseLabel.text = "Taking a note · tap ✎ when you're done"
+        phaseLabel.visibility = if (phaseLabel.text.isEmpty()) View.GONE else View.VISIBLE
     }
-    private fun currentSuggestion(): String = "Try: “${suggestions[suggestionIndex]}”"
     private fun greetingWord(): String = when (java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) {
         in 5..11 -> "Good morning"; in 12..16 -> "Good afternoon"; in 17..21 -> "Good evening"; else -> "Still up?"
     }
@@ -1343,7 +1438,7 @@ class MainActivity : Activity() {
         "No computer, no magic. Pair your Mac or your Ubuntu box and try that again.",
     )
     private fun sleepingLine(): String = sleepingLines.random()
-    private fun respond(text: String) { output.text = text; lastReply = text; showStatus(text); if (!::quiet.isInitialized || !quiet.isChecked) speak(text) }
+    private fun respond(text: String) { output.text = text; lastReply = text; showStatus(text); if (!::quiet.isInitialized || speakingAllowed()) speak(text) }
     private fun speak(text: String) {
         if (text.isBlank()) { showStatus("There's nothing to read yet."); return }
         handler.removeCallbacks(listenAgain)
@@ -1410,7 +1505,7 @@ class MainActivity : Activity() {
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         body.addView(actions, LinearLayout.LayoutParams(-1, -2))
         val scroller = ScrollView(this).apply { isFillViewport = false; addView(body) }
-        val dialog = bottomSheet(if (existing == null) "Add a computer" else existing.name, scroller) {
+        val dialog = bottomSheet(if (existing == null) "Add a computer" else existing.name, scroller, page = true) {
             inDialog = sheet?.isShowing == true && !chatOpen; scheduleListening()
         }
         if (existing != null) {
@@ -2099,7 +2194,10 @@ class MainActivity : Activity() {
                 if (tags != null) knownTags = tags
                 val scroller = ScrollView(this); val body = column(scroller, 20)
                 lateinit var dialog: android.app.Dialog
-                button(body, "＋ New chat", true) { dialog.dismiss(); showNewChat() }; gap(body)
+                body.addView(chatRow("＋", "New chat", null, "A fresh agent session in a folder you pick", false, false) {
+                    dialog.dismiss(); showNewChat()
+                }, LinearLayout.LayoutParams(-1, -2))
+                gap(body, 8)
                 if (knownTags.isNotEmpty()) {
                     val strip = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
                     val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -2114,28 +2212,54 @@ class MainActivity : Activity() {
                 val current = origin.conversation?.optString("conversation_id")
                 rows.forEach { value ->
                     val mine = value.getString("conversation_id") == current
-                    val row = column(padding = 14).apply { background = shape(surface, 18, if (mine) accent else null); isClickable = true; isFocusable = true }
-                    val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-                    row.addView(head, LinearLayout.LayoutParams(-1, -2))
-                    if (value.getString("state") == "working") head.addView(TextView(this).apply { text = "◌"; textSize = 13f; setTextColor(accent) }, LinearLayout.LayoutParams(dp(20), -2))
-                    head.addView(TextView(this).apply {
-                        text = value.text("title").ifEmpty { "New chat" }; textSize = 15f; setTextColor(ink); maxLines = 1
-                        ellipsize = android.text.TextUtils.TruncateAt.END; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    }, LinearLayout.LayoutParams(0, -2, 1f))
-                    head.addView(TextView(this).apply { text = timeAgo(stamp(value.optString("updated_at"))); textSize = 12f; setTextColor(muted) }, LinearLayout.LayoutParams(-2, -2))
-                    label(row, "${folderLabel(value.text("working_directory"))} · ${profileName(value.optString("execution_profile"))} · ${value.optInt("turns")} messages" +
-                        tagsOf(value).joinToString("") { "  #$it" }, 12f, muted)
-                    value.text("last_text").takeIf { it.isNotEmpty() }?.let { label(row, it, 13f, ink).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END } }
-                    row.contentDescription = value.text("title").ifEmpty { "New chat" } + if (mine) ", current chat" else ""
-                    row.setOnClickListener { dialog.dismiss(); selectChat(value) }
+                    val title = value.text("title").ifEmpty { "New chat" }
+                    val working = value.getString("state") == "working"
+                    val last = when { working -> "Working on it…"; else -> value.text("last_text").ifEmpty { "${value.optInt("turns")} messages" } }
+                    // The list stays below the chat it opens, so back returns to it; a chat already open below is reused.
+                    val row = chatRow(title.take(1).uppercase(), title + tagsOf(value).joinToString("") { "  #$it" },
+                        timeAgo(stamp(value.optString("updated_at"))), last, mine, working) {
+                        if (chatOpen && sheet?.isShowing == true) dialog.dismiss()
+                        selectChat(value)
+                    }
+                    row.contentDescription = title + (if (mine) ", current chat" else "") + ". " + last
                     row.setOnLongClickListener { confirmArchive(value, dialog); true }
-                    body.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+                    body.addView(row, LinearLayout.LayoutParams(-1, -2))
                 }
                 if (next != null) { button(body, "Load more chats") { dialog.dismiss(); handler.post { showChats(tag, next, rows) } }; gap(body, 8) }
                 label(body, "Hold a chat to archive it.", 12f, muted)
                 dialog = openOverlay("Chats · ${selectedComputer?.name.orEmpty()}" + (tag?.let { " · #$it" } ?: ""), scroller)
+                dialog.window?.setLayout(-1, -1)          // the whole screen, as a messaging app's list
             }
         }
+    }
+    /** One line of the chat list, laid out like a messaging app: initial, name and time, last message. */
+    private fun chatRow(initial: String, title: String, time: String?, last: String, mine: Boolean, working: Boolean,
+                        open: () -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(4), dp(10), dp(4), dp(10))
+            isClickable = true; isFocusable = true; background = shape(if (mine) surface else base, 16)
+            setOnClickListener { open() }
+        }
+        val hue = floatArrayOf((title.hashCode() and 0x7fffffff) % 360f, .35f, .55f)
+        row.addView(TextView(this).apply {
+            text = initial; textSize = 19f; gravity = Gravity.CENTER; setTextColor(ink); typeface = Typeface.DEFAULT_BOLD
+            background = shape(if (initial == "＋") accent else Color.HSVToColor(hue), 24)
+            if (initial == "＋") setTextColor(base)
+        }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(14) })
+        val text = column()
+        row.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        text.addView(head, LinearLayout.LayoutParams(-1, -2))
+        head.addView(TextView(this).apply {
+            this.text = title; textSize = 16f; setTextColor(if (mine) accent else ink); maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        time?.let { head.addView(TextView(this).apply { this.text = it; textSize = 12f; setTextColor(muted) }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) }) }
+        text.addView(TextView(this).apply {
+            this.text = last; textSize = 14f; setTextColor(if (working) accent else muted); maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(0, dp(2), 0, 0)
+        }, LinearLayout.LayoutParams(-1, -2))
+        return row
     }
     private fun selectChat(value: JSONObject) {
         store.conversation = chatFromServer(value); chatTurns.clear(); chatEvents.clear(); chatExpanded.clear()
@@ -2375,7 +2499,7 @@ class MainActivity : Activity() {
             if (tag.isNotEmpty() && tag !in tags && tags.size < 10) { tags = tags + tag; input.setText(""); draw() }
         }
         gap(body)
-        val dialog = bottomSheet("Tags", body)
+        val dialog = bottomSheet("Tags", body, page = true)
         button(body, "Save", true) {
             val tag = tagName(input.text.toString())
             if (tag.isNotEmpty() && tag !in tags && tags.size < 10) tags = tags + tag

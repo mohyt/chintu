@@ -406,7 +406,10 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         token = dashboard.open(request.query_params.get("code"))
         if token is None:
             return page(401, "This link has expired or was already used. Open the dashboard again from Chintu.")
-        response = RedirectResponse("/ataria/", status_code=303, headers=ataria_web.HEADERS)
+        # A page that moves on by itself rather than a redirect: opened from an app, the browser counts the
+        # visit as coming from another site and leaves out a SameSite=Strict cookie on a redirect; the
+        # page's own move to /ataria/ comes from this site, so the cookie goes with it.
+        response = HTMLResponse(ataria_web.ONWARD_PAGE, headers=ataria_web.HEADERS)
         response.set_cookie(ataria_web.COOKIE, token, max_age=ataria_web.SESSION_SECONDS, path="/ataria/",
                             httponly=True, samesite="strict", secure=ataria_web.secure_cookie(request.headers.get("host")))
         return response
@@ -423,7 +426,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         if owner is not None and owner != ataria_web.LOCAL and not store.client_active(owner):
             dashboard.end(owner)
             owner = None
-        if owner is None:
+        if owner is None and not (request.method == "GET" and path in ataria_web.PUBLIC):
             return page(401, "Open the Ataria dashboard from the Chintu app or the Chintu tray icon.")
         if request.method != "GET" and request.headers.get("X-Ataria") != "1":
             return page(403, "This request is missing the X-Ataria header.")

@@ -174,6 +174,21 @@ class InstallerTests(unittest.TestCase):
             self.assertNotIn("ASKED", again)
             self.assertIn("FOLDER=%s/my chintu." % folder, again)
 
+    def test_without_a_desktop_chintu_can_run_as_a_service(self):
+        # Stand-ins for the programs the installer calls; each records its arguments.
+        script = ("T=$(mktemp -d); for name in cli systemctl loginctl sudo; do "
+                  "printf '#!/bin/sh\\necho \"%s $*\" >> %s/calls\\n' $name $T > $T/$name; chmod +x $T/$name; done; "
+                  "PATH=$T:$PATH; APP_BIN=$T/cli; ")
+        out = sh(script + "CHINTU_BACKGROUND=1; start_background; cat $T/calls")
+        self.assertIn("cli install-service --tailscale-serve", out)
+        self.assertIn("sudo loginctl enable-linger " + __import__("getpass").getuser(), out)
+        self.assertIn("chintu-desktop pair", out)
+        out = sh(script + "CHINTU_BACKGROUND=0; start_background; [ -f $T/calls ] && cat $T/calls || echo none")
+        self.assertIn("install-service --tailscale-serve", out)      # the hint
+        self.assertTrue(out.endswith("none"))
+        self.assertEqual(sh("parse_args --background; echo $CHINTU_BACKGROUND"), "1")
+        self.assertEqual(sh("parse_args --no-background; echo $CHINTU_BACKGROUND"), "0")
+
     def test_leaving_setup_stops_the_install(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "cli").write_text('#!/bin/sh\n[ "$2" = --help ] && exit 0\nexit 3\n')
@@ -209,6 +224,9 @@ class InstallerTests(unittest.TestCase):
         # A profile already in place: checked, never asked about, even with --ataria.
         out = sh(script + "mkdir -p $T/home; echo '{}' > $T/home/ataria.json; CHINTU_ATARIA=1; setup_ataria > /dev/null; cat $T/calls")
         self.assertEqual(out, "ataria doctor")
+        # Nobody asked and no terminal to ask on (`subprocess` gives none): the hint, not an error.
+        out = sh(script + "unset CHINTU_ATARIA; setup_ataria; [ -f $T/calls ] && cat $T/calls || echo none")
+        self.assertTrue(out.endswith("none"), out)
         # No profile and no terminal: no questions either, just the hint.
         out = sh(script + "CHINTU_ATARIA=0; setup_ataria; [ -f $T/calls ] && cat $T/calls || echo none")
         self.assertIn("chintu-desktop ataria init", out)
