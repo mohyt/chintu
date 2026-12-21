@@ -194,6 +194,10 @@ finds the owner's `claude` executable; adjust it if the CLI lives elsewhere.
 
 ## Ubuntu: systemd user unit
 
+An installed Chintu does this itself: `chintu-desktop install-service --tailscale-serve` runs the
+gateway and the Ataria engine without a desktop (see the [README](../README.md#ubuntu--debian)).
+The unit below is for a checkout.
+
 ```sh
 mkdir -p ~/.config/systemd/user var
 cp deploy/ubuntu/chintu-gateway.service ~/.config/systemd/user/

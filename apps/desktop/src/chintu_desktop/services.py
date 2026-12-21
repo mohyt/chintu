@@ -147,11 +147,11 @@ def read(folder, now=None):
 def table(rows):
     if not rows:
         return "Nothing recorded yet; start Chintu first."
-    lines = []
+    lines, width = [], max(len(row.get("title", row["name"])) for row in rows)
     for row in rows:
         where = [text % row[key] for key, text in (("pid", "pid %d"), ("port", "port %d"), ("schedule", "jobs %s"),
                                                    ("last_run", "last run %s"), ("last_error", "%s")) if row.get(key)]
-        lines.append("%-22s %-14s %s" % (row.get("title", row["name"]), row["status"], ", ".join(where)))
+        lines.append("%-*s  %-14s %s" % (width, row.get("title", row["name"]), row["status"], ", ".join(where)))
     return "\n".join(line.rstrip() for line in lines)
 
 
