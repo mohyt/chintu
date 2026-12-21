@@ -622,12 +622,15 @@ function historySelect(sel) {
 function renderChrome() {
   const d = state.data;
   const gen = d?.generated?.at ? new Date(d.generated.at) : null;
-  $("#stamp").textContent = gen ? `${state.date ? "Snapshot" : "Updated"} ${hm(gen)}` : "Loading";
+  // A board from an earlier day says so: its time and its warnings are that run's, not today's.
+  const old = gen && gen.toDateString() !== new Date().toDateString()
+    ? gen.toLocaleDateString(CONFIG.locale, { weekday: "short", day: "numeric", month: "short" }) : "";
+  $("#stamp").textContent = gen ? `${state.date ? "Snapshot" : "Updated"} ${old ? old + ", " : ""}${hm(gen)}` : "Loading";
   const lanes = d?.lanes || {};
   const daily = ["work", "finance", "personal", "news", "google"];
   const bad = Object.entries(lanes).filter(([l, r]) => r.result === "failed" || (daily.includes(l) && ["missing", "not run today"].includes(r.result))).length;
   const errs = [...new Set(Object.values(lanes).filter((r) => r.result === "failed" && r.error).map((r) => r.error))];
-  $("#health").textContent = bad ? `${bad} source${bad > 1 ? "s" : ""} did not run${errs.length ? ": " + errs.join("; ") : ". See Today, Sources."}` : "All sources ran.";
+  $("#health").textContent = (bad && old ? `In the run of ${old}: ` : "") + (bad ? `${bad} source${bad > 1 ? "s" : ""} did not run${errs.length ? ": " + errs.join("; ") : ". See Today, Sources."}` : "All sources ran.");
   $("#health").classList.toggle("warn", !!bad);
 
   $("#chips").replaceChildren(...["P0", "P1", "P2", "P3"].map((p) =>

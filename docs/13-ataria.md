@@ -86,11 +86,13 @@ The dashboard is the engine's own web page, served through the gateway:
 | --- | --- | --- |
 | `POST /api/v1/ataria/link` | A paired phone or computer (bearer token) | `{"path": "/ataria/open?code=…", "expires_in": 60}`, in the contract as `AtariaDashboardLink` |
 | `POST /local/ataria/link` | The tray on this computer (local proof) | The same, for `http://127.0.0.1:<port>` |
-| `GET /ataria/open?code=…` | The browser | Uses the code up, sets the session cookie and redirects to `/ataria/` |
+| `GET /ataria/open?code=…` | The browser | Uses the code up, sets the session cookie and moves on to `/ataria/` from its own page |
 | `GET`, `POST`, `DELETE /ataria/<path>` | The browser, with the cookie | Passed to the engine's web root on loopback with the engine token |
 
-- A code works once, for 60 seconds. The session cookie is `HttpOnly`, `SameSite=Strict`, limited to `/ataria/`, `Secure` except on loopback, and lasts 12 hours. Sessions are kept in memory as hashes only, so a gateway restart signs everyone out.
+- A code works once, for 60 seconds. The session cookie is `HttpOnly`, `SameSite=Strict` (set by a page that then moves on to the dashboard, because a browser opened from an app leaves such a cookie out of a redirect), limited to `/ataria/`, `Secure` except on loopback, and lasts 12 hours. Sessions are kept in memory as hashes only, so a gateway restart signs everyone out.
 - Revoking the device that opened a session ends that session on its next request.
+- `manifest.webmanifest` and `icon.svg` are served without a session: a browser fetches them without cookies before it offers "Install app", and both are the same for every owner.
+- A board from an earlier day says so in its time stamp and its warning ("In the run of Sun 20 Dec: …"), so an old run's errors are not read as today's.
 - Writes must carry `X-Ataria: 1`, which a cross-site form cannot send. Paths are checked segment by segment and cannot leave the engine's web root.
 - Every page carries `no-store`, `nosniff`, `X-Frame-Options: DENY` and a content security policy that allows only this origin (plus Google Fonts for styles and fonts). A content type outside a short list is served as `application/octet-stream`.
 - The engine's web root defaults to the `url` of the `ataria` block without its `/api/v1`; an optional `web_url` (loopback `http` only) overrides it.

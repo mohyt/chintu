@@ -333,6 +333,12 @@ install_macos() {
   $sudo xattr -dr com.apple.quarantine /Applications/Chintu.app 2> /dev/null || true
 }
 
+# True when questions can be asked. /dev/tty exists without a terminal too (under `!` in an agent,
+# cron or CI), and only opening it tells.
+have_terminal() {
+  { : < /dev/tty > /dev/tty; } 2> /dev/null
+}
+
 # `background_service is-enabled|is-active`: the state of the service `chintu-desktop install-service` made.
 background_service() {
   command -v systemctl > /dev/null 2>&1 && systemctl --user --quiet "$1" chintu.service 2> /dev/null
@@ -341,7 +347,7 @@ background_service() {
 # No desktop session: run Chintu as a service instead, if the owner wants that.
 start_background() {
   local want="${CHINTU_BACKGROUND:-}"
-  if [ -z "$want" ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
+  if [ -z "$want" ] && have_terminal; then
     cat > /dev/tty <<'ASK'
 
 Nobody is logged in to a desktop here, so the tray cannot start. Chintu can run as a service
@@ -427,7 +433,7 @@ setup_chintu() {
   [ ! -f "$(chintu_file config/chintu.json gateway.local.json)" ] || return 0
   # Releases before 0.7.0-rc2 have no such command.
   "$APP_BIN" setup --help > /dev/null 2>&1 || return 0
-  if ! { : < /dev/tty; } 2> /dev/null; then
+  if ! have_terminal; then
     say "No terminal, so Chintu uses its default settings. Change them any time with: $APP_BIN setup"
     return 0
   fi
@@ -490,7 +496,7 @@ setup_ataria() {
   fi
   local want="${CHINTU_ATARIA:-}"
   if [ -z "$want" ]; then
-    if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+    if have_terminal; then
       cat > /dev/tty <<'ASK'
 
 Ataria builds a daily board from your mail, calendar, work and news, and shows it in the
@@ -514,7 +520,7 @@ ASK
     fi
   fi
   if [ "$want" = 1 ]; then
-    [ -r /dev/tty ] || die "Ataria setup asks questions, but there is no terminal; run: chintu-desktop ataria init"
+    have_terminal || die "Ataria setup asks questions, but there is no terminal; run: chintu-desktop ataria init"
     say "Setting up Ataria"
     "$cli" ataria init < /dev/tty > /dev/tty 2>&1 || warn "Ataria setup did not finish; run it again with: chintu-desktop ataria init"
   else

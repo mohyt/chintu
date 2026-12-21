@@ -15,7 +15,9 @@ class DashboardTests(AtariaCase):
         client = client or self.client
         path = self.link(client, headers, app)["path"]
         response = client.get(path, follow_redirects=False)
-        self.assertEqual((response.status_code, response.headers["location"]), (303, "/ataria/"))
+        # A page of this site that moves on, not a redirect (the browser would leave the cookie out of it).
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('http-equiv="refresh" content="0; url=/ataria/"', response.text)
         return response
 
     def test_link_cookie_and_pages(self):
@@ -37,7 +39,7 @@ class DashboardTests(AtariaCase):
 
     def test_a_code_works_once(self):
         path = self.link()["path"]
-        self.assertEqual(self.client.get(path, follow_redirects=False).status_code, 303)
+        self.assertEqual(self.client.get(path, follow_redirects=False).status_code, 200)
         self.client.cookies.clear()
         self.assertEqual(self.client.get(path, follow_redirects=False).status_code, 401)
         self.assertEqual(self.client.get("/ataria/open?code=nonsense").status_code, 401)
@@ -49,6 +51,16 @@ class DashboardTests(AtariaCase):
         self.client.cookies.set("chintu_ataria", "made-up", path="/ataria/")
         self.assertEqual(self.client.get("/ataria/").status_code, 401)
         self.assertFalse(FakeEngine.seen)
+
+    def test_install_files_need_no_session(self):
+        # Chrome reads the manifest and icon without cookies; without them it offers no "Install app".
+        self.client.cookies.clear()
+        for name in ("manifest.webmanifest", "icon.svg"):
+            # Passed to the engine (whose stand-in here knows neither file), not refused.
+            self.assertNotEqual(self.client.get("/ataria/" + name).status_code, 401, name)
+            self.assertEqual(FakeEngine.seen[-1][1], "/ataria/" + name)
+        self.assertEqual(self.client.get("/ataria/app.js").status_code, 401)
+        self.assertEqual(self.client.post("/ataria/icon.svg", headers={"X-Ataria": "1"}).status_code, 401)
 
     def test_writes_need_the_header(self):
         self.open_dashboard()
@@ -80,7 +92,7 @@ class DashboardTests(AtariaCase):
         self.assertEqual(local.post("/local/ataria/link", headers={"Host": "127.0.0.1"}).status_code, 403)
         path = local.post("/local/ataria/link", headers=proof).json()["path"]
         response = local.get(path, headers={"Host": "127.0.0.1"}, follow_redirects=False)
-        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.status_code, 200)
         self.assertNotIn("Secure", response.headers["set-cookie"])
         self.assertEqual(local.get("/ataria/", headers={"Host": "127.0.0.1"}).status_code, 200)
         self.assertTrue(local.get("/local/status", headers=proof).json()["ataria"])

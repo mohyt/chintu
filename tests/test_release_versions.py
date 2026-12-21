@@ -224,6 +224,9 @@ class InstallerTests(unittest.TestCase):
         # A profile already in place: checked, never asked about, even with --ataria.
         out = sh(script + "mkdir -p $T/home; echo '{}' > $T/home/ataria.json; CHINTU_ATARIA=1; setup_ataria > /dev/null; cat $T/calls")
         self.assertEqual(out, "ataria doctor")
+        # Nobody asked and no terminal to ask on (`subprocess` gives none): the hint, not an error.
+        out = sh(script + "unset CHINTU_ATARIA; setup_ataria; [ -f $T/calls ] && cat $T/calls || echo none")
+        self.assertTrue(out.endswith("none"), out)
         # No profile and no terminal: no questions either, just the hint.
         out = sh(script + "CHINTU_ATARIA=0; setup_ataria; [ -f $T/calls ] && cat $T/calls || echo none")
         self.assertIn("chintu-desktop ataria init", out)
