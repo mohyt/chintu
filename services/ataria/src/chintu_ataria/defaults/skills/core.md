@@ -25,7 +25,7 @@ An id names the matter, not the message, so the next run finds the same file. Us
 1. Read the open items and todos in `{{LANE_DIR}}` and the ticks first.
 2. Read your sources since `{{LAST_OK}}` (the last three days when that is `never`).
 3. Update what exists, then add what is new, then close what is settled.
-4. If a source fails, keep its existing items as they are and report the source in `sources_health`. Never close an item because its source could not be read.
+4. If a source fails, keep its existing items as they are and report the source in `sources_health` (`needs_you` with an `action` when only a sign-in is missing). Never close an item because its source could not be read.
 5. A folder given as "(not available today)" is a source the owner does not use: report it as `skipped`, not as failed.
 6. Never guess a due date, an amount or a person. Leave the field out and say what is unknown.
 

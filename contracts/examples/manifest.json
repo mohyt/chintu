@@ -10,5 +10,7 @@
   "ataria-status.json": "AtariaStatus",
   "ataria-done.json": "AtariaDoneRequest",
   "saved-sessions.json": "SavedSessions",
-  "notes-page.json": "NotesPage"
+  "notes-page.json": "NotesPage",
+  "cards-page.json": "CardsPage",
+  "decisions-page.json": "DecisionsPage"
 }

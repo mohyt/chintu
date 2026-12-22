@@ -39,6 +39,12 @@ All enrolled clients belong to the one configured owner and may access that owne
 | `POST /api/v1/tasks/{task_id}/inputs/{request_id}/answer` | Answer an ordinary clarification | M6 |
 | `POST /api/v1/tasks/{task_id}/approvals/{request_id}/decision` | Allow/deny the exact recorded action | M6 |
 | `GET /api/v1/artifacts/{artifact_id}` | Retrieve an authorized result artifact | M6 |
+| `GET /api/v1/labels` | The labels a card can have, with their fields and choices | API 1.3.0 (board) |
+| `GET`, `POST /api/v1/cards` | Page through cards by column, label or template; put a card on the board (idempotent on `submission_key`) | API 1.3.0 (board) |
+| `GET`, `PATCH /api/v1/cards/{card_id}` | One card with its history; edit, tick or untick it, or move it to the backlog or done (`expected_version`) | API 1.3.0 (board) |
+| `GET`, `POST /api/v1/templates`; `PATCH`, `DELETE /api/v1/templates/{template_id}` | Recurring cards | API 1.3.0 (board) |
+| `GET /api/v1/decisions` | Pending decisions, oldest first, or all; `after` returns only newer ones | API 1.3.0 (board) |
+| `POST /api/v1/decisions/{decision_id}/answer` | Approve or deny; `unlocked` must be true when the policy needs it | API 1.3.0 (board) |
 | `POST /api/v1/conversations` | Start a conversation pinned to a workspace folder, agent and profile (idempotent on `conversation_id`) | Conversations |
 | `GET /api/v1/conversations` | Page through conversations, most recently active first | Conversations |
 | `GET /api/v1/conversations/{conversation_id}` | Read one conversation | Conversations |
@@ -88,6 +94,14 @@ A `Conversation` also reports `session_available` and `session_reason`. When the
 While a task that could change files is `interrupted` and nobody has checked it, `POST /api/v1/tasks` and follow-ups in its folder, or in a folder around or inside it, return `409 workspace_interrupted`. `details.tasks` lists up to 20 of them with `task_id`, `folder` (its name), `interrupted_at`, and `instruction` when this client sent it, else `null`. Once the owner has looked, `POST /api/v1/tasks/{task_id}/release` (no body) returns `{task_id, released}`; repeating it returns `released: false`. Any paired device may release. The task itself stays `interrupted`, and queued work in that folder goes on.
 
 `PairRequest` takes an optional `previous_token`, the credential this device held before, even expired or revoked. With a valid enrollment secret the device keeps its `client_id`, and the old credential stops working. An unknown one is ignored. A gateway before 1.2.0 refuses the field with `422` and does not use up the secret.
+
+### The board (API 1.3.0)
+
+Off unless the gateway's configuration sets `board.enabled`; then `GET /api/v1/info` lists `"board"` in `features`, and without it every board route returns `404 board_disabled`. A phone that does not find the feature shows nothing new. All additions are optional, so older phones keep working.
+
+A `Card` has one `label`, a `status` (`backlog`, `claimed`, `running`, `review`, `waiting`, `done`, `failed`), the label's `fields`, `assign_to_agent`, its `source` and, after a run, `task_id`, `agent` and `result`. `history` is filled only by `GET /cards/{card_id}`. `POST /cards` is idempotent on `submission_key`: the same body returns the same card, and a different body returns `409`. `PATCH` needs `expected_version` and returns `409` when the card has changed. The owner may move a card only to `backlog` or `done`; the board moves it through the other columns. `confirmed: false` proposes a card that waits for an `add_card` decision.
+
+A `Decision` has a `kind` (`add_card`, `accept_result`), a one-line `title` to read back, a `state` and a `policy`. Answering twice returns `409`, as does approving with `unlocked: false` when the policy has `needs_unlock`. An expired decision never approves. `seq` increases with every new decision, so a phone can poll with `after`.
 
 ### Notes
 

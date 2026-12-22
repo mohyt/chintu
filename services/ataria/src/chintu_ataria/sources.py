@@ -159,7 +159,7 @@ def github_snapshot(profile, v, run=subprocess.run, which=shutil.which):
     if parts:
         okf.write(folder / "snapshot.md", {"type": "Reference", "title": "GitHub snapshot", "fetched_at": v.iso(v.now())}, "\n".join(parts))
     return folder, [{"name": "github", "status": "failed" if not parts else "partial" if failed else "ok",
-                     "note": "Unavailable: is `gh auth status` fine?" if failed else "OK"}]
+                     "note": "Unavailable: the GitHub search did not answer" if failed else "OK"}]
 
 
 def notes_folder(profile, home, vault_home):

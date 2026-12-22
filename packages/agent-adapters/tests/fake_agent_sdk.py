@@ -198,3 +198,22 @@ class ClaudeSDKClient:
         yield AssistantMessage([TextBlock("Looking at the workspace first.")], session_id=session)
         yield AssistantMessage([TextBlock(reply)], session_id=session)
         yield ResultMessage("success", False, session, reply)
+
+
+@dataclass
+class SdkMcpTool:
+    name: str
+    description: str
+    input_schema: Any
+    handler: Any
+    annotations: Any = None
+
+
+def tool(name, description, input_schema, annotations=None):
+    def decorator(handler):
+        return SdkMcpTool(name, description, input_schema, handler, annotations)
+    return decorator
+
+
+def create_sdk_mcp_server(name, version="1.0.0", tools=None):
+    return {"type": "sdk", "name": name, "instance": list(tools or [])}

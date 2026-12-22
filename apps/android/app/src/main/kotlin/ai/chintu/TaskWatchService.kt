@@ -22,6 +22,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * itself, before it calls startForeground(). Every command therefore reaches startForeground() first,
  * and stop() sends an ACTION_STOP command instead of stopService() while a start may still be queued,
  * so the start command is handled (and promoted) before the stop.
+ *
+ * While it runs it also looks for new board decisions about every 30 s (only when the gateway lists "board" in
+ * /api/v1/info features) and shows them as one grouped notification per poll with Approve and Deny (Decisions).
  */
 class TaskWatchService : Service() {
     companion object {
@@ -29,6 +32,7 @@ class TaskWatchService : Service() {
         const val CHANNEL_DONE = "chintu-done"
         private const val NOTIFICATION_ID = 41
         private const val MAX_WAIT_MS = 45 * 60 * 1000L
+        private const val DECISION_EVERY_MS = 30_000L
         const val PREF_ANNOUNCE = "announce"
         private const val ACTION_STOP = "ai.chintu.action.STOP_WATCH"
         @Volatile private var running = false  // a start was requested and the service has not finished yet
@@ -49,6 +53,7 @@ class TaskWatchService : Service() {
                 .apply { description = "Shown while a computer is still working on your instruction" })
             manager.createNotificationChannel(NotificationChannel(CHANNEL_DONE, "Task results", NotificationManager.IMPORTANCE_HIGH)
                 .apply { description = "A computer finished an instruction" })
+            Decisions.channel(context)
         }
     }
 
@@ -76,7 +81,16 @@ class TaskWatchService : Service() {
         val api = GatewayApi(gateway, token)
         val deadline = System.currentTimeMillis() + MAX_WAIT_MS
         var lastProgress = ""
+        var board: Boolean? = null
+        var nextDecisions = System.currentTimeMillis() + DECISION_EVERY_MS
         while (!stopped.get() && System.currentTimeMillis() < deadline) {
+            if (System.currentTimeMillis() >= nextDecisions) {
+                nextDecisions = System.currentTimeMillis() + DECISION_EVERY_MS
+                try {
+                    if (board == null) board = Decisions.boardOn(api.call("GET", "/api/v1/info"))
+                    if (board == true) Decisions.notify(this, gateway, computer, Decisions.poll(this, gateway, api).fresh)
+                } catch (_: Exception) { /* transient, or an older gateway; the task watch goes on */ }
+            }
             try {
                 val snapshot = api.call("GET", "/api/v1/tasks/$taskId")
                 val state = snapshot.getString("state")

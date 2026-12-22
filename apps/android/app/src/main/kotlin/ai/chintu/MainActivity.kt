@@ -27,6 +27,8 @@ import ai.chintu.core.AtariaBoard
 import ai.chintu.core.ChatLabels
 import ai.chintu.core.ConversationPolicy
 import ai.chintu.core.ResumeAnswer
+import ai.chintu.core.CardBoard
+import ai.chintu.core.CardPhrase
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -183,6 +185,22 @@ class MainActivity : Activity() {
     /** Ataria's Today board (docs/13-ataria.md): shown when the connected computer has an Ataria engine. */
     private lateinit var todayButton: Button
     private var atariaEnabled = false
+    /** The board (Cards, decisions, card phrases): only when the gateway lists "board" in /api/v1/info features. */
+    private lateinit var cardsButton: Button
+    private var boardEnabled = false
+    private var decisionsPending = 0
+    /** Open the Cards page once connected: a decision notification or an approve that needs the phone unlocked. */
+    private var openBoardOnConnect = false
+    /** A yes/no Chintu asked about a card: one read back from a phrase, or an add_card decision from the agent. */
+    private sealed class CardQuestion {
+        class Phrase(val card: CardPhrase) : CardQuestion()
+        class Decision(val id: String, val needsUnlock: Boolean) : CardQuestion()
+    }
+    private var cardQuestion: CardQuestion? = null
+    private var cardQuestionText = ""
+    /** When the owner last spoke to Chintu; a voice chat is active for a few minutes after it. */
+    private var lastVoiceAt = 0L
+    private val decisionPoll = Runnable { pollDecisions() }
     /** Push channel for events (server-sent events); polling stays on as the safety net and takes over when it is down. */
     private var stream: EventStream? = null
     private var streamLive = false
@@ -237,7 +255,7 @@ class MainActivity : Activity() {
         buildUi(savedInstanceState)
         speech = SpeechController(this, ::showStatus, ::onUtterance, ::setPhase,
             { avatar.level = it }, {
-                if (resumeQuestion != null && foreground) handler.postDelayed({ if (resumeQuestion != null && foreground && !speech.isListening && !speech.isSpeaking) requestListen() }, 300)
+                if ((resumeQuestion != null || cardQuestion != null) && foreground) handler.postDelayed({ if ((resumeQuestion != null || cardQuestion != null) && foreground && !inDialog && !speech.isListening && !speech.isSpeaking) requestListen() }, 300)
                 else scheduleListening()
             }, { retryable ->
                 if (noteMode) { if (retryable && !notePaused) handler.postDelayed({ if (noteMode && !notePaused && foreground && !inDialog) requestListen() }, retryDelay()) else if (!retryable) showStatus("Speech stopped. Tap the mic to continue, or ✎ to finish."); return@SpeechController }
@@ -249,6 +267,11 @@ class MainActivity : Activity() {
         renderComputers(); updateDestination(); audioChanged()
         restoreOpenNote()
         handleWakeIntent(intent)
+        if (intent?.action == Decisions.ACTION_OPEN_BOARD) {
+            // Open the board of the computer the decision came from, not whichever one was chosen last.
+            computers.all().firstOrNull { it.url == intent.getStringExtra("gateway") }?.let { computers.activate(it.url); selectedComputer = it }
+            openBoardOnConnect = true
+        }
         if (guard.pending() != null) showStatus("An instruction is waiting for a receipt. Retry it on this computer.")
     }
 
@@ -421,6 +444,18 @@ class MainActivity : Activity() {
     }
     private fun renderQuestion() {
         val question = resumeQuestion
+        cardQuestion?.let { asked ->
+            questionBars.forEach { bar ->
+                bar.removeAllViews(); bar.visibility = View.VISIBLE
+                label(bar, cardQuestionText, 14f, ink)
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+                bar.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+                listOf("No" to false, "Yes" to true).forEach { (name, yes) ->
+                    row.addView(pill(name, name) { answerCardQuestion(asked, yes) }, LinearLayout.LayoutParams(-2, dp(40)).apply { marginStart = dp(6) })
+                }
+            }
+            return
+        }
         questionBars.forEach { bar ->
             bar.removeAllViews()
             bar.visibility = if (question == null) View.GONE else View.VISIBLE
@@ -484,6 +519,12 @@ class MainActivity : Activity() {
             contentDescription = "Today: Ataria board"; setOnClickListener { showToday() }
         }
         header.addView(todayButton, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(48) })
+        cardsButton = Button(this).apply {
+            text = "📋"; textSize = 18f; setTextColor(accent); background = shape(base, 24)
+            setPadding(0, 0, 0, 0); minWidth = 0; minimumWidth = 0; visibility = View.GONE
+            contentDescription = "Cards: your board"; setOnClickListener { showBoard() }
+        }
+        header.addView(cardsButton, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.START or Gravity.CENTER_VERTICAL).apply { marginStart = dp(48) })
         noteBanner(root)
         // Says what is happening (listening, working, speaking); nothing at all while idle.
         phaseLabel = label(root, "", 23f, ink, true).apply { gravity = Gravity.CENTER; maxLines = 2; minHeight = dp(76); visibility = View.GONE }
@@ -1203,6 +1244,15 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent); setIntent(intent)
         if (handleWakeIntent(intent) && foreground) { wakeLaunch = false; onWakeWord() }
+        if (intent.action == Decisions.ACTION_OPEN_BOARD) {
+            val from = computers.all().firstOrNull { it.url == intent.getStringExtra("gateway") }
+            when {
+                // The decision came from another computer: switch to it, then show its board.
+                from != null && from.url != selectedComputer?.url && !busy -> { openBoardOnConnect = true; connect(from, false) }
+                connected && boardEnabled && !busy -> showBoard()
+                else -> openBoardOnConnect = true
+            }
+        }
     }
     /** The wake-word service opened the app: show it over the lock screen and listen once visible. */
     private fun handleWakeIntent(intent: Intent?): Boolean {
@@ -1299,12 +1349,21 @@ class MainActivity : Activity() {
             if (ending != null) { flushNote(ending, final = true); finishNote(); return }
             flushNote(text, final = true); handler.postDelayed({ if (noteMode && !notePaused && foreground && !inDialog && !speech.isListening) requestListen() }, 400); return
         }
+        lastVoiceAt = System.currentTimeMillis()
         val command = VoiceCommand.parse(text)
+        cardQuestion?.let { question ->
+            when (CardPhrase.answer(text)) {
+                CardPhrase.Answer.YES -> { answerCardQuestion(question, true); scheduleListening(); return }
+                CardPhrase.Answer.NO -> { answerCardQuestion(question, false); scheduleListening(); return }
+                CardPhrase.Answer.OTHER -> dropCardQuestion(spoken = false)
+            }
+        }
+        val cardPhrase = if (boardEnabled && connected) CardPhrase.parse(text) else null
         resumeQuestion?.let { question ->
             val answer = ResumeAnswer.parse(question, text)
             when {
                 answer != ResumeAnswer.Answer.OTHER -> { answerQuestion(answer); return }
-                command.kind() != VoiceCommand.Kind.TASK -> dropQuestion()
+                command.kind() != VoiceCommand.Kind.TASK || cardPhrase != null -> dropQuestion()
                 heldInstruction == null -> { gapConfirmedFor = store.conversation?.optString("conversation_id"); dropQuestion() }
                 else -> {
                     respond(when (question) {
@@ -1316,6 +1375,7 @@ class MainActivity : Activity() {
                 }
             }
         }
+        if (cardPhrase != null) { askCard(CardQuestion.Phrase(cardPhrase), cardPhrase.readBack()); scheduleListening(); return }
         android.util.Log.i("Chintu", "utterance: kind=${command.kind()} words=${text.trim().split(Regex("\\s+")).size} " +
             "pending=${guard.pending() != null} computer=${selectedComputer != null} connected=$connected autoSend=${autoSend.isChecked}")
         when (command.kind()) {
@@ -1411,7 +1471,9 @@ class MainActivity : Activity() {
         if (text.isEmpty() && guard.pending() == null) { showStatus("Speak or type an instruction first."); return }
         if (guard.pending() != null) { submit(); return }
         val parsed = VoiceCommand.parse(text)
-        if (parsed.kind() == VoiceCommand.Kind.TASK) submit()
+        val card = boardEnabled && connected && CardPhrase.parse(text) != null
+        if (card || (cardQuestion != null && CardPhrase.answer(text) != CardPhrase.Answer.OTHER)) { setTranscript(""); store.draft = ""; onUtterance(text) }
+        else if (parsed.kind() == VoiceCommand.Kind.TASK) submit()
         else onUtterance(text)
     }
     private fun setTranscript(text: String) {
@@ -1613,16 +1675,19 @@ class MainActivity : Activity() {
                 onError("Couldn't scan: ${failure.message ?: failure.javaClass.simpleName}. Fill the frame with the code, or enter the details manually.")
             }
     }
-    private data class Catalog(val projects: List<JSONObject>, val providers: List<JSONObject>, val tasks: List<JSONObject>, val api: String)
+    private data class Catalog(val projects: List<JSONObject>, val providers: List<JSONObject>, val tasks: List<JSONObject>, val api: String,
+                               val board: Boolean = false)
     /** The connected gateway's api_version, from /api/v1/info; empty when unknown. */
     private var gatewayApi = ""
     private fun loadCatalog(target: ClientStore): Catalog {
         val client = api(target)
         val p = client.call("GET", "/api/v1/projects").getJSONArray("projects")
         val c = client.call("GET", "/api/v1/capabilities").getJSONArray("providers")
-        val api = try { client.call("GET", "/api/v1/info").optString("api_version") } catch (e: ApiFailure) { "" }
+        val info = try { client.call("GET", "/api/v1/info") } catch (e: ApiFailure) { JSONObject() }
+        if (Decisions.boardOn(info)) DecisionJob.schedule(applicationContext)
         return Catalog((0 until p.length()).map { p.getJSONObject(it) },
-            (0 until c.length()).map { c.getJSONObject(it) }.filter { it.getBoolean("available") }, loadTasks(client), api)
+            (0 until c.length()).map { c.getJSONObject(it) }.filter { it.getBoolean("available") }, loadTasks(client),
+            info.optString("api_version"), Decisions.boardOn(info))
     }
     private fun connect(target: Computer, announce: Boolean) {
         if (busy) { showStatus("One request is still in progress. I'll keep the current destination until it finishes."); scheduleListening(); return }
@@ -1667,6 +1732,7 @@ class MainActivity : Activity() {
         polling = true; if (foreground) handler.post(poll)
         startStream()
         checkAtaria()
+        setBoard(catalog.board)
         if (chatOpen) { renderChat(); handler.post { loadChat() } }
         val message = "${target.name} is connected. All new instructions will go there now."
         showStatus(message)
@@ -2562,6 +2628,349 @@ class MainActivity : Activity() {
             }
         }
     }
+    // --- Board (phase 1): Cards, the decisions waiting on the owner, and card phrases. Hidden unless the gateway's
+    // /api/v1/info lists "board" in features, so an older gateway shows nothing new. ---
+    private fun setBoard(on: Boolean) {
+        boardEnabled = on; handler.removeCallbacks(decisionPoll)
+        if (!on) { decisionsPending = 0; openBoardOnConnect = false; if (cardQuestion != null) { cardQuestion = null; renderQuestion() } }
+        updateCardsButton()
+        if (boardBody != null) { if (on) refreshBoard() else boardPages.toList().forEach { it.dismiss() } }
+        if (!on) return
+        handler.post(decisionPoll)
+        if (openBoardOnConnect) { openBoardOnConnect = false; handler.postDelayed({ if (foreground) showBoard() }, 300) }
+    }
+    private fun updateCardsButton() {
+        if (!::cardsButton.isInitialized) return
+        cardsButton.visibility = if (boardEnabled) View.VISIBLE else View.GONE
+        cardsButton.text = if (decisionsPending > 0) "📋$decisionsPending" else "📋"
+        cardsButton.contentDescription = "Cards: your board" + if (decisionsPending > 0) ", $decisionsPending waiting on you" else ""
+    }
+    /** About every 30 s while the app is in front and connected, right after it connects, and after each turn. */
+    private fun pollDecisions() {
+        handler.removeCallbacks(decisionPoll)
+        if (!foreground || !connected || !boardEnabled || !store.isPaired()) return
+        val origin = store; val ticket = epoch
+        executor.execute {
+            val result = try { Decisions.poll(this, origin.gateway, api(origin)) } catch (_: Exception) { null }
+            ui(ticket) {
+                if (result != null) { decisionsPending = result.pending; updateCardsButton(); onNewDecisions(result.fresh) }
+                if (foreground && boardEnabled) { handler.removeCallbacks(decisionPoll); handler.postDelayed(decisionPoll, 30_000) }
+            }
+        }
+    }
+    /** In front the app tells the owner itself; an add_card proposed during a voice chat is read back for a yes or no. */
+    private fun onNewDecisions(fresh: List<JSONObject>) {
+        if (fresh.isEmpty()) return
+        boardBody?.let { refreshBoard() }
+        val proposal = fresh.firstOrNull { it.optString("kind") == "add_card" }
+        val voiceChat = !noteMode && System.currentTimeMillis() - lastVoiceAt < 5 * 60_000
+        if (proposal != null && voiceChat && cardQuestion == null && resumeQuestion == null) { askDecision(proposal); return }
+        val first = fresh.first().optString("title")
+        showStatus(if (fresh.size == 1) "Waiting on you: $first. Open 📋 Cards." else "${fresh.size} decisions are waiting on you in 📋 Cards.")
+    }
+    private fun askDecision(decision: JSONObject, attempt: Int = 0) {
+        // Let a reply that is still being read finish first.
+        if (::speech.isInitialized && speech.isSpeaking && attempt < 60) { handler.postDelayed({ if (foreground) askDecision(decision, attempt + 1) }, 1000); return }
+        if (cardQuestion != null || resumeQuestion != null || inDialog) { showStatus("A card proposal is waiting on you in 📋 Cards."); return }
+        val detail = decision.optString("detail").trim().let { if (it.isEmpty() || it.endsWith(".")) it else "$it." }
+        askCard(CardQuestion.Decision(decision.getString("decision_id"), decision.optJSONObject("policy")?.optBoolean("needs_unlock") ?: false),
+            "${decision.optString("title").trimEnd('.')}. $detail Add it? Yes or no.".replace("  ", " "))
+    }
+    private fun askCard(question: CardQuestion, text: String) {
+        cardQuestion = question; cardQuestionText = text; renderQuestion(); respond(text)
+    }
+    /** The owner said something else: a phrase's card is not added; a decision stays pending on the board. */
+    private fun dropCardQuestion(spoken: Boolean) {
+        val question = cardQuestion ?: return
+        cardQuestion = null; renderQuestion()
+        val line = if (question is CardQuestion.Phrase) "Card not added." else "The card proposal is still waiting in 📋 Cards."
+        if (spoken) respond(line) else showStatus(line)
+    }
+    private fun answerCardQuestion(question: CardQuestion, yes: Boolean) {
+        if (cardQuestion !== question) return
+        cardQuestion = null; renderQuestion()
+        when (question) {
+            is CardQuestion.Phrase -> if (yes) postCard(question.card) else respond("Okay, not added.")
+            is CardQuestion.Decision -> answerDecision(question.id, yes, question.needsUnlock) { respond(it) }
+        }
+    }
+    private fun postCard(card: CardPhrase) {
+        val origin = store; val ticket = epoch
+        val body = JSONObject().put("submission_key", java.util.UUID.randomUUID().toString()).put("title", card.title())
+            .put("label", card.label()).put("assign_to_agent", card.assignToAgent())
+        executor.execute {
+            try {
+                api(origin).call("POST", "/api/v1/cards", body.toString())
+                ui(ticket) { respond(if (card.assignToAgent()) "Added for an agent: ${card.title()}." else "Added to your board: ${card.title()}."); refreshBoard() }
+            } catch (failure: Exception) { ui(ticket) { respond("I couldn't add the card. " + boardFailure(failure)) } }
+        }
+    }
+    /** Approve or deny from the app; unlocked is whether the phone is unlocked right now. */
+    private fun answerDecision(id: String, approve: Boolean, needsUnlock: Boolean, done: (String) -> Unit) {
+        val unlocked = !Decisions.locked(this)
+        if (!CardBoard.answerFromNotification(approve, needsUnlock, !unlocked)) { done("Unlock your phone to approve that."); return }
+        val origin = store; val ticket = epoch
+        executor.execute {
+            try {
+                Decisions.answer(api(origin), id, approve, unlocked)
+                ui(ticket) {
+                    Decisions.cancel(this, id); decisionsPending = maxOf(0, decisionsPending - 1); updateCardsButton()
+                    done(if (approve) "Approved." else "Denied."); refreshBoard()
+                }
+            } catch (failure: Exception) { ui(ticket) { done("That answer wasn't saved. " + boardFailure(failure)); refreshBoard() } }
+        }
+    }
+    private fun boardFailure(failure: Exception): String = when (failure) {
+        is ApiFailure -> when {
+            failure.code == "board_disabled" -> "The board is turned off on this computer."
+            failure.status == 409 -> failure.serverMessage.ifBlank { "It changed on the computer; showing the latest." }
+            failure.serverMessage.isNotBlank() -> failure.serverMessage
+            else -> "The computer returned ${failure.code}."
+        }
+        is java.io.IOException -> "Couldn't reach the computer."
+        else -> failure.message ?: failure.javaClass.simpleName
+    }
+    /** Board pages stack like other pages (‹ and back return to the one below) and pause listening while open. */
+    private val boardPages = mutableListOf<android.app.Dialog>()
+    private fun boardPage(title: String, body: View, onClose: () -> Unit = {}): android.app.Dialog {
+        inDialog = true; waitingForRoute = false; handler.removeCallbacks(routeTimeout); handler.removeCallbacks(listenAgain)
+        if (::speech.isInitialized) speech.cancelRecognition()
+        lateinit var dialog: android.app.Dialog
+        dialog = bottomSheet(title, body, tall = true) {
+            boardPages.remove(dialog)
+            inDialog = boardPages.isNotEmpty() || overlay?.isShowing == true || (sheet?.isShowing == true && !chatOpen) || audioPicker?.isShowing == true
+            onClose(); scheduleListening()
+        }
+        boardPages.add(dialog); showSheet(dialog, tall = true)
+        return dialog
+    }
+    /** Runs off the main thread and comes back only to the same connection; failures go to the status line. */
+    private fun <T> boardLoad(work: (GatewayApi) -> T, failed: (Exception) -> Unit = {}, done: (T) -> Unit) {
+        if (!connected || !store.isPaired()) { showStatus("Connect a computer to see its cards."); return }
+        val origin = store; val ticket = epoch
+        executor.execute {
+            try { val value = work(api(origin)); ui(ticket) { done(value) } }
+            catch (failure: Exception) { ui(ticket) { showStatus(boardFailure(failure)); failed(failure) } }
+        }
+    }
+    private class BoardData(val cards: JSONObject, val decisions: JSONObject)
+    private var boardBody: LinearLayout? = null
+    private fun loadBoard(client: GatewayApi) = BoardData(client.call("GET", "/api/v1/cards?limit=200"),
+        client.call("GET", "/api/v1/decisions?state=pending&limit=50"))
+    private fun showBoard() {
+        if (!boardEnabled) return
+        showStatus("Loading cards from ${selectedComputer?.name ?: "the computer"}…")
+        boardLoad({ loadBoard(it) }) { data ->
+            boardBody?.let { renderBoard(it, data); return@boardLoad }
+            val scroller = ScrollView(this); val body = column(scroller, 20)
+            boardBody = body
+            renderBoard(body, data)
+            boardPage("Cards · ${selectedComputer?.name.orEmpty()}", scroller) { boardBody = null }
+            showStatus("")
+        }
+    }
+    private fun refreshBoard() { if (boardBody != null) boardLoad({ loadBoard(it) }) { data -> boardBody?.let { renderBoard(it, data) } } }
+    private fun localDay(stampText: String): String = try {
+        java.time.Instant.parse(stampText).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+    } catch (_: Exception) { "" }
+    private fun renderBoard(body: LinearLayout, data: BoardData) {
+        body.removeAllViews()
+        val raw = data.cards.getJSONArray("cards")
+        val cards = (0 until raw.length()).map { raw.getJSONObject(it) }
+        val byId = cards.associateBy { it.getString("card_id") }
+        val counts = data.cards.optJSONObject("counts")?.let { c -> c.keys().asSequence().associateWith { c.optInt(it) } }.orEmpty()
+        val decisionList = data.decisions.getJSONArray("decisions").let { list -> (0 until list.length()).map { list.getJSONObject(it) } }
+            .filter { it.optString("state") == "pending" }
+        Decisions.prune(this, store.gateway, decisionList.map { it.getString("decision_id") }.toSet())
+        decisionsPending = data.decisions.optInt("pending", decisionList.size); updateCardsButton()
+        val decided = decisionList.mapNotNull { it.text("card_id").ifEmpty { null } }.toSet()
+        button(body, "＋  Add card", true) { showAddCard() }
+        val today = java.time.LocalDate.now().toString()
+        val groups = CardBoard.group(cards.map { card ->
+            CardBoard.Entry(card.getString("card_id"), card.getString("title"), card.getString("label"), card.getString("status"),
+                card.optJSONObject("source")?.optString("kind").orEmpty(), card.optBoolean("assign_to_agent"), localDay(card.optString("updated_at")))
+        }, counts, today)
+        groups.forEach { group ->
+            val waiting = group.column() == CardBoard.Column.WAITING
+            val rows = if (waiting) group.cards().filter { it.id() !in decided } else group.cards()
+            val count = if (waiting) maxOf(group.count(), decisionList.size + rows.size) else group.count()
+            gap(body, 16)
+            label(body, "${group.column().title} · $count", 17f, if (waiting && count > 0) accent else ink, true)
+            gap(body, 4)
+            if (waiting) decisionList.forEach { decisionRow(body, it, it.text("card_id").let { id -> byId[id] }) }
+            rows.forEach { entry -> cardRow(body, entry) }
+            if (rows.isEmpty() && !(waiting && decisionList.isNotEmpty())) label(body, "Nothing here.", 13f, muted)
+        }
+        if (!data.cards.isNull("next_cursor")) { gap(body); label(body, "Showing the ${cards.size} most recently changed cards.", 12f, muted) }
+        gap(body); label(body, "Only cards ticked for an agent are picked up by one. Tap a card to see it and change it.", 12f, muted)
+    }
+    private fun decisionRow(parent: LinearLayout, decision: JSONObject, card: JSONObject?) {
+        val box = column(padding = 12).apply { background = shape(surface, 16, accent) }
+        parent.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        label(box, decision.optString("title"), 15f, ink, true)
+        decision.text("detail").takeIf { it.isNotEmpty() }?.let { label(box, it, 13f, muted) }
+        val needsUnlock = decision.optJSONObject("policy")?.optBoolean("needs_unlock") ?: false
+        val kind = if (decision.optString("kind") == "accept_result") "Accept the result" else "Add this card"
+        label(box, kind + if (needsUnlock) " · approve needs the phone unlocked" else "", 12f, muted)
+        if (card != null) {
+            box.isClickable = true; box.setOnClickListener { showCard(card.getString("card_id")) }
+        }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+        box.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        val id = decision.getString("decision_id")
+        listOf("Deny" to false, "Approve" to true).forEach { (name, approve) ->
+            row.addView(pill(name, "$name: ${decision.optString("title")}") {
+                answerDecision(id, approve, needsUnlock) { showStatus(it) }
+            }, LinearLayout.LayoutParams(-2, dp(40)).apply { marginStart = dp(6) })
+        }
+    }
+    private fun cardRow(parent: LinearLayout, entry: CardBoard.Entry) {
+        val box = column(padding = 12).apply {
+            background = shape(surface, 16); isClickable = true; isFocusable = true
+            setOnClickListener { showCard(entry.id()) }
+        }
+        parent.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        label(box, entry.title(), 15f, ink, true).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+        val meta = listOf(entry.label(), CardBoard.sourceName(entry.sourceKind()), if (entry.assignToAgent()) "for an agent" else "for you")
+            .filter { it.isNotEmpty() }.joinToString(" · ")
+        label(box, meta, 12f, muted)
+        box.contentDescription = "${entry.title()}. $meta"
+    }
+    private fun showCard(id: String) {
+        boardLoad({ it.call("GET", "/api/v1/cards/$id") }) { card ->
+            val scroller = ScrollView(this); val body = column(scroller, 20)
+            renderCard(body, card)
+            boardPage("Card", scroller) { refreshBoard() }
+        }
+    }
+    private fun fieldName(name: String) = name.replace('_', ' ').replaceFirstChar { it.uppercase() }
+    private fun renderCard(body: LinearLayout, card: JSONObject) {
+        body.removeAllViews()
+        val id = card.getString("card_id"); val version = card.getInt("version"); val status = card.getString("status")
+        label(body, card.getString("title"), 19f, ink, true).setTextIsSelectable(true)
+        gap(body, 4)
+        val column = CardBoard.column(status)?.title ?: status
+        val source = CardBoard.sourceName(card.optJSONObject("source")?.optString("kind"))
+        label(body, listOf(card.getString("label"), column, source).filter { it.isNotEmpty() }.joinToString(" · "), 13f, muted)
+        card.text("agent").takeIf { it.isNotEmpty() }?.let { label(body, "Agent: $it", 13f, muted) }
+        card.text("due").takeIf { it.isNotEmpty() }?.let { label(body, "Due $it", 13f, muted) }
+        val fields = card.optJSONObject("fields") ?: JSONObject()
+        if (fields.length() > 0) {
+            gap(body, 12)
+            fields.keys().forEach { name ->
+                val value = fields.opt(name)
+                val text = if (value is JSONArray) (0 until value.length()).joinToString(", ") { value.optString(it) } else value?.toString().orEmpty()
+                label(body, fieldName(name), 12f, muted); label(body, text.ifEmpty { "—" }, 14f, ink).setTextIsSelectable(true); gap(body, 6)
+            }
+        }
+        fun change(payload: JSONObject, done: String) {
+            payload.put("expected_version", version)
+            boardLoad({ it.call("PATCH", "/api/v1/cards/$id", payload.toString()) }, failed = { failure ->
+                if (failure is ApiFailure && failure.status == 409) boardLoad({ it.call("GET", "/api/v1/cards/$id") }) { renderCard(body, it) }
+                else renderCard(body, card)
+            }) { updated -> showStatus(done); renderCard(body, updated) }
+        }
+        gap(body, 12)
+        val assign = toggle(body, "Assign to agent", card.optBoolean("assign_to_agent"))
+        assign.contentDescription = "Assign to agent. Only ticked cards are picked up by an agent."
+        assign.setOnCheckedChangeListener { _, on ->
+            change(JSONObject().put("assign_to_agent", on), if (on) "Ticked for an agent." else "Unticked: this card is yours.")
+        }
+        gap(body, 8)
+        if (status != "backlog") { button(body, "Move to backlog") { change(JSONObject().put("status", "backlog"), "Moved to the backlog.") }; gap(body, 8) }
+        if (status != "done") button(body, "Mark done", true) { change(JSONObject().put("status", "done"), "Marked done.") }
+        card.text("result").takeIf { it.isNotEmpty() }?.let {
+            gap(body, 16); label(body, "Result", 17f, ink, true); gap(body, 4)
+            label(body, it, 14f, ink).setTextIsSelectable(true)
+        }
+        val history = card.optJSONArray("history") ?: JSONArray()
+        if (history.length() > 0) {
+            gap(body, 16); label(body, "History", 17f, ink, true); gap(body, 4)
+            (0 until history.length()).map { history.getJSONObject(it) }.forEach { entry ->
+                label(body, "${timeAgo(stamp(entry.optString("at")))} · ${entry.optString("by")}", 12f, muted)
+                label(body, entry.optString("text"), 14f, ink); gap(body, 6)
+            }
+        }
+        gap(body, 16)
+    }
+    private fun showAddCard() {
+        boardLoad({ it.call("GET", "/api/v1/labels").getJSONArray("labels") }) { array ->
+            val labels = (0 until array.length()).map { array.getJSONObject(it) }
+            if (labels.isEmpty()) { showStatus("This computer has no labels for cards."); return@boardLoad }
+            val scroller = ScrollView(this); val body = column(scroller, 20)
+            val title = field(body, "What needs doing?").apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES }
+            gap(body, 12); label(body, "Label", 13f, muted)
+            var chosen = labels.firstOrNull { it.optString("label") == "task" } ?: labels.first()
+            val about = label(body, "", 12f, muted)
+            val fieldsBox = column(body)
+            gap(body, 8)
+            val assign = toggle(body, "Assign to agent")
+            val due = field(body, "Due · YYYY-MM-DD (optional)", single = true).apply { inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_DATE }
+            // Each field's value as it will be sent: a String, or a list for list fields.
+            val readers = mutableMapOf<String, () -> Any?>()
+            fun drawLabel() {
+                about.text = chosen.optString("description")
+                val assignee = chosen.optString("assignee")
+                assign.isChecked = CardBoard.assignByDefault(assignee); assign.isEnabled = CardBoard.canAssign(assignee)
+                assign.alpha = if (assign.isEnabled) 1f else .5f
+                fieldsBox.removeAllViews(); readers.clear()
+                val fields = chosen.optJSONArray("fields") ?: JSONArray()
+                (0 until fields.length()).map { fields.getJSONObject(it) }.forEach { spec ->
+                    val name = spec.getString("name"); val kind = spec.optString("type")
+                    gap(fieldsBox, 10)
+                    label(fieldsBox, spec.optString("title").ifEmpty { fieldName(name) } + if (spec.optBoolean("required")) " · required" else "", 13f, muted)
+                    val choices = spec.optJSONArray("choices")?.let { c -> (0 until c.length()).map { c.getString(it) } }.orEmpty()
+                    when {
+                        kind == "list" && choices.isNotEmpty() -> {
+                            val boxes = choices.map { choice -> CheckBox(this).apply {
+                                text = choice; setTextColor(ink); buttonTintList = android.content.res.ColorStateList.valueOf(accent)
+                                fieldsBox.addView(this, LinearLayout.LayoutParams(-1, -2))
+                            } }
+                            readers[name] = { boxes.filter { it.isChecked }.map { it.text.toString() } }
+                        }
+                        kind == "list" -> { val input = field(fieldsBox, "Comma-separated"); readers[name] = { CardBoard.splitList(input.text.toString()) } }
+                        kind == "date" -> { val input = field(fieldsBox, "YYYY-MM-DD", single = true); readers[name] = { input.text.toString().trim() } }
+                        else -> { val input = field(fieldsBox, ""); readers[name] = { input.text.toString().trim() } }
+                    }
+                }
+            }
+            choiceRow(body, labels.map { it.getString("label") to it.optString("title").ifEmpty { it.getString("label") } }, chosen.getString("label")) { key ->
+                chosen = labels.first { it.getString("label") == key }; drawLabel()
+            }
+            // The chips belong under "Label": move the strip above the description.
+            body.getChildAt(body.childCount - 1).let { strip -> body.removeView(strip); body.addView(strip, body.indexOfChild(about)) }
+            drawLabel()
+            gap(body, 12)
+            // One key per card: a retry of the same card after a lost reply returns the same card, never a second one.
+            var key = java.util.UUID.randomUUID().toString(); var sent = ""
+            lateinit var page: android.app.Dialog
+            button(body, "Add card", true) {
+                val name = title.text.toString().trim()
+                if (name.isEmpty()) { showStatus("Give the card a title."); return@button }
+                val day = due.text.toString().trim()
+                if (!CardBoard.validDay(day)) { showStatus("Write the due date as YYYY-MM-DD."); return@button }
+                val values = JSONObject()
+                val specs = chosen.optJSONArray("fields") ?: JSONArray()
+                for (i in 0 until specs.length()) {
+                    val spec = specs.getJSONObject(i); val field = spec.getString("name")
+                    val value = readers[field]?.invoke()
+                    val empty = value == null || (value is String && value.isEmpty()) || (value is List<*> && value.isEmpty())
+                    if (empty) { if (spec.optBoolean("required")) { showStatus("Fill in ${spec.optString("title").ifEmpty { fieldName(field) }}."); return@button }; continue }
+                    if (spec.optString("type") == "date" && !CardBoard.validDay(value as String)) { showStatus("Write ${spec.optString("title")} as YYYY-MM-DD."); return@button }
+                    values.put(field, if (value is List<*>) JSONArray(value) else value)
+                }
+                val payload = JSONObject().put("title", name).put("label", chosen.getString("label"))
+                    .put("assign_to_agent", assign.isChecked && assign.isEnabled).put("fields", values)
+                if (day.isNotEmpty()) payload.put("due", day)
+                if (payload.toString() != sent) { key = java.util.UUID.randomUUID().toString(); sent = payload.toString() }
+                val request = JSONObject(sent).put("submission_key", key)
+                boardLoad({ it.call("POST", "/api/v1/cards", request.toString()) }) { created ->
+                    showStatus("Added: ${created.optString("title")}"); page.dismiss()
+                }
+            }
+            page = boardPage("Add card", scroller) { refreshBoard() }
+        }
+    }
     /** What the agent can use in the current chat: built-in tools, MCP servers with their tools, and skills. */
     // --- Ataria: Today board, todos and digest from the computer's Ataria engine, through the gateway. ---
     private fun checkAtaria() {
@@ -2931,7 +3340,8 @@ class MainActivity : Activity() {
                             val friendly = conversational(line.first, line.second)?.replaceFirstChar { it.uppercase() } ?: line.second
                             showStatus(friendly.take(140)); avatar.phase = VoicePhase.THINKING
                         }
-                        if (finished) { working = false; if (!speech.isListening && !speech.isSpeaking) setPhase(VoicePhase.IDLE) }
+                        if (finished) { working = false; if (!speech.isListening && !speech.isSpeaking) setPhase(VoicePhase.IDLE)
+                            if (boardEnabled) { handler.removeCallbacks(decisionPoll); handler.postDelayed(decisionPoll, 1500) } }
                         else maybeNarrate(progressLines)
                         snapshot?.let { showTask(it) }
                         if (foreground && polling && speakNew && speakingAllowed())
@@ -3015,6 +3425,7 @@ class MainActivity : Activity() {
         foreground = false; polling = false; connected = false; epoch++; stopStream(); askedOnOpen = false
         waitingForRoute = false; pendingReply = null; handler.removeCallbacks(routeTimeout)
         handler.removeCallbacks(poll); handler.removeCallbacks(listenAgain); handler.removeCallbacks(rotateSuggestion)
+        handler.removeCallbacks(decisionPoll)
         handsFree.isChecked = false; speech.pause(); audio.pause(); muteRecognizerTones(false)
         if (noteMode) showStatus("Your note is still open. Tap ✎ to finish it.")
         preferences.edit().putString("language", language.text.toString()).putBoolean("online", online.isChecked)

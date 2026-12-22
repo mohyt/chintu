@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chintu.invalid/ataria/run-report.schema.json",
+  "title": "Ataria run report frontmatter",
+  "description": "The frontmatter of a job's run-*.md report. Reports written before `needs_you` existed stay valid.",
+  "type": "object",
+  "required": ["type", "lane", "run_type", "result", "sources_health"],
+  "properties": {
+    "type": {"const": "Run"},
+    "title": {"type": "string", "maxLength": 200},
+    "lane": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,40}$"},
+    "run_type": {"enum": ["morning", "midday"]},
+    "agent": {"type": "string", "maxLength": 40},
+    "started_at": {"type": ["string", "null"]},
+    "finished_at": {"type": ["string", "null"]},
+    "result": {"enum": ["ok", "partial", "failed"]},
+    "error": {"type": "string", "maxLength": 300},
+    "sources_health": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/source"}},
+    "counts": {"type": "object"},
+    "refused_tools": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "source": {
+      "type": "object",
+      "required": ["name", "status"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 60},
+        "status": {"enum": ["ok", "partial", "failed", "skipped", "needs_you"]},
+        "note": {"type": "string", "maxLength": 300},
+        "action": {"type": "string", "minLength": 1, "maxLength": 120, "description": "What the owner must do, e.g. sign in to GitHub CLI"}
+      },
+      "if": {"properties": {"status": {"const": "needs_you"}}},
+      "then": {"required": ["action"]},
+      "else": {"not": {"required": ["action"]}}
+    }
+  }
+}

@@ -345,6 +345,20 @@ function infoBlock(list) {
     el("div", { class: "rows" }, info.map(irow)))];
 }
 
+// Sources waiting on a sign-in (status needs_you): not failures, but the owner's to fix.
+// Older boards have no `needs_you` list, so it is read from the lanes too.
+const WAITING = "needs_you";
+function needsYou(d) {
+  const seen = new Set(), out = [];
+  const add = (lane, s) => {
+    const action = String(s.action || `sign in to ${s.name}`);
+    if (!seen.has(action.toLowerCase())) { seen.add(action.toLowerCase()); out.push({ lane, name: s.name, action }); }
+  };
+  (Array.isArray(d?.needs_you) ? d.needs_you : []).forEach((w) => add(w.lane, w));
+  Object.entries(d?.lanes || {}).forEach(([lane, r]) => (r.sources_health || []).filter((s) => s.status === WAITING).forEach((s) => add(lane, s)));
+  return out;
+}
+
 function sourcesLine() {
   const lanes = state.data?.lanes || {};
   const ent = Object.entries(lanes);
@@ -352,19 +366,21 @@ function sourcesLine() {
   const daily = ["work", "finance", "personal", "news", "google", "meetings", "notes"];
   const st = (lane, r) => {
     if (r.result === "failed" || r.result === "missing" || (daily.includes(lane) && r.result === "not run today")) return "down";
-    const bad = (r.sources_health || []).filter((s) => !["ok", "skipped"].includes(s.status));
+    const bad = (r.sources_health || []).filter((s) => !["ok", "skipped", WAITING].includes(s.status));
     return r.result === "ok" && !bad.length ? "ok" : "partial";
   };
   const down = ent.filter(([l, r]) => st(l, r) === "down").length, part = ent.filter(([l, r]) => st(l, r) === "partial").length;
   return el("details", { class: "more sources" },
     el("summary", {}, down ? `Sources: ${down} did not run` : part ? `Sources: all ran, ${part} with gaps` : "Sources: all ran"),
     el("ul", { class: "srcs" }, ent.map(([lane, r]) => {
-      const bad = (r.sources_health || []).filter((s) => !["ok", "skipped"].includes(s.status));
+      const bad = (r.sources_health || []).filter((s) => !["ok", "skipped", WAITING].includes(s.status));
       const at = r.at ? hm(new Date(r.at)) : r.result;
       const s2 = st(lane, r);
     return el("li", { class: s2 }, el("b", {}, lane), el("span", {}, s2 === "ok" ? `Ran ${at}` : s2 === "down" ? `Did not run (${r.result})` : `Ran ${at}, with gaps`),
         r.error ? el("span", { class: "why" }, r.error) : null,
-        bad.length ? el("span", { class: "why" }, bad.map((s) => `${s.name}: ${s.note || s.status}`).join("; ")) : null);
+        bad.length ? el("span", { class: "why" }, bad.map((s) => `${s.name}: ${s.note || s.status}`).join("; ")) : null,
+        (r.sources_health || []).some((s) => s.status === WAITING)
+          ? el("span", { class: "why needs" }, "Needs you: " + (r.sources_health || []).filter((s) => s.status === WAITING).map((s) => s.action || `sign in to ${s.name}`).join("; ")) : null);
     })));
 }
 
@@ -632,6 +648,9 @@ function renderChrome() {
   const errs = [...new Set(Object.values(lanes).filter((r) => r.result === "failed" && r.error).map((r) => r.error))];
   $("#health").textContent = (bad && old ? `In the run of ${old}: ` : "") + (bad ? `${bad} source${bad > 1 ? "s" : ""} did not run${errs.length ? ": " + errs.join("; ") : ". See Today, Sources."}` : "All sources ran.");
   $("#health").classList.toggle("warn", !!bad);
+  const waiting = needsYou(d);
+  $("#needs").hidden = !waiting.length;
+  $("#needs").textContent = waiting.length ? "Needs you: " + waiting.map((w) => w.action).join("; ") : "";
 
   $("#chips").replaceChildren(...["P0", "P1", "P2", "P3"].map((p) =>
     el("button", { type: "button", class: "chip", "aria-pressed": String(state.pri.has(p)), title: PRI_NAME[p],
@@ -665,7 +684,8 @@ function openMore() {
     el("div", { class: "ctl" },
       el("button", { class: "btn ghost", type: "button", onclick: () => { items().forEach((e) => state.open.add(e.uid)); dlg.close(); render(); } }, "Expand all"),
       el("button", { class: "btn ghost", type: "button", onclick: () => { state.open.clear(); dlg.close(); render(); } }, "Collapse all")),
-    el("p", { class: "note" }, $("#health").textContent));
+    el("p", { class: "note" }, $("#health").textContent),
+    $("#needs").textContent ? el("p", { class: "note needs" }, $("#needs").textContent) : null);
   dlg.showModal();
 }
 
