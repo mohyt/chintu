@@ -102,19 +102,38 @@ class MainActivity : Activity() {
     private fun activityStore() = ActivityStore(this, store.gateway)
     /** Voice output is allowed unless the owner muted replies or switched on quiet mode. */
     private fun speakingAllowed() = ::quiet.isInitialized && autoSpeech.isChecked && !quiet.isChecked
-    /** The chat's 🔊/🔇: the same setting as "Read replies aloud"; muting also stops what is being said. */
-    private fun setMuted(muted: Boolean) {
-        if (autoSpeech.isChecked == muted) autoSpeech.isChecked = !muted
+    /**
+     * The agent's replies in this chat may be read aloud. A chat's 🔇 mutes only that chat's replies: Chintu still
+     * answers voice commands and keeps listening.
+     */
+    private fun repliesAllowed() = speakingAllowed() && !chatMuted()
+    private fun mutedChats(): Set<String> = preferences.getStringSet("muted_chats", emptySet()).orEmpty()
+    private fun chatMuted() = store.conversation?.optString("conversation_id")?.let { it in mutedChats() } == true
+    /** The chat's 🔊/🔇 mutes or unmutes the open chat; muting also stops what is being said. */
+    private fun toggleChatMute() {
+        val id = store.conversation?.optString("conversation_id").orEmpty()
+        if (!autoSpeech.isChecked) {
+            autoSpeech.isChecked = true; preferences.edit().putBoolean("auto_speech", true).apply()
+            if (id.isNotEmpty() && chatMuted()) preferences.edit().putStringSet("muted_chats", mutedChats() - id).apply()
+            updateMuteButton(); showStatus("Replies are read aloud again."); return
+        }
+        if (id.isEmpty()) { showStatus("Start a chat first, then mute it."); return }
+        val muted = !chatMuted()
+        // Keep the newest 200 muted chats; an archived chat's id is harmless if it stays.
+        preferences.edit().putStringSet("muted_chats", if (muted) (mutedChats() + id).toList().takeLast(200).toSet() else mutedChats() - id).apply()
         if (muted && ::speech.isInitialized && speech.isSpeaking) speech.stopSpeaking()
-        preferences.edit().putBoolean("auto_speech", !muted).apply()
         updateMuteButton()
-        showStatus(if (muted) "Muted. Replies appear in the chat only." else "Replies are read aloud again.")
+        showStatus(if (muted) "This chat is muted. Its replies appear on screen only; I still answer your voice commands." else "This chat's replies are read aloud again.")
     }
     private fun updateMuteButton() {
         if (!::muteButton.isInitialized || !::autoSpeech.isInitialized) return
-        val muted = !autoSpeech.isChecked
+        val muted = !autoSpeech.isChecked || chatMuted()
         muteButton.text = if (muted) "🔇" else "🔊"
-        muteButton.contentDescription = if (muted) "Replies are muted. Tap to read them aloud" else "Replies are read aloud. Tap to mute"
+        muteButton.contentDescription = when {
+            !autoSpeech.isChecked -> "Read replies aloud is off. Tap to turn it on"
+            muted -> "This chat is muted. Tap to read its replies aloud"
+            else -> "This chat's replies are read aloud. Tap to mute this chat"
+        }
     }
     private var city: String? = null
     private var greeted = false
@@ -581,7 +600,9 @@ class MainActivity : Activity() {
         chatTitle = label(titles, "New chat", 17f, ink, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
         chatSubtitle = label(titles, "", 12f, muted).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
         chatHeader.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
-        muteButton = pill("🔊", "Replies are read aloud. Tap to mute") { setMuted(autoSpeech.isChecked) }
+        titles.isClickable = true; titles.contentDescription = "Chat title. Tap to rename"
+        titles.setOnClickListener { store.conversation?.takeIf { it.optBoolean("created") }?.let { showRenameChat(it) } }
+        muteButton = pill("🔊", "Replies are read aloud. Tap to mute") { toggleChatMute() }
         chatHeader.addView(muteButton, LinearLayout.LayoutParams(-2, dp(40)).apply { marginEnd = dp(6) })
         chatHeader.addView(pill("#", "Tag this chat") { showTagChat() }, LinearLayout.LayoutParams(-2, dp(40)).apply { marginEnd = dp(6) })
         chatHeader.addView(pill("Tools", "Tools the agent can use") { showTools() }, LinearLayout.LayoutParams(-2, dp(40)))
@@ -1104,7 +1125,7 @@ class MainActivity : Activity() {
         val reply = pendingReply
         if (reply != null && foreground && !inDialog && !busy && !speech.isListening && !speech.isSpeaking) {
             pendingReply = null
-            if (autoSpeech.isChecked && selectedTask()?.optString("task_id") == reply.first) {
+            if (repliesAllowed() && selectedTask()?.optString("task_id") == reply.first) {
                 speak(reply.second); return
             }
         }
@@ -1712,7 +1733,7 @@ class MainActivity : Activity() {
         }
     }
     private fun maybeNarrate(updates: List<Pair<String, String>>) {
-        if (!working || !speakingAllowed() || !foreground || inDialog || speech.isListening || speech.isSpeaking) return
+        if (!working || !repliesAllowed() || !foreground || inDialog || speech.isListening || speech.isSpeaking) return
         val now = System.currentTimeMillis()
         if (updates.isNotEmpty()) lastProgressAt = now
         val fresh = updates.lastOrNull { it.first == "output" } ?: updates.lastOrNull()
@@ -1997,6 +2018,7 @@ class MainActivity : Activity() {
         val title = chat?.text("title")?.ifEmpty { null } ?: "New chat"
         chatLabel.text = "💬  $title  ›"
         chatTitle.text = title
+        updateMuteButton()
         val detail = chat?.let { value ->
             listOfNotNull(folderLabel(value.text("working_directory")), profileName(value.optString("execution_profile")),
                 value.text("model").takeIf { it.isNotEmpty() }?.let { modelName(it) }).joinToString(" · ") +
@@ -2225,11 +2247,11 @@ class MainActivity : Activity() {
                         selectChat(value)
                     }
                     row.contentDescription = title + (if (mine) ", current chat" else "") + ". " + last
-                    row.setOnLongClickListener { confirmArchive(value, dialog); true }
+                    row.setOnLongClickListener { showChatActions(value, dialog); true }
                     body.addView(row, LinearLayout.LayoutParams(-1, -2))
                 }
                 if (next != null) { button(body, "Load more chats") { dialog.dismiss(); handler.post { showChats(tag, next, rows) } }; gap(body, 8) }
-                label(body, "Hold a chat to archive it.", 12f, muted)
+                label(body, "Hold a chat to rename or archive it.", 12f, muted)
                 dialog = openOverlay("Chats · ${selectedComputer?.name.orEmpty()}" + (tag?.let { " · #$it" } ?: ""), scroller)
                 dialog.window?.setLayout(-1, -1)          // the whole screen, as a messaging app's list
             }
@@ -2282,6 +2304,39 @@ class MainActivity : Activity() {
         rebuildingSelections = false; persistChoices()
         if (selection()?.third != chat.getString("execution_profile"))
             showStatus("That chat's permission profile isn't offered any more, so your next message starts a new chat.")
+    }
+    /** Holding a chat in the list: rename it or archive it. */
+    private fun showChatActions(value: JSONObject, list: android.app.Dialog) {
+        val body = column(padding = 20)
+        val dialog = bottomSheet(value.text("title").ifEmpty { "Chat" }, body)
+        button(body, "Rename") { dialog.dismiss(); showRenameChat(value, list) }; gap(body, 8)
+        button(body, "Archive") { dialog.dismiss(); confirmArchive(value, list) }
+        showSheet(dialog)
+    }
+    /** A new name for a chat, saved on the computer; [list] is the Chats list to refresh, if it is open. */
+    private fun showRenameChat(value: JSONObject, list: android.app.Dialog? = null) {
+        if (needsUpdate("Renaming a chat")) return
+        val body = column(padding = 20)
+        val input = field(body, "Chat name", value.text("title"), true)
+        gap(body)
+        val dialog = bottomSheet("Rename chat", body)
+        button(body, "Save", true) {
+            val title = input.text.toString().split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ").take(120)
+            if (title.isEmpty()) { showStatus("Give the chat a name."); return@button }
+            dialog.dismiss()
+            val origin = store; val id = value.getString("conversation_id")
+            background("Renaming…") { ticket ->
+                val saved = api(origin).call("PATCH", "/api/v1/conversations/$id", JSONObject().put("title", title).toString())
+                ui(ticket) {
+                    origin.conversation?.takeIf { it.optString("conversation_id") == id }?.let { it.put("title", saved.text("title")); origin.conversation = it }
+                    renderChat(); showStatus("Renamed to “${saved.text("title")}”.")
+                    if (list?.isShowing == true) { list.dismiss(); handler.post { showChats() } }
+                }
+            }
+        }
+        gap(body, 8)
+        button(body, "Cancel") { dialog.dismiss() }
+        showSheet(dialog)
     }
     private fun confirmArchive(value: JSONObject, list: android.app.Dialog) {
         val body = column(padding = 20)
@@ -2875,7 +2930,7 @@ class MainActivity : Activity() {
     private fun pollEvents() {
         if (busy) { if (foreground && polling) { handler.removeCallbacks(poll); handler.postDelayed(poll, 1000) }; return }
         lastPollAt = System.currentTimeMillis()
-        val origin = store; val eventCursor = cursor; val selectedId = selectedTask()?.getString("task_id"); val speakNew = speakingAllowed()
+        val origin = store; val eventCursor = cursor; val selectedId = selectedTask()?.getString("task_id"); val speakNew = repliesAllowed()
         val watched = chatTurns.map { it.getString("task_id") }.toSet()
         background { ticket ->
             try {
@@ -2934,7 +2989,7 @@ class MainActivity : Activity() {
                         if (finished) { working = false; if (!speech.isListening && !speech.isSpeaking) setPhase(VoicePhase.IDLE) }
                         else maybeNarrate(progressLines)
                         snapshot?.let { showTask(it) }
-                        if (foreground && polling && speakNew && speakingAllowed())
+                        if (foreground && polling && speakNew && repliesAllowed())
                             messages.lastOrNull()?.let { pendingReply = selectedId!! to it }
                     }
                     // With the push stream up, polling is only a safety net; without it, poll every second while a
@@ -2977,7 +3032,7 @@ class MainActivity : Activity() {
                 val value = JSONObject(raw); working = false
                 val text = "${value.optString("computer")} finished. ${value.optString("speech")}"
                 lastReply = value.optString("speech"); output.text = text
-                handler.postDelayed({ if (foreground && speakingAllowed()) speak(text) }, 1200)
+                handler.postDelayed({ if (foreground && repliesAllowed()) speak(text) }, 1200)
                 greeted = true
             } catch (_: Exception) { }
         }
