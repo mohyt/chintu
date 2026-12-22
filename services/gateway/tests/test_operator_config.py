@@ -508,6 +508,30 @@ class AgentRuntimeConfigTests(unittest.TestCase):
         self.assertIn("desktop", adapter.capabilities().execution_profiles)
         self.assertEqual((adapter.max_turns, adapter.timeout_seconds, adapter.load_user_settings), (12, 120, False))
 
+    def test_full_access_adds_the_home_folder_for_full_access_only(self):
+        home = self.root / "home"
+        (home / "dev" / "app").mkdir(parents=True)
+        with patch.object(Path, "home", return_value=home):
+            self.assertNotIn("home-folder", self.load().settings.projects)  # Full access off
+            self.agent["profiles"] = ["inspect", "develop", "desktop"]
+            projects = self.load().settings.projects
+            self.assertEqual(projects["home-folder"]["path"], home.resolve())
+            self.assertEqual(projects["home-folder"]["execution_profiles"], ["desktop"])
+            value = deepcopy(self.value)
+            value["projects"][0]["execution_profiles"] = ["inspect", "develop"]
+            self.assertNotIn("home-folder", self.load(value).settings.projects)  # no workspace offers it
+            value = deepcopy(self.value)
+            value["projects"].append({"project_id": "home", "display_name": "Home", "path": str(home),
+                                      "execution_profiles": ["inspect"]})
+            self.assertNotIn("home-folder", self.load(value).settings.projects)  # already a workspace
+            settings, adapter = self.load().selected("claude-agent")
+            client, headers = self.client(create_app(settings, adapter))
+            listed = client.get("/api/v1/projects", headers=headers).json()["projects"]
+            self.assertIn({"project_id": "home-folder", "display_name": "Home folder (Full access)",
+                           "execution_profiles": ["desktop"]}, listed)
+            folders = client.get("/api/v1/directories?project_id=home-folder&path=dev", headers=headers).json()
+            self.assertEqual([entry["path"] for entry in folders["entries"]], ["dev/app"])
+
     def test_unavailable_runtime_or_env_override_blocks_selection(self):
         self.executable.unlink()
         with self.assertRaisesRegex(ValueError, "unavailable"):
