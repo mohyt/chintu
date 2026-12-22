@@ -16,7 +16,7 @@
 import json
 from datetime import timedelta
 
-from . import delivery, vault as okf
+from . import delivery, health as healths, vault as okf
 
 VERSION = "merge/1"
 LANE_RANK = {lane: index for index, lane in enumerate(okf.LANES)}
@@ -74,7 +74,7 @@ class Merge:
             "result": front.get("result", "failed") if at and at.date() == today.date() else "not run today",
             "at": self.v.iso(at),
             "run_type": front.get("run_type"),
-            "sources_health": front.get("sources_health") or [],
+            "sources_health": healths.clean(front.get("sources_health")),    # older reports read the same
             "error": str(front.get("error") or ""),
             "path": str(runs[-1].relative_to(self.v.data)),
         }
@@ -248,7 +248,8 @@ class Merge:
         front = {
             "type": "Ataria Today", "title": f"Ataria today {today:%Y-%m-%d}", "date": f"{today:%Y-%m-%d}",
             "slot": slot, "generated": {"by": VERSION, "at": self.v.iso(now)},
-            "summary": summary_line(c, lanes), "counts": c, "lanes": lanes, "read_errors": errors, "items": entries,
+            "summary": summary_line(c, lanes), "counts": c, "lanes": lanes, "needs_you": healths.actions(lanes),
+            "read_errors": errors, "items": entries,
         }
         out = okf.day_dir(self.app, today) / "today.md"
         okf.write(out, front, today_body(entries, lanes, today))
@@ -386,15 +387,19 @@ def today_body(entries, lanes, today):
     done = [e for e in entries if e["group"] == "done"]
     if done:
         lines += ["## Done today", ""] + [f"- [x] {e['title']} · {e['lane']}" for e in done] + [""]
+    waiting = healths.actions(lanes)
+    if waiting:
+        lines += ["## Needs you", ""] + [f"- {w['action']} ({w['lane']}/{w['name']})" for w in waiting] + [""]
     lines += ["## Lanes", ""]
     for lane, r in lanes.items():
-        bad = [s["name"] for s in r.get("sources_health", []) if s.get("status") not in ("ok", "skipped")]
+        bad = [s["name"] for s in r.get("sources_health", []) if s.get("status") not in ("ok", "skipped", "needs_you")]
         lines.append(f"- {lane}: {r['result']}" + (f" (sources: {', '.join(bad)})" if bad else ""))
     return "\n".join(lines)
 
 
 def needs_look(lanes):
-    """Lanes that failed or did not run (daily lanes only), and failed sources of daily lanes."""
+    """Lanes that failed or did not run (daily lanes only), and failed sources of daily lanes.
+    A source waiting on a sign-in is not here: see `health.actions`."""
     bad = []
     for lane, r in lanes.items():
         if r["result"] in ("failed", "unreadable") or (lane in DAILY_LANES and r["result"] in ("missing", "not run today")):
@@ -406,8 +411,13 @@ def needs_look(lanes):
 
 def summary_line(c, lanes):
     bad = needs_look(lanes)
+    waiting = needs_you_text(lanes)
     line = f"{c['open']} open: {c['P0']} P0, {c['P1']} P1, {c['P2']} P2, {c['P3']} P3; {c['done_today']} done today."
-    return line + (f" Needs a look: {', '.join(bad)}." if bad else "")
+    return line + (f" Needs a look: {', '.join(bad)}." if bad else "") + (f" Needs you: {waiting}." if waiting else "")
+
+
+def needs_you_text(lanes):
+    return "; ".join(w["action"] for w in healths.actions(lanes))
 
 
 def me_text(entries, c, lanes, slot, home_lines, family_names, url):
@@ -423,6 +433,8 @@ def me_text(entries, c, lanes, slot, home_lines, family_names, url):
     bad = needs_look(lanes)
     if bad:
         out.append("Unavailable: " + ", ".join(bad))
+    if needs_you_text(lanes):
+        out.append("Needs you: " + needs_you_text(lanes))
     if url:
         out.append(f"Dashboard: {url}")
     if home_lines:

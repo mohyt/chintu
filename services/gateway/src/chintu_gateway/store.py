@@ -21,6 +21,9 @@ RECAP_LIMIT = 6000
 ACTIVE = {"running", "waiting_for_input", "cancelling"}
 DEFAULT_TOKEN_TTL_DAYS = 30
 MAX_OPEN_ENROLLMENTS = 5
+# The pseudo-client that owns the tasks the board runs for cards (board.py). Every paired phone belongs to the
+# owner, so each may read such a task and its events by ID, as it reads the card that names it.
+BOARD_CLIENT = "board"
 
 
 def now():
@@ -406,6 +409,12 @@ class Store:
             return db.execute("SELECT 1 FROM clients WHERE client_id=? AND revoked=0 AND expires_at>?",
                               (client_id, time.time())).fetchone() is not None
 
+    def client_name(self, client_id):
+        """The name a phone paired with, for the board's history; None when unknown."""
+        with self.connection() as db:
+            row = db.execute("SELECT name FROM clients WHERE client_id=?", (client_id,)).fetchone()
+        return row["name"] if row else None
+
     def revoke(self, client_id):
         """True when a live client was revoked; revoking again or an unknown ID is False."""
         with self.transaction() as db:
@@ -418,7 +427,7 @@ class Store:
     def _get(self, db, task_id, client_id=None):
         """Snapshot by ID; with ``client_id`` another client's task is indistinguishable from none."""
         row = db.execute("SELECT snapshot, client_id FROM tasks WHERE task_id=?", (task_id,)).fetchone()
-        if row is None or (client_id is not None and row["client_id"] != client_id):
+        if row is None or (client_id is not None and row["client_id"] not in (client_id, BOARD_CLIENT)):
             raise ApiError(404, "not_found", "Task not found.")
         return json.loads(row["snapshot"])
 
@@ -924,8 +933,10 @@ class Store:
                 query += " AND task_id=?"
                 args.append(task_id)
             if client_id is not None:
-                query += " AND task_id IN (SELECT task_id FROM tasks WHERE client_id=?)"
-                args.append(client_id)
+                # A board task's events are readable by ID, never mixed into a phone's own stream.
+                query += " AND task_id IN (SELECT task_id FROM tasks WHERE client_id IN (?, ?))" if task_id is not None \
+                    else " AND task_id IN (SELECT task_id FROM tasks WHERE client_id=?)"
+                args += [client_id, BOARD_CLIENT] if task_id is not None else [client_id]
             rows = db.execute(query + " ORDER BY event_id LIMIT ?", (*args, limit + 1)).fetchall()
         events = [json.loads(row["envelope"]) for row in rows[:limit]]
         return {"events": events, "next_cursor": events[-1]["event_id"] if events else after,

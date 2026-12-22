@@ -48,6 +48,8 @@ PROFILE_TOOLS = {
     "inspect": READ_TOOLS,
     "develop": READ_TOOLS + WRITE_TOOLS + ("Bash",),
 }
+# Chintu's own in-process tool: it only hands a card request to the gateway, touches no file and runs no command.
+CARD_TOOL = "mcp__chintu__create_card"
 
 _HTTP_URL = re.compile(r"https?://[^\s'\"]*")
 _ABSOLUTE = re.compile(r"(?:^|[\s=:'\"(<>|;&,])(/[^\s'\"<>|;&)]*)")
@@ -232,8 +234,15 @@ def bash_allowed(workspace: Path, command: str) -> bool:
     return True
 
 
-def decide(workspace: Path, profile: str, tool_name: str, tool_input: dict, guard: Guard = Guard()) -> tuple[bool, str]:
-    """(allowed, reason) for one tool call under ``profile``."""
+def decide(workspace: Path, profile: str, tool_name: str, tool_input: dict, guard: Guard = Guard(),
+           extra_tools: tuple[str, ...] = ()) -> tuple[bool, str]:
+    """(allowed, reason) for one tool call under ``profile``.
+
+    ``extra_tools`` may only name Chintu's own card tool, present when the gateway gave the adapter a card sink;
+    it is never treated as a file or command tool.
+    """
+    if tool_name == CARD_TOOL and CARD_TOOL in extra_tools:
+        return True, "Chintu's card tool only proposes a card; the owner confirms it on the phone."
     allowed_tools = PROFILE_TOOLS.get(profile, ())
     if tool_name not in allowed_tools:
         return False, f"Chintu's {profile} profile does not include this tool."
@@ -252,14 +261,14 @@ def decide(workspace: Path, profile: str, tool_name: str, tool_input: dict, guar
 
 
 def workspace_hook(workspace: Path, profile: str, notes: list[str] | None = None, note_limit: int = 20,
-                   guard: Guard = Guard()):
+                   guard: Guard = Guard(), extra_tools: tuple[str, ...] = ()):
     """Build the PreToolUse callback; ``notes`` collects bounded denial messages for progress."""
     workspace = Path(workspace).resolve()
 
     async def pre_tool_use(input_data, tool_use_id, context):
         tool_name = str(input_data.get("tool_name", "")) if isinstance(input_data, dict) else ""
         tool_input = input_data.get("tool_input", {}) if isinstance(input_data, dict) else {}
-        allowed, reason = decide(workspace, profile, tool_name, tool_input, guard)
+        allowed, reason = decide(workspace, profile, tool_name, tool_input, guard, extra_tools)
         if not allowed and notes is not None and len(notes) < note_limit:
             notes.append(f"Refused by the {profile} profile: {tool_name[:60] or 'tool'}")
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse",

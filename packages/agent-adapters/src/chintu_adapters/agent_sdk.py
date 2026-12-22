@@ -11,7 +11,9 @@ there is no interactive approval path, so anything that would prompt is denied i
 ``inspect`` and ``develop`` register no bare ``allowed_tools`` entries: the SDK
 auto-approves such entries before any callback, so confinement is enforced by the
 PreToolUse hook in :mod:`chintu_adapters.confinement`, which decides every call.
-``desktop`` is the owner's explicit opt-in to ``bypassPermissions``.
+``desktop`` is the owner's explicit opt-in to ``bypassPermissions``. The one exception is
+Chintu's own ``mcp__chintu__create_card``, present only when the gateway passes a card sink:
+an in-process tool that can do nothing but propose a card, allowed in every profile.
 """
 
 import re
@@ -24,10 +26,10 @@ import logging
 from pathlib import Path
 import shutil
 import sys
-from typing import AsyncIterator
+from typing import AsyncIterator, Callable
 import uuid
 
-from .confinement import PROFILE_TOOLS, guard_for, sandbox_available, sandbox_settings, workspace_hook
+from .confinement import CARD_TOOL, PROFILE_TOOLS, guard_for, sandbox_available, sandbox_settings, workspace_hook
 from .types import (MAX_INSTRUCTION, AdapterCapabilities, AdapterEvent, BUILTIN_TOOLS, TaskCommand, bounded_text, builtin_tools,
                     result, tool_catalog)
 
@@ -162,6 +164,60 @@ PROJECT_HINT = (" When the working folder has a CLAUDE.md or AGENTS.md, read it 
                 "follow the owner's conventions in it.")
 
 
+CARD_HINT = (" A conversation stays a conversation: call create_card only when the owner's words ask for a card, a task "
+             "or a reminder, and read the card back in your answer.")
+
+CARD_SERVER = "chintu"
+CARD_TOOL_NAME = "create_card"
+CARD_DESCRIPTION = (
+    "Propose a card on the owner's board: a task for an agent or a to-do or reminder for the owner. Use it only when "
+    "the owner asks for a card, task or reminder. The card is not on the board until the owner confirms it on the phone.")
+CARD_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "title": {"type": "string", "minLength": 1, "maxLength": 300, "description": "What the card is about, in a few words."},
+        "label": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                  "description": "The card's one label, such as task, code-review or invest."},
+        "fields": {"type": "object", "maxProperties": 20,
+                   "description": "The label's fields by name: a string, or a list of strings (repos, tickers).",
+                   "additionalProperties": {"anyOf": [{"type": "string", "maxLength": 4000},
+                                                      {"type": "array", "maxItems": 50,
+                                                       "items": {"type": "string", "maxLength": 300}}]}},
+        "assign_to_agent": {"type": "boolean",
+                            "description": "true when an agent should do it; false (default) for the owner's own to-do."},
+        "due": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "description": "Due date, YYYY-MM-DD."},
+    },
+    "required": ["title", "label"],
+}
+CardSink = Callable[[str, dict], dict]
+
+
+def card_handler(card_sink: CardSink, task_id: str):
+    """The ``create_card`` tool body for one task: hand the request to the sink and read the card back."""
+
+    async def create_card(args):
+        args = args if isinstance(args, dict) else {}
+        request = {key: args[key] for key in ("title", "label", "fields", "assign_to_agent", "due") if key in args}
+        try:
+            # The sink writes to the gateway's store; keep it off the event loop.
+            card = await asyncio.to_thread(card_sink, task_id, request)
+        except ValueError as error:
+            return {"content": [{"type": "text", "text": f"The card was not created: {bounded_text(str(error), 400)}"}],
+                    "is_error": True}
+        except Exception as error:
+            log.warning("card sink failed: %s", type(error).__name__)
+            return {"content": [{"type": "text", "text": "The card could not be created."}], "is_error": True}
+        card = card if isinstance(card, dict) else {}
+        title = _single_line(card.get("title") or request.get("title") or "")
+        label = _single_line(card.get("label") or request.get("label") or "")
+        text = (f"Proposed card '{bounded_text(title, 300)}' with label {bounded_text(label, 40)}. "
+                "The owner confirms it on the phone before it is on the board.")
+        return {"content": [{"type": "text", "text": text}]}
+
+    return create_card
+
+
 class ClaudeAgentAdapter:
     provider = PROVIDER
 
@@ -173,7 +229,8 @@ class ClaudeAgentAdapter:
                  catalog_seconds: float = 300, stream_text: bool = True, max_delta_events: int = 800,
                  max_delta_bytes: int = 256 * 1024, delta_chars: int = 400, delta_seconds: float = 0.4,
                  home: Path | None = None, private_paths: tuple[Path, ...] = (), read_roots: tuple[Path, ...] = (),
-                 allowed_domains: tuple[str, ...] = (), sandbox: bool | None = None) -> None:
+                 allowed_domains: tuple[str, ...] = (), sandbox: bool | None = None,
+                 card_sink: CardSink | None = None) -> None:
         self.executable = executable
         self.persona = persona
         self.model = model
@@ -185,6 +242,8 @@ class ClaudeAgentAdapter:
         self.guard = guard_for(home or Path.home(), private_paths, read_roots)
         self.allowed_domains = tuple(allowed_domains)
         self.sandbox = sandbox_available() if sandbox is None else sandbox
+        # Set by the gateway when the board is on: the only thing the create_card tool can do is call it.
+        self.card_sink = card_sink
         self.max_turns = max_turns
         self.timeout_seconds = timeout_seconds
         self.stop_seconds = stop_seconds
@@ -279,18 +338,23 @@ class ClaudeAgentAdapter:
             return sdk.PermissionResultDeny(
                 message=f"Chintu's {profile} profile does not authorize this action without an interactive approval.")
 
+        extra_tools = (CARD_TOOL,) if self.card_sink is not None else ()
         sources = ["user"] if self.load_user_settings else []
         if policy.project_settings and self.load_user_settings:
             sources.append("project")
         options = dict(
             cwd=str(project), model=command.model or self.model, permission_mode=policy.permission_mode,
             tools=list(self._profile_tools(policy)) if policy.tools is not None else dict(CLAUDE_CODE_PRESET),
-            allowed_tools=list(policy.allowed_tools),
+            allowed_tools=list(policy.allowed_tools) + list(extra_tools),
             setting_sources=sources,
         )
+        if self.card_sink is not None:
+            card_tool = sdk.tool(CARD_TOOL_NAME, CARD_DESCRIPTION, CARD_SCHEMA)(card_handler(self.card_sink, command.task_id))
+            options["mcp_servers"] = {CARD_SERVER: sdk.create_sdk_mcp_server(CARD_SERVER, tools=[card_tool])}
         if policy.confined:
             # The hook is the single authority for every tool call; the callback only backs it up.
-            options["hooks"] = {"PreToolUse": [sdk.HookMatcher(hooks=[workspace_hook(project, profile, notes, guard=self.guard)])]}
+            hook = workspace_hook(project, profile, notes, guard=self.guard, extra_tools=extra_tools)
+            options["hooks"] = {"PreToolUse": [sdk.HookMatcher(hooks=[hook])]}
             options["can_use_tool"] = deny
             settings = sandbox_settings(self.guard, self.allowed_domains)
             if "Bash" not in options["tools"]:
@@ -302,7 +366,10 @@ class ClaudeAgentAdapter:
             persona = self.persona + (NOTES_HINT.format(folder=command.notes_dir) if command.notes_dir else "")
             if policy.confined:
                 persona += PROJECT_HINT
-            options["system_prompt"] = {"type": "preset", "preset": "claude_code", "append": persona}
+            options["system_prompt"] = {"type": "preset", "preset": "claude_code",
+                                        "append": persona + (CARD_HINT if extra_tools else "")}
+        elif extra_tools:
+            options["system_prompt"] = {"type": "preset", "preset": "claude_code", "append": CARD_HINT.strip()}
         if command.provider_session_id:
             options["resume"] = command.provider_session_id
             if command.fork:

@@ -1,0 +1,25 @@
+{
+  "cards": [
+    {
+      "card_id": "6f1d2c3b-4a5e-4f60-8b7a-9c0d1e2f3a4b",
+      "title": "Review open pull requests",
+      "label": "code-review",
+      "status": "review",
+      "fields": {"repos": ["example-org/api", "example-org/web"]},
+      "assign_to_agent": true,
+      "agent": "claude-agent",
+      "source": {"kind": "template", "ref": "0b8e7d6c-5a4f-4e3d-9c2b-1a0f9e8d7c6b"},
+      "parent_card_id": null,
+      "template_id": "0b8e7d6c-5a4f-4e3d-9c2b-1a0f9e8d7c6b",
+      "task_id": "3e2d1c0b-9a8f-4e7d-8c6b-5a4f3e2d1c0b",
+      "result": "Two pull requests reviewed; one missing test for the retry path.",
+      "due": null,
+      "created_at": "2026-12-21T09:00:00Z",
+      "updated_at": "2026-12-21T09:07:12Z",
+      "version": 4,
+      "history": []
+    }
+  ],
+  "next_cursor": null,
+  "counts": {"backlog": 3, "claimed": 0, "running": 1, "review": 1, "waiting": 1, "done": 7, "failed": 0}
+}

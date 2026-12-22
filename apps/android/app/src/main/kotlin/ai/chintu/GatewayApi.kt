@@ -9,7 +9,8 @@ class ApiFailure(val status: Int, val code: String, val retryable: Boolean, val 
     Exception("Gateway returned HTTP $status ($code).")
 
 /** Called off the main thread. System TLS validation remains enabled; redirects are rejected. */
-class GatewayApi(private val base: String, private val token: String? = null) {
+class GatewayApi(private val base: String, private val token: String? = null,
+                 private val connectTimeoutMs: Int = 10_000, private val readTimeoutMs: Int = 15_000) {
     companion object {
         fun validateBase(value: String): String {
             val uri = URI(value.trim())
@@ -29,7 +30,7 @@ class GatewayApi(private val base: String, private val token: String? = null) {
         try {
             connection.requestMethod = method
             connection.instanceFollowRedirects = false
-            connection.connectTimeout = 10_000; connection.readTimeout = 15_000
+            connection.connectTimeout = connectTimeoutMs; connection.readTimeout = readTimeoutMs
             connection.setRequestProperty("X-Chintu-Protocol", "1")
             connection.setRequestProperty("Accept", "application/json")
             token?.let { connection.setRequestProperty("Authorization", "Bearer $it") }

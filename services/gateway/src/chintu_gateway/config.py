@@ -1,5 +1,6 @@
 """Strict local operator config; contains references/evidence, never credentials."""
 
+import inspect
 import json
 import os
 import re
@@ -10,7 +11,7 @@ from pathlib import Path
 from chintu_adapters import ClaudeAdapter, ClaudeAgentAdapter, CodexAdapter, RuntimeEvidence
 from chintu_adapters.agent_sdk import DEFAULT_MODEL, PROFILE_POLICIES
 
-from . import ataria as atarias, okf, workspace
+from . import ataria as atarias, board as boards, okf, workspace
 from .app import Settings
 from .auth_env import assert_auth_environment
 from .contract import Contract, DEFAULT_CONTRACT
@@ -157,7 +158,7 @@ class OperatorConfig:
                             secret_file=self.settings.secret_file,
             contract_path=self.settings.contract_path, queue_limit=self.settings.queue_limit,
             runtime_evidence=evidence, login_method=runtime["login_method"], token_ttl_days=self.settings.token_ttl_days,
-            ataria=self.settings.ataria)
+            ataria=self.settings.ataria, board=self.settings.board)
         return settings, adapter
 
     def _selected_agent(self, runtime):
@@ -174,6 +175,9 @@ class OperatorConfig:
         extra["read_roots"] = (notes,)
         extra["allowed_domains"] = tuple(runtime.get("allowed_domains", []))
         # The notes folder joins the persona per task (TaskCommand.notes_dir), because the phone can change it.
+        if self.settings.board.enabled and "card_sink" in inspect.signature(ClaudeAgentAdapter).parameters:
+            # The create_card tool exists only with the board on; the app points the sink at its board.
+            extra["card_sink"] = self.settings.board.sink
         adapter = ClaudeAgentAdapter(runtime["executable"], model=runtime["model"],
                                      profiles=tuple(runtime["profiles"]),
                                      load_user_settings=runtime["load_user_settings"], **extra)
@@ -188,7 +192,7 @@ def load_config(path, contract_path=DEFAULT_CONTRACT):
     if path.stat().st_size > 65536:
         raise ValueError("Operator config exceeds 64 KiB")
     value = json.loads(path.read_text())
-    object_fields(value, ("version", "database", "projects", "runtimes"), ("queue_limit", "notes_dir", "vault", "token_ttl_days", "ataria", "services"))
+    object_fields(value, ("version", "database", "projects", "runtimes"), ("queue_limit", "notes_dir", "vault", "token_ttl_days", "ataria", "services", "board"))
     folder = chintu_folder(path)
     watched(value.get("services", []))
     if type(value["version"]) is not int or value["version"] != 1:
@@ -246,6 +250,9 @@ def load_config(path, contract_path=DEFAULT_CONTRACT):
                 if type(evidence[key]) is not bool:
                     raise ValueError("Evidence flags must be booleans")
     ataria = atarias.parse_config(value.get("ataria"), folder)
+    board = boards.parse_config(value.get("board"), folder)
+    if board.project_id is not None and board.project_id not in registered:
+        raise ValueError("board project_id must be a registered project ID")
     return OperatorConfig(Settings(database.resolve(), registered, Path(contract_path), queue_limit, notes_dir=notes_dir, vault=vault,
-                                   token_ttl_days=token_ttl_days, ataria=ataria,
+                                   token_ttl_days=token_ttl_days, ataria=ataria, board=board,
                                    secret_file=folder / "secrets" / "local.secret" if folder != path.parent else None), runtimes, folder)

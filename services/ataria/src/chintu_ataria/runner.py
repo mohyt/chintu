@@ -10,6 +10,8 @@ Run reports are `run-HHMM.md` in the state folder, where the merge and the dashb
 import fcntl
 import json
 import re
+import shutil
+import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -19,7 +21,7 @@ from pathlib import Path
 
 import yaml
 
-from . import board, delivery, profile as profiles, sources, templates, vault as okf
+from . import board, delivery, health as healths, profile as profiles, sources, templates, vault as okf
 
 SLOTS = ("morning", "midday")
 RESULTS = ("ok", "partial", "failed")
@@ -49,20 +51,16 @@ def closing_json(text):
 
 
 def clean_health(values):
-    out = []
-    for value in values if isinstance(values, list) else []:
-        if isinstance(value, dict) and value.get("name"):
-            status = value.get("status") if value.get("status") in ("ok", "partial", "failed", "skipped") else "partial"
-            out.append({"name": str(value["name"])[:60], "status": status, "note": str(value.get("note") or "")[:300]})
-    return out[:20]
+    return healths.clean(values)
 
 
 class Runner:
-    def __init__(self, profile, v, home, run_agent=None, say=print):
+    def __init__(self, profile, v, home, run_agent=None, say=print, run_command=subprocess.run, which=shutil.which):
         profile = profiles.with_news(profile)
         self.profile, self.v, self.home = profile, v, Path(home)
         self.flow = {name: self.configured(name, step) for name, step in flow().items()}
         self._run_agent = run_agent
+        self._run_command, self._which = run_command, which    # for the sign-in checks and `gh`; replaced in tests
         self._say = say
         self._print_lock = threading.Lock()
 
@@ -110,16 +108,24 @@ class Runner:
             return "never"
 
     def prepare(self, names, now):
-        """The folders the engine prepares, and the health of the sources it read itself."""
-        ready, health = {"NOTES": sources.notes_folder(self.profile, self.home, self.v.home),
-                         "STATEMENTS": sources.statements_folder(self.profile)}, {}
+        """The folders the engine prepares, and the health of the sources it read itself.
+
+        Sign-ins are checked first: a source waiting on the owner is reported as `needs_you` and is
+        not fetched, so neither the engine nor the agent spends the run on it.
+        """
+        ready = {"NOTES": sources.notes_folder(self.profile, self.home, self.v.home),
+                 "STATEMENTS": sources.statements_folder(self.profile)}
+        health = healths.prerun(self.profile, names, run=self._run_command, which=self._which)
+        waiting = {(job, h["name"]) for job, entries in health.items() for h in entries}
         for job, key, load in (("news", "FEEDS", lambda: sources.fetch_feeds(self.profile, self.v, now)),
-                               ("work", "GITHUB", lambda: sources.github_snapshot(self.profile, self.v))):
-            if job in names:
+                               ("work", "GITHUB", lambda: sources.github_snapshot(self.profile, self.v, self._run_command, self._which))):
+            if job in names and (job, key.lower()) not in waiting:
                 try:
-                    ready[key], health[job] = load()
+                    ready[key], found = load()
                 except Exception as error:
-                    health[job] = [{"name": key.lower(), "status": "failed", "note": type(error).__name__}]
+                    ready.pop(key, None)
+                    found = [{"name": key.lower(), "status": "failed", "note": type(error).__name__}]
+                health[job] = healths.clean(health.get(job, []) + found)
         return ready, health
 
     def job_folders(self, name, ready):
@@ -208,10 +214,14 @@ class Runner:
     def run_job(self, name, slot, ready=None, health=()):
         started = self.v.now()
         self.say(f"{name}: started ({self.profile['jobs'][name]['agent']})")
-        error, closing, refused = None, None, []
+        error, closing, refused, signed_out = None, None, [], []
         try:
             outcome = self.run_agent(self.spec(name, slot, started, ready or {}))
             error, refused = outcome.error, list(outcome.refused)
+            # Connectors the agent runtime found waiting on a sign-in, when the adapter reports them.
+            signed_out = [{"name": str(n)[:60], "status": "needs_you", "action": healths.action_for(n),
+                           "note": "the connector asks to be signed in again"}
+                          for n in (getattr(outcome, "needs_sign_in", None) or ())[:10]]
             closing = closing_json(outcome.text)
             if error is None and closing is None:
                 error = "The agent did not send its closing report"
@@ -219,10 +229,8 @@ class Runner:
             error = str(problem)[:300]
         closing = closing or {}
         result = "failed" if error else closing["result"]
-        sources_health = clean_health(closing.get("sources_health"))
-        known = {h["name"] for h in health}
-        sources_health = list(health) + [h for h in sources_health if h["name"] not in known]
-        if result == "ok" and any(h["status"] in ("failed", "partial") for h in sources_health):
+        sources_health = healths.merge(healths.clean(list(health) + signed_out), healths.clean(closing.get("sources_health")))[:20]
+        if result == "ok" and healths.troubled(sources_health):     # needs_you is not trouble: the lane ran
             result = "partial"
         finished = self.v.now()
         front = {"type": "Run", "title": f"{name} {slot} run", "lane": name, "run_type": slot,

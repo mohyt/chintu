@@ -1,0 +1,90 @@
+# The board: cards, labels, templates and decisions
+
+Design v0.1 · 21 December 2026 · Decision D44 · Status: phase 1 in progress, off by default
+
+Chintu answers questions in conversations, and Ataria writes a daily board of what it found. Neither gives agents work that runs on its own and comes back for a decision. The board does: every piece of agent work outside a conversation is a **card**. The owner can see each card, assign it and stop it, and decides what leaves their hands.
+
+The owner uses Chintu in three ways, and the board serves all three:
+
+- **Ask.** A voice or chat turn is a conversation. Its answer comes back in the chat, and nothing lands on the board unless the owner's words ask for it.
+- **Glance.** The board on the phone, or the dashboard on a computer, shows what agents did, what they prepared and what waits for the owner.
+- **Decide.** Anything that leaves the owner's hands (sending, posting, approving, filing, merging) comes to the phone as a decision to approve or deny. It keeps coming until the owner trusts that kind of action to run without asking.
+
+## Rules
+
+1. **No card, no work.** Agents run outside a conversation only from a card. A card has exactly one label, and records where it came from: the owner, a recurring template, a trigger, an agent's child card, or a conversation.
+2. **Assigning is explicit.** An agent claims a card only when "assign to agent" is ticked by the owner, a template or a rule. An unticked card is the owner's own to-do. Every tick and untick is in the card's history.
+3. **A conversation stays a conversation.** Fixed phrases on the phone ("add a card…", "create a task…", "remind me to…") and one tool inside a chat, `create_card`, put a card on the board. Chintu reads the card back and waits for a yes. A card from a chat waits in *Waiting on you* until the owner approves it.
+4. **One decision mechanism.** Proposed cards, results to accept and, later, screen-control steps are all decisions. Each kind has a policy: whether it expires, whether the phone must be unlocked to approve, and single use. **No timeout ever approves.** An unanswered decision waits, and it leads the next morning's board.
+5. **Off by default.** With `board.enabled` off, the board routes answer `404 board_disabled`, the phone shows nothing new, and Chintu behaves as 0.7.0.
+6. **Personal values are configuration.** Labels are defined in code. What fills them (repository choices, skills to use, extra instructions) comes from `config/labels.json` in the Chintu folder, and never from the repository.
+
+## Columns
+
+| Column | Meaning |
+| --- | --- |
+| Backlog | Not started. Ticked cards are claimed in turn |
+| Claimed, Running | An agent has it; Running has a gateway task |
+| Review | The agent's result waits for the owner (labels with review) |
+| Waiting on you | A decision on the card is pending |
+| Done, Failed | Finished; Failed keeps the reason in the history |
+
+## Labels in phase 1
+
+| Label | Who does it | Profile | Fields | Result |
+| --- | --- | --- | --- | --- |
+| `task` | The owner or an agent | inspect | — | Done |
+| `code-review` | Agent | inspect | `repos` (picked from configured choices) | Review: findings wait for the owner; nothing is posted to a pull request and nothing is approved there |
+| `invest` | Agent | inspect | `tickers` | Review: evidence with a source for every figure; never a trade and never a tip |
+
+Later phases add labels that can act outside the board (`reply`, `z-approval`, `bills`, `code`, `expense`, `travel`, `reels`, `post`). Each one brings its own gates and exact-name write tools.
+
+## Templates
+
+A template makes a card on a schedule: times on chosen days, or every N minutes (15 at least), in the owner's timezone. If the template's previous card is not yet done or failed, the next one is skipped. A paused template makes nothing. Ataria's jobs move onto templates in phase 2, and until then Ataria's own board keeps working unchanged.
+
+## How a card runs
+
+The gateway claims a ticked card and runs it as an ordinary task, through the same queue, adapters, confinement and limits as a phone request. Its prompt is built from the label's instruction, the owner's extra instructions and the card's title and fields. When the task finishes, the card moves to Review with an `accept_result` decision, or straight to Done for labels without review. If the task fails, is cancelled or is interrupted, the card moves to Failed. A card in flight survives a restart and is never run twice.
+
+## Configuration
+
+The board is a block in the gateway's configuration (`config/chintu.json`):
+
+```json
+"board": {"enabled": true, "timezone": "Area/City", "project_id": "<a registered project>"}
+```
+
+Every key is optional. The board is off by default. Without `timezone` it uses the computer's timezone, and without `project_id` it uses the first project that allows the label's profile. With the board on, the gateway also gives the chat agent its `create_card` tool.
+
+The owner's values for the labels live in `config/labels.json` in the Chintu folder. The gateway reads the file each time it needs it, so an edit needs no restart. A missing or broken file means no choices and no extra instructions.
+
+```json
+{"labels": {"code-review": {"choices": {"repos": ["org/repo"]}, "skills": ["review-skill"], "instructions": "…"}}}
+```
+
+## Behaviour worth knowing
+
+- **One card runs at a time** in phase 1, so the board never fills the queue the phone uses. When the queue is full, a claimed card waits and is tried again.
+- **Card runs are tasks owned by the board.** They stay out of the phone's task list, but any paired phone can open or cancel one by its ID. Moving a claimed or running card to the backlog or to done stops its run. A card's column cannot change while a decision on it is pending (`409 decision_pending`).
+- **Restarts.** A claimed card submits again with the same key, so its task is never run twice. A card that was running is marked failed, because its task was interrupted. Cards in the backlog or waiting, and pending decisions, stay as they were.
+- **Decisions.**
+  - Denying a proposed card moves it to done, with the note in its history.
+  - Denying a result moves the card back to the backlog, unticked.
+  - An `invest` result can be accepted only on an unlocked phone.
+  - Errors: `needs_unlock`, `decision_answered`, `decision_expired`, `stale_card_version`, `stale_template_version`.
+- **Limits.** A chat task can propose at most 20 cards, and the board holds at most 100 templates. A card proposed by a card's own run becomes its child, with the source `agent`.
+- **The phone.** The 📋 button appears only when the computer's board is on. The phone checks for decisions in three places:
+  - every 30 seconds while the app is open or a task is being watched;
+  - every 15 minutes in the background with the app closed, the most often Android allows a periodic job;
+  - after each finished turn.
+
+  New decisions arrive as one grouped notification. On the lock screen it shows only "Chintu needs a decision". When a decision needs an unlocked phone, its Approve button opens the app.
+
+## Phases
+
+1. **Foundation** (this document): cards, labels, templates, conversation to card, decisions, phone notifications, and "needs you" for missing sign-ins in Ataria. The first labels are `code-review` and `invest`.
+2. **Drafts:** replies to mail and Teams as drafts on the card, triggers, the catalog of skills and MCP servers, write tools granted by exact name, Ataria's jobs as templates, bills, and rule-based approvals in the expense tool.
+3. **Squad:** an autonomous level confined to its sandbox, a worktree per repository, a GitHub App, review by a different model, merge guards, the trust ladder, budgets. Squads of up to four agents on different models run on the always-on computer and on a laptop while it is awake.
+4. **More agents:** more agent adapters behind the same run, stream and stop interface, per-agent statistics, and handing a terminal session to the phone.
+5. **Acting for the owner:** expenses, travel, short videos with publishing, and screen control as a fallback.

@@ -5,10 +5,10 @@ import secrets
 import sqlite3
 import time
 from collections import deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from chintu_adapters import AdapterCapabilities, RuntimeEvidence
 from chintu_adapters.types import tool_catalog
@@ -28,6 +28,7 @@ from .manager import Manager
 from .store import Store
 from .systems import TailscaleDiscovery
 from . import ataria as atarias, ataria_web, notes, okf, pairing_page, sessions as saved_sessions, trash
+from . import board as boards
 from . import workspace as workspaces
 from .stream import EventHub, StreamRegistry, frame
 
@@ -56,6 +57,8 @@ class Settings:
     stream_check_seconds: float = 5
     # Optional Ataria engine on this machine (docs/13-ataria.md); None hides the Ataria tab on the phone.
     ataria: atarias.AtariaConfig | None = None
+    # The board (board.py); off unless chintu.json turns it on.
+    board: boards.BoardConfig = field(default_factory=boards.BoardConfig)
 
 
 DEFAULT_PORT = 8765
@@ -183,15 +186,55 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
     pair_limiter = RateLimiter()
     manager = Manager(store, contract, adapter, settings.projects)
     discovery = systems_discovery if systems_discovery is not None else TailscaleDiscovery()
+    board = boards.Board(store, settings.board) if settings.board.enabled else None
+    board_hub = EventHub()
+    if board is not None:
+        board.wakeup = board_hub
+        store.listeners.append(board_hub.notify)   # a task event may end a card's run
+        settings.board.sink.target = board.from_agent
+
+    def board_project(profile):
+        """Where a card runs: the configured project, else the first registered one allowing the profile."""
+        chosen = settings.board.project_id
+        candidates = [chosen] if chosen is not None else list(settings.projects)
+        return next((key for key in candidates if key in settings.projects
+                     and profile in settings.projects[key]["execution_profiles"]), None)
+
+    def board_can_run(profile):
+        if adapter is None or manager.faulted:
+            return False
+        capability = adapter.capabilities()
+        return capability.available and profile in capability.execution_profiles and board_project(profile) is not None
+
+    def board_start(key, profile, prompt, title):
+        """Run a card as an ordinary task, owned by the board; the key makes a resubmission a replay."""
+        if adapter is None or board_project(profile) is None:
+            raise unavailable()
+        value = contract.request("SubmitTask", {
+            "submission_key": key, "project_id": board_project(profile), "provider": adapter.capabilities().provider,
+            "instruction": prompt, "execution_profile": profile, "title": " ".join(title.split())[:120]})
+        snapshot, _ = store.submit(boards.BOARD_CLIENT, value, validate_capability)
+        manager.wakeup.set()
+        return snapshot
+
+    if board is not None:
+        board.start_task, board.can_run = board_start, board_can_run
 
     @asynccontextmanager
     async def lifespan(app):
         hub.bind(asyncio.get_running_loop())
+        runner = None
         if settings.enable_worker:
             await manager.start()
+            if board is not None:
+                runner = boards.started(board, board_hub)
         try:
             yield
         finally:
+            if runner is not None:
+                runner.cancel()
+                with suppress(asyncio.CancelledError):
+                    await runner
             if settings.enable_worker:
                 await manager.close()
 
@@ -200,6 +243,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
     app.state.store, app.state.manager, app.state.contract = store, manager, contract
     app.state.local_secret = local_secret
     app.state.hub, app.state.streams = hub, streams
+    app.state.board = board
 
     @app.exception_handler(ApiError)
     async def api_error(request, error):
@@ -293,7 +337,10 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
 
     @app.get("/api/v1/info")
     async def info():
-        return {"service": "chintu", "protocol_version": 1, "api_version": contract.version}
+        value = {"service": "chintu", "protocol_version": 1, "api_version": contract.version}
+        if board is not None:
+            value["features"] = ["board"]
+        return value
 
     def local_only(request: Request, presented=None):
         """Every local endpoint needs loopback peer, clean headers, loopback Host and the local proof."""
@@ -807,6 +854,112 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         await body(request, "ApprovalDecision")
         store.get(identifier(task_id), request.state.client_id)
         raise unavailable()
+
+    # --- The board (board.py): cards, recurring cards and the owner's decisions. ---
+    def board_on():
+        if board is None:
+            raise ApiError(404, "board_disabled", "The board is turned off on this computer.")
+        return board
+
+    def who(request):
+        return store.client_name(request.state.client_id) or "owner"
+
+    def query_choice(request, name, allowed, default=None):
+        value = request.query_params.get(name, default)
+        if value is not None and value not in allowed:
+            raise ApiError(422, "invalid_request", "Invalid %s." % name)
+        return value
+
+    @api.get("/labels")
+    async def list_labels():
+        return contract.validate("Labels", board_on().labels())
+
+    @api.get("/cards")
+    async def list_cards(request: Request):
+        found = board_on()
+        status = query_choice(request, "status", boards.STATUSES)
+        label = request.query_params.get("label")
+        if label is not None and not TAG.fullmatch(label):
+            raise ApiError(422, "invalid_request", "Invalid label.")
+        template_id = request.query_params.get("template_id")
+        cursor = request.query_params.get("cursor")
+        if cursor is not None and len(cursor) > 512:
+            raise ApiError(422, "invalid_request", "Card cursor is too long.")
+        page = found.cards_page(integer(request.query_params.get("limit", "50"), 1, 200), cursor, status, label,
+                                identifier(template_id) if template_id is not None else None)
+        return contract.validate("CardsPage", page)
+
+    @api.post("/cards")
+    async def create_card(request: Request):
+        found = board_on()
+        value = await body(request, "CardCreate")
+        if value.get("parent_card_id") is not None:
+            value["parent_card_id"] = identifier(value["parent_card_id"])
+        card, replayed = found.create_card(value, who(request))
+        return JSONResponse(contract.validate("Card", card), 200 if replayed else 201)
+
+    @api.get("/cards/{card_id}")
+    async def get_card(card_id: str):
+        return contract.validate("Card", board_on().card(identifier(card_id)))
+
+    @api.patch("/cards/{card_id}")
+    async def update_card(request: Request, card_id: str):
+        found = board_on()
+        card_id = identifier(card_id)
+        value = await body(request, "CardUpdate")
+        card, cancel = found.update_card(card_id, value, who(request))
+        if cancel is not None:
+            await stop_board_task(cancel)
+        return contract.validate("Card", card)
+
+    async def stop_board_task(task_id):
+        """The owner moved a card that was running: cancel its task like a phone's cancel would."""
+        capability = adapter.capabilities() if adapter is not None else AdapterCapabilities(
+            "scripted", False, (), False, False, False, False, False, "Provider is not enabled.")
+        try:
+            _, _, signal = store.mutate(boards.BOARD_CLIENT, task_id, "cancel", {"message_id": str(uuid4())}, capability)
+            manager.wakeup.set()
+            if signal:
+                await manager.cancel(signal)
+        except Exception as error:
+            logging.getLogger("chintu.board").warning("could not stop task %s: %s", task_id[:8], error.__class__.__name__)
+
+    @api.get("/templates")
+    async def list_templates():
+        return contract.validate("Templates", board_on().templates())
+
+    @api.post("/templates")
+    async def create_template(request: Request):
+        found = board_on()
+        value = await body(request, "TemplateCreate")
+        template, replayed = found.create_template(value)
+        return JSONResponse(contract.validate("Template", template), 200 if replayed else 201)
+
+    @api.patch("/templates/{template_id}")
+    async def update_template(request: Request, template_id: str):
+        found = board_on()
+        template_id = identifier(template_id)
+        value = await body(request, "TemplateUpdate")
+        return contract.validate("Template", found.update_template(template_id, value))
+
+    @api.delete("/templates/{template_id}")
+    async def delete_template(template_id: str):
+        return contract.validate("Template", board_on().delete_template(identifier(template_id)))
+
+    @api.get("/decisions")
+    async def list_decisions(request: Request):
+        found = board_on()
+        state = query_choice(request, "state", ("pending", "all"), "pending")
+        page = found.decisions_page(state, integer(request.query_params.get("after", "0")),
+                                    integer(request.query_params.get("limit", "50"), 1, 200))
+        return contract.validate("DecisionsPage", page)
+
+    @api.post("/decisions/{decision_id}/answer")
+    async def answer_decision(request: Request, decision_id: str):
+        found = board_on()
+        decision_id = identifier(decision_id)
+        value = await body(request, "DecisionAnswer")
+        return contract.validate("Decision", found.answer(decision_id, value, who(request)))
 
     @api.get("/artifacts/{artifact_id}")
     async def artifact(artifact_id: str):

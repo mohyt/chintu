@@ -109,6 +109,14 @@ Use `state` for open/closed, never `status`. Amounts only in the finance lane.
 End with only this JSON object:
 
 ```json
-{"result": "ok|partial|failed", "sources_health": [{"name": "outlook", "status": "ok|partial|failed|skipped", "note": "OK | Stale <why> | Unavailable <why>"}],
+{"result": "ok|partial|failed", "sources_health": [{"name": "outlook", "status": "ok|partial|failed|skipped|needs_you", "note": "OK | Stale <why> | Unavailable <why>"}],
  "counts": {"new": 0, "updated": 0, "closed": 0, "open": 0}, "notes": "two or three lines, no private content"}
 ```
+
+**A missing sign-in is not a failure.** When a source cannot be read because a sign-in or an
+authorisation is missing, has expired or was revoked (the connector asks to be authorised or
+connected again, a token expired, a CLI is not logged in), report it as
+`{"name": "<source>", "status": "needs_you", "action": "sign in to <the connector or tool>", "note": "<what it said, no private content>"}`,
+never as `failed` or `partial`, and do not try to sign in yourself. `action` is a few words that
+tell {{ owner.name }} what to do. If the other sources were read, the result is still `ok`. Use `failed`
+only for a source that broke for another reason (an error, a timeout, nothing came back).
