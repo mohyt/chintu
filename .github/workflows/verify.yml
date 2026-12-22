@@ -44,10 +44,22 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      # Gradle plugins and libraries come from Maven repositories, which now and then fail to answer.
+      # Keep them between runs, so a run needs the network only when the build files change.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            apps/android/.tooling
+          key: android-${{ hashFiles('apps/android/**/*.gradle.kts', 'apps/android/gradle/**', 'apps/android/tools/android.py') }}
+          restore-keys: android-
       - name: Compile APK and run lint
         run: |
           python3 apps/android/tools/android.py fetch
-          python3 apps/android/tools/android.py build :app:assembleDebug :app:lintDebug :app:assembleDebugAndroidTest
+          build() { python3 apps/android/tools/android.py build :app:assembleDebug :app:lintDebug :app:assembleDebugAndroidTest; }
+          # One more try after a pause when a download failed; a real build error fails twice.
+          build || { sleep 30; build; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

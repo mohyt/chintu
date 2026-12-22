@@ -346,6 +346,31 @@ class BoardRunnerTests(BoardApiTests):
         time.sleep(.2)
         self.assertEqual(self.call("GET", "/cards/" + card["card_id"])["status"], "done")
 
+    def test_a_phone_cannot_send_new_work_to_a_card_run(self):
+        card = self.wait_card(self.card(title="Long one [wait]", assign_to_agent=True)["card_id"], "running")
+        task = self.call("GET", "/tasks/" + card["task_id"])
+        self.call("POST", "/tasks/%s/messages" % card["task_id"],
+                  {"message_id": uid(), "expected_task_version": task["task_version"], "instruction": "Do more"}, 404, "Error")
+        self.call("POST", "/tasks/%s/cancel" % card["task_id"], {"message_id": uid()}, 200)
+
+    def test_a_run_that_cannot_be_stopped_is_said_and_unticked(self):
+        card = self.wait_card(self.card(title="Long one [wait]", assign_to_agent=True)["card_id"], "running")
+        store = self.app.state.store
+        real = store.mutate
+
+        def refuse(client_id, task_id, operation, *rest):
+            if operation == "cancel":
+                raise RuntimeError("runtime unavailable")
+            return real(client_id, task_id, operation, *rest)
+        with patch.object(store, "mutate", refuse):
+            moved = self.call("PATCH", "/cards/" + card["card_id"],
+                              {"expected_version": card["version"], "status": "backlog"}, 200, "Card")
+        self.assertFalse(moved["assign_to_agent"])
+        history = self.call("GET", "/cards/" + card["card_id"])["history"]
+        self.assertTrue(any("could not be stopped" in entry["text"] for entry in history), history)
+        time.sleep(.3)
+        self.assertEqual(self.call("GET", "/cards/" + card["card_id"])["status"], "backlog")   # not claimed again
+
     def test_queue_limit_is_respected(self):
         self.stop()
         self.start(worker=False)

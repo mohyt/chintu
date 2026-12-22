@@ -25,6 +25,7 @@ object Decisions {
     /** Opens the app on the Cards board: decision notifications, and an approve that needs the phone unlocked. */
     const val ACTION_OPEN_BOARD = "ai.chintu.action.OPEN_BOARD"
     private const val EXTRA_DECISION = "ai.chintu.decision"
+    private const val EXTRA_GATEWAY = "ai.chintu.gateway"
 
     class Poll(val fresh: List<JSONObject>, val pending: Int)
 
@@ -100,7 +101,7 @@ object Decisions {
                     .setSubText(computer).setGroup(GROUP).setAutoCancel(true)
                     .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(publicVersion(context, gateway))
                     .setContentIntent(openBoard(context, gateway, CardBoard.notificationId(id)))
-                    .addExtras(Bundle().apply { putString(EXTRA_DECISION, id) })
+                    .addExtras(Bundle().apply { putString(EXTRA_DECISION, id); putString(EXTRA_GATEWAY, gateway) })
                     .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(context, R.drawable.chintu_icon), if (needsUnlock) "Approve (unlock)" else "Approve",
                         answerIntent(context, gateway, decision, true)).build())
                     .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(context, R.drawable.chintu_icon), "Deny", answerIntent(context, gateway, decision, false)).build())
@@ -139,12 +140,16 @@ object Decisions {
         if (manager.activeNotifications.none { it.notification.group == GROUP && it.id != SUMMARY_ID }) manager.cancel(SUMMARY_ID)
     }
 
-    /** Removes notifications of decisions that are no longer pending, after the board has the full list. */
-    fun prune(context: Context, pending: Set<String>) {
+    /**
+     * Removes notifications of this computer's decisions that are no longer pending, after the board has its full list.
+     * Another computer's decisions are not in that list, so their notifications stay.
+     */
+    fun prune(context: Context, gateway: String, pending: Set<String>) {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.activeNotifications.filter { it.notification.group == GROUP && it.id != SUMMARY_ID }.forEach {
             val id = it.notification.extras.getString(EXTRA_DECISION)
-            if (id != null && id !in pending) manager.cancel(it.id)
+            val from = it.notification.extras.getString(EXTRA_GATEWAY)
+            if (id != null && from == gateway && id !in pending) manager.cancel(it.id)
         }
         if (manager.activeNotifications.none { it.notification.group == GROUP && it.id != SUMMARY_ID }) manager.cancel(SUMMARY_ID)
     }
@@ -157,7 +162,7 @@ object Decisions {
             .setContentTitle(title.ifBlank { "Decision" }).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
             .setGroup(GROUP).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion(context, gateway)).setContentIntent(openBoard(context, gateway, CardBoard.notificationId(decisionId)))
-            .addExtras(Bundle().apply { putString(EXTRA_DECISION, decisionId) }).build()
+            .addExtras(Bundle().apply { putString(EXTRA_DECISION, decisionId); putString(EXTRA_GATEWAY, gateway) }).build()
         try { manager.notify(CardBoard.notificationId(decisionId), notification) } catch (_: SecurityException) { }
     }
 }

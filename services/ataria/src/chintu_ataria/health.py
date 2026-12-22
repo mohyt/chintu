@@ -13,6 +13,8 @@ network error is never reported as the owner's job).
 
 import json
 import re
+import os
+import socket
 import shutil
 import subprocess
 from importlib import resources
@@ -32,7 +34,7 @@ _SIGN_IN = re.compile(
     r"|auth (failed|required|needed|expired)|needs? (an? )?(authori[sz]ation|auth\b|consent)"
     r"|authori[sz]ation (is )?(required|needed|missing|expired|revoked)|(token|session|credentials?|login|sign[- ]?in)"
     r" (has |have |is |are )?(expired|revoked|missing|invalid)|(expired|invalid|missing) (token|session|credentials?)"
-    r"|needs-auth|oauth)\b", re.I)
+    r"|needs-auth|oauth (sign[- ]?in|consent|authori[sz]ation) (is )?(required|needed|expired|revoked))\b", re.I)
 _NETWORK = re.compile(r"\b(time[d]? ?out|timeout|network|could not resolve|connection (refused|reset)|unreachable|offline)\b", re.I)
 
 # How a source is named in an action. Anything else is named as the job reported it.
@@ -122,19 +124,33 @@ def _source(profile, area, name):
     return ((profile.get(area) or {}).get("sources") or {}).get(name) or {}
 
 
-def check_github(run=subprocess.run, which=shutil.which):
-    """`gh auth status`: local, with one light token check per signed-in host, bounded by a timeout."""
+def _resolves(host):
+    """True when the host's name resolves: a quick way to tell "offline" from "signed out"."""
+    try:
+        socket.getaddrinfo(host, 443)
+        return True
+    except OSError:
+        return False
+
+
+def check_github(run=subprocess.run, which=shutil.which, env=None, resolves=None):
+    """`gh auth status` for the one host the GitHub search uses (`GH_HOST`, else github.com), bounded by a timeout.
+
+    Only that host is checked, so a stale token for another host or account does not stop the run. gh reports a
+    failed name lookup as an invalid token, so when the host does not resolve the check cannot tell and stays silent.
+    """
     gh = which("gh")
     if not gh:
         return None                     # not installed: the snapshot reports it as skipped
+    host = (os.environ if env is None else env).get("GH_HOST") or "github.com"
     try:
-        done = run([gh, "auth", "status"], capture_output=True, text=True, timeout=CHECK_SECONDS)
+        done = run([gh, "auth", "status", "--hostname", host], capture_output=True, text=True, timeout=CHECK_SECONDS)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if done.returncode == 0:
         return None
     said = f"{done.stdout or ''} {done.stderr or ''}"
-    if _NETWORK.search(said):
+    if _NETWORK.search(said) or not (resolves or _resolves)(host):
         return None                     # could not tell; let the run try
     return {"name": "github", "status": "needs_you", "action": action_for("github"),
             "note": "gh is not signed in or its token has expired; run `gh auth login`"}

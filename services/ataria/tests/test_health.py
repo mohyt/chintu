@@ -1,9 +1,11 @@
 """Sources that wait on a sign-in: the `needs_you` status, the checks before a run, and the board."""
 
 import json
+import os
 import subprocess
 import types
 import unittest
+from unittest import mock
 
 from chintu_ataria import board, health, leaks, runner, vault as okf
 
@@ -68,6 +70,13 @@ class PrerunTests(Case):
     def setUp(self):
         super().setUp()
         self.profile["work"]["sources"]["github"]["enabled"] = True
+        resolves = health._resolves
+        health._resolves = lambda host: True              # no real name lookups in tests
+        self.addCleanup(setattr, health, "_resolves", resolves)
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("GH_HOST", None)
 
     def test_github_check(self):
         calls = []
@@ -75,7 +84,7 @@ class PrerunTests(Case):
         self.assertEqual(found, {"work": [{"name": "github", "status": "needs_you", "action": "sign in to GitHub CLI",
                                            "note": "gh is not signed in or its token has expired; run `gh auth login`"}]})
         argv, kwargs = calls[0]
-        self.assertEqual((argv, kwargs["timeout"]), (["/bin/gh", "auth", "status"], health.CHECK_SECONDS))
+        self.assertEqual((argv, kwargs["timeout"]), (["/bin/gh", "auth", "status", "--hostname", "github.com"], health.CHECK_SECONDS))
 
     def test_nothing_to_report(self):
         cases = [
@@ -90,6 +99,16 @@ class PrerunTests(Case):
             self.assertEqual(health.prerun(self.profile, names, run=run, which=which), {})
         self.profile["work"]["sources"]["github"]["enabled"] = False
         self.assertEqual(health.prerun(self.profile, ["work"], run=gh_says(1), which=GH), {})
+
+    def test_only_the_search_host_and_never_when_offline(self):
+        calls = []
+        found = health.check_github(run=gh_says(1, "The token in keyring is invalid", calls), which=GH,
+                                    env={"GH_HOST": "git.example.com"}, resolves=lambda host: True)
+        self.assertEqual(found["status"], "needs_you")
+        self.assertEqual(calls[0][0], ["/bin/gh", "auth", "status", "--hostname", "git.example.com"])
+        # gh calls a failed name lookup an invalid token: offline is not a sign-in to ask for.
+        self.assertIsNone(health.check_github(run=gh_says(1, "The token in keyring is invalid"), which=GH, env={},
+                                              resolves=lambda host: False))
 
     def test_a_broken_check_never_stops_the_run(self):
         def boom(**kwargs):
@@ -116,7 +135,7 @@ class PrerunTests(Case):
         front, calls = self.run_work(gh_says(1, "not logged in"),
                                      closing(sources_health=[{"name": "github", "status": "failed", "note": "no snapshot"},
                                                              {"name": "outlook", "status": "ok", "note": "OK"}]))
-        self.assertEqual(calls, [["/bin/gh", "auth", "status"]])           # no `gh search`
+        self.assertEqual(calls, [["/bin/gh", "auth", "status", "--hostname", "github.com"]])           # no `gh search`
         self.assertEqual(front["result"], "ok")
         self.assertEqual([(h["name"], h["status"]) for h in front["sources_health"]], [("github", "needs_you"), ("outlook", "ok")])
         self.assertIn("(not available today)", self.ran[0].prompt)

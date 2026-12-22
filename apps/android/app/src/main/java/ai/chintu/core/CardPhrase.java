@@ -18,7 +18,7 @@ public final class CardPhrase {
 
     private static final Pattern PHRASE = Pattern.compile(
             "^(?:(?:hey |ok |okay )?chintu[\\s,.:;!-]*)?(?:please )?(add (?:a |an |one )?(?:new )?(?:agent )?card|create (?:a |an |one )?(?:new )?(?:agent )?task|remind me)\\b"
-                    + "[\\s,.:;-]*(.*)$", Pattern.CASE_INSENSITIVE);
+                    + "([\\s,.:;-]*)(.*)$", Pattern.CASE_INSENSITIVE);
     /** "for an agent", "assign it to the agent", "by an agent": ticks the card and is not part of the title. */
     private static final Pattern AGENT = Pattern.compile(
             "(?:^|[\\s,;]+)(?:and )?(?:for|by|assign(?:ed)?(?: it)? to|give it to|have) (?:an|the|a) agent\\b(?: to\\b)?[\\s,;:]*",
@@ -60,7 +60,7 @@ public final class CardPhrase {
         Matcher m = PHRASE.matcher(text);
         if (!m.matches()) return null;
         boolean reminder = m.group(1).toLowerCase(Locale.ROOT).startsWith("remind");
-        String rest = m.group(2).trim();
+        String rest = m.group(3).trim();
         if (reminder) {
             // "remind me to X", "remind me that X", "remind me about X"; "remind me" alone is not a card.
             Matcher lead = LEAD.matcher(rest);
@@ -69,6 +69,11 @@ public final class CardPhrase {
             return make(rest, false, true);
         }
         boolean agent = m.group(1).toLowerCase(Locale.ROOT).contains("agent");
+        // "create a task list for the sprint" asks for a task list, not a card: after "create a task" the words must
+        // be set off ("create a task: …", "create a task to …", "create a task for an agent …"). Cards are Chintu's
+        // own word, so "add a card …" needs nothing more.
+        if (m.group(1).toLowerCase(Locale.ROOT).startsWith("create") && !m.group(2).matches(".*[,.:;-].*")
+                && !LEAD.matcher(rest).lookingAt() && !AGENT.matcher(" " + rest).lookingAt()) return null;
         Matcher named = AGENT.matcher(rest);
         StringBuilder kept = new StringBuilder();
         int from = 0;

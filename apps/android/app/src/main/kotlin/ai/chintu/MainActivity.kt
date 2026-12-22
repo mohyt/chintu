@@ -264,7 +264,11 @@ class MainActivity : Activity() {
         renderComputers(); updateDestination(); audioChanged()
         restoreOpenNote()
         handleWakeIntent(intent)
-        if (intent?.action == Decisions.ACTION_OPEN_BOARD) openBoardOnConnect = true
+        if (intent?.action == Decisions.ACTION_OPEN_BOARD) {
+            // Open the board of the computer the decision came from, not whichever one was chosen last.
+            computers.all().firstOrNull { it.url == intent.getStringExtra("gateway") }?.let { computers.activate(it.url); selectedComputer = it }
+            openBoardOnConnect = true
+        }
         if (guard.pending() != null) showStatus("An instruction is waiting for a receipt. Retry it on this computer.")
     }
 
@@ -1237,7 +1241,15 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent); setIntent(intent)
         if (handleWakeIntent(intent) && foreground) { wakeLaunch = false; onWakeWord() }
-        if (intent.action == Decisions.ACTION_OPEN_BOARD) { if (connected && boardEnabled && !busy) showBoard() else openBoardOnConnect = true }
+        if (intent.action == Decisions.ACTION_OPEN_BOARD) {
+            val from = computers.all().firstOrNull { it.url == intent.getStringExtra("gateway") }
+            when {
+                // The decision came from another computer: switch to it, then show its board.
+                from != null && from.url != selectedComputer?.url && !busy -> { openBoardOnConnect = true; connect(from, false) }
+                connected && boardEnabled && !busy -> showBoard()
+                else -> openBoardOnConnect = true
+            }
+        }
     }
     /** The wake-word service opened the app: show it over the lock screen and listen once visible. */
     private fun handleWakeIntent(intent: Intent?): Boolean {
@@ -2750,7 +2762,7 @@ class MainActivity : Activity() {
         val counts = data.cards.optJSONObject("counts")?.let { c -> c.keys().asSequence().associateWith { c.optInt(it) } }.orEmpty()
         val decisionList = data.decisions.getJSONArray("decisions").let { list -> (0 until list.length()).map { list.getJSONObject(it) } }
             .filter { it.optString("state") == "pending" }
-        Decisions.prune(this, decisionList.map { it.getString("decision_id") }.toSet())
+        Decisions.prune(this, store.gateway, decisionList.map { it.getString("decision_id") }.toSet())
         decisionsPending = data.decisions.optInt("pending", decisionList.size); updateCardsButton()
         val decided = decisionList.mapNotNull { it.text("card_id").ifEmpty { null } }.toSet()
         button(body, "＋  Add card", true) { showAddCard() }

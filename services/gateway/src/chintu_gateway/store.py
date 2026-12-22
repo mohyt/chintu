@@ -584,6 +584,10 @@ class Store:
             if existing is not None:
                 return existing, True, None
             snapshot = self._get(db, task_id, client_id)
+            if operation != "cancel" and client_id != BOARD_CLIENT and db.execute(
+                    "SELECT 1 FROM tasks WHERE task_id=? AND client_id=?", (task_id, BOARD_CLIENT)).fetchone():
+                # A card's run belongs to the board: a phone may open or cancel it, never send it new work.
+                raise ApiError(404, "not_found", "Task not found.")
             if operation == "followup":
                 if body["expected_task_version"] != snapshot["task_version"]:
                     raise ApiError(409, "stale_task_version", "Task changed; refresh before sending new work.")

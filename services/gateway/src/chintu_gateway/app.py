@@ -908,21 +908,32 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         card_id = identifier(card_id)
         value = await body(request, "CardUpdate")
         card, cancel = found.update_card(card_id, value, who(request))
-        if cancel is not None:
-            await stop_board_task(cancel)
+        if cancel is not None and not await stop_board_task(cancel):
+            # The card has moved, but its task is still going: say so on the card instead of claiming it stopped,
+            # and untick it, so no agent claims it for a second run while the first one may still be going.
+            card = found.note(card_id, "board", "Its run could not be stopped; task %s may still finish. "
+                              "Unticked so it does not run twice" % cancel[:8], untick=True)
         return contract.validate("Card", card)
 
     async def stop_board_task(task_id):
-        """The owner moved a card that was running: cancel its task like a phone's cancel would."""
+        """The owner moved a card that was running: cancel its task like a phone's cancel would.
+
+        False when the cancel was refused (for example, the agent runtime is unavailable), so the task goes on.
+        """
         capability = adapter.capabilities() if adapter is not None else AdapterCapabilities(
             "scripted", False, (), False, False, False, False, False, "Provider is not enabled.")
         try:
             _, _, signal = store.mutate(boards.BOARD_CLIENT, task_id, "cancel", {"message_id": str(uuid4())}, capability)
-            manager.wakeup.set()
-            if signal:
-                await manager.cancel(signal)
         except Exception as error:
             logging.getLogger("chintu.board").warning("could not stop task %s: %s", task_id[:8], error.__class__.__name__)
+            return False
+        manager.wakeup.set()
+        if signal:
+            try:
+                await manager.cancel(signal)
+            except Exception:
+                pass   # The cancel is committed; the worker reconciles the outcome, as for a phone's cancel.
+        return True
 
     @api.get("/templates")
     async def list_templates():

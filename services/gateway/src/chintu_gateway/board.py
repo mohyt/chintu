@@ -476,6 +476,15 @@ class Board:
         self.wake()
         return card, cancel
 
+    def note(self, card_id, by, text, untick=False):
+        """Add a line to a card's history; with untick, also take the card off the agents' list. Returns the card."""
+        with self.store.transaction() as db:
+            self._row(db, card_id)
+            if untick:
+                self._change(db, card_id, assign_to_agent=0)
+            self._history(db, card_id, by, text)
+            return self._view(self._row(db, card_id), self._entries(db, card_id))
+
     def _submitted(self, db, row):
         """The task a claimed card's current run already submitted, if any (a restart can leave one queued)."""
         found = db.execute("SELECT task_id FROM operations WHERE client_id=? AND operation='submit' AND key=?",

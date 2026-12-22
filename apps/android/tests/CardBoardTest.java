@@ -88,7 +88,7 @@ public final class CardBoardTest {
         phrase("add card send the report to the agency", "Send the report to the agency", false, false);
         for (String other : Arrays.asList("remind me", "remind me later", "add a card", "create a task for an agent",
                 "what's on my calendar", "can you add a card to the board?", "please list my cards", "Additional cards are fine",
-                "add a cardigan to my list")) {
+                "add a cardigan to my list", "create a task list for the sprint in Jira", "create a task queue in the worker")) {
             check(CardPhrase.parse(other) == null, "Not a card phrase: " + other);
         }
         check(CardPhrase.parse("add a card for an agent to check X").readBack()
