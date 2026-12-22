@@ -187,6 +187,24 @@ class OperatorConfig:
         return self.settings, adapter
 
 
+HOME_FOLDER = "home-folder"
+
+
+def home_folder(registered, agent, home=None):
+    """With Full access on, offer the owner's home folder as one more workspace, for Full access only.
+
+    Full access already lets the agent work anywhere; this lets the phone pick a folder outside the
+    registered workspaces. Nothing is added when Full access is off, when a workspace already is the
+    home folder, or when the id is taken.
+    """
+    home = Path(home or Path.home()).resolve()
+    if (not isinstance(agent, dict) or agent.get("enabled") is not True or "desktop" not in agent.get("profiles", ())
+            or not any("desktop" in project["execution_profiles"] for project in registered.values())
+            or HOME_FOLDER in registered or any(project["path"] == home for project in registered.values())):
+        return
+    registered[HOME_FOLDER] = {"display_name": "Home folder (Full access)", "path": home, "execution_profiles": ["desktop"]}
+
+
 def load_config(path, contract_path=DEFAULT_CONTRACT):
     path = Path(path).resolve()
     if path.stat().st_size > 65536:
@@ -249,6 +267,7 @@ def load_config(path, contract_path=DEFAULT_CONTRACT):
             for key in evidence_fields - {"version", "execution_profiles", "record"}:
                 if type(evidence[key]) is not bool:
                     raise ValueError("Evidence flags must be booleans")
+    home_folder(registered, runtimes.get(AGENT_PROVIDER))
     ataria = atarias.parse_config(value.get("ataria"), folder)
     board = boards.parse_config(value.get("board"), folder)
     if board.project_id is not None and board.project_id not in registered:

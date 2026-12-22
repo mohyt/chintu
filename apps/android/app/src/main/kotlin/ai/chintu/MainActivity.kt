@@ -33,6 +33,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
+/** The workspace a computer adds for its home folder when Full access is on (gateway config.HOME_FOLDER). */
+private const val HOME_FOLDER = "home-folder"
+
 class MainActivity : Activity() {
     private val ink = Color.rgb(244, 240, 255)
     private val muted = Color.rgb(150, 145, 174)
@@ -2375,8 +2378,23 @@ class MainActivity : Activity() {
         val workspaceName = projects.firstOrNull { it.getString("project_id") == choice.first }?.optString("display_name") ?: choice.first
         val scroller = ScrollView(this); val body = column(scroller, 20)
         label(body, "A new chat starts a fresh agent session. Pick the folder it works in; the chat keeps that folder.", 13f, muted); gap(body)
-        label(body, workspaceName, 15f, ink, true)
-        label(body, "Change the workspace or agent in Settings.", 12f, muted); gap(body)
+        lateinit var dialog: android.app.Dialog
+        if (projects.size > 1) {
+            // Switch workspace here; with Full access on, the computer also offers its home folder.
+            label(body, "Workspace", 13f, muted)
+            choiceRow(body, projects.map { it.getString("project_id") to it.getString("display_name") }, choice.first) { picked ->
+                val index = projects.indexOfFirst { it.getString("project_id") == picked }
+                if (picked != choice.first && index >= 0) {
+                    rebuildingSelections = true; project.setSelection(index + 1); updateProfiles()
+                    rebuildingSelections = false; persistChoices()
+                    dialog.dismiss(); handler.post { showNewChat() }
+                }
+            }
+            label(body, "Change the agent in Settings.", 12f, muted); gap(body)
+        } else {
+            label(body, workspaceName, 15f, ink, true)
+            label(body, "Change the workspace or agent in Settings.", 12f, muted); gap(body)
+        }
         // Permission: the profiles this workspace and agent offer. Full access appears only when the computer allows it.
         var profileChoice = choice.third
         label(body, "Permission", 13f, muted)
@@ -2391,6 +2409,8 @@ class MainActivity : Activity() {
             textSize = 12f; setTextColor(Color.rgb(255, 196, 120)); visibility = if (profileChoice == "desktop") View.VISIBLE else View.GONE
         }
         body.addView(warning)
+        if ("desktop" in offered && choice.first != HOME_FOLDER && projects.any { it.getString("project_id") == HOME_FOLDER })
+            label(body, "To work in any folder on ${selectedComputer?.name ?: "the computer"}, choose the Home folder workspace above.", 12f, muted)
         if ("desktop" !in offered) label(body, "Full access is off. Turn it on from the Chintu menu on the computer.", 12f, muted)
         gap(body)
         // Model: what the agent offers; the first is its default.
@@ -2405,7 +2425,6 @@ class MainActivity : Activity() {
         gap(body)
         val where = label(body, folderLabel(""), 16f, accent, true); gap(body, 8)
         var current = store.conversation?.takeIf { it.optString("project_id") == choice.first }?.text("working_directory").orEmpty()
-        lateinit var dialog: android.app.Dialog
         fun picked(): Triple<String, String, String>? {
             if (profileChoice != choice.third) { store.choose("profile", profileChoice); updateProfiles(); persistChoices() }
             return selection().also { if (it == null) showStatus("Choose a workspace, agent and permission profile first.") }
