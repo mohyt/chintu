@@ -220,6 +220,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
 
     if board is not None:
         board.start_task, board.can_run = board_start, board_can_run
+        manager.prepare = board.prepare_run
 
     @asynccontextmanager
     async def lifespan(app):

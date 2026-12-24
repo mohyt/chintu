@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import fcntl
 import logging
 import sqlite3
@@ -8,6 +9,7 @@ from pathlib import Path
 from chintu_adapters import TaskCommand
 
 from .auth_env import assert_auth_environment
+from .reviews import PreparationError
 from .store import TERMINAL, encode, result
 
 log = logging.getLogger("chintu.task")
@@ -33,6 +35,8 @@ class Manager:
         self.store, self.contract, self.adapter, self.projects = store, contract, adapter, projects
         # Returns the current voice-notes folder; the phone can change it while the gateway runs.
         self.notes_folder = notes_folder
+        # async (task_id) -> TaskCommand fields the board sets for a card's run: its own folder, or the web.
+        self.prepare = None
         self.wakeup = asyncio.Event()
         self.scheduler = None
         self.lock = None
@@ -113,6 +117,8 @@ class Manager:
                                   snapshot["execution_profile"], snapshot["provider_session_id"],
                                   model=snapshot.get("model"), fork=self.store.turn_fork(snapshot),
                                   notes_dir=str(self.notes_folder()) if self.notes_folder else None)
+            if self.prepare is not None:
+                command = dataclasses.replace(command, **await self.prepare(task_id))
             # INFO carries identifiers and sizes only; instruction/progress/output text is DEBUG.
             log.info("task %s start provider=%s profile=%s project=%s conversation=%s resume=%s instruction_words=%d",
                      task_id[:8], snapshot["provider"], snapshot["execution_profile"], snapshot["project_id"],
@@ -161,6 +167,9 @@ class Manager:
                     partial_effects=snapshot["provider"] != "scripted"))
         except asyncio.CancelledError:
             raise
+        except PreparationError as failure:
+            # Nothing was started, and the words were written for the owner.
+            self.store.adapter_event(task_id, attempt_id, "failed", result(str(failure), "preparation_failed", partial_effects=False))
         except Exception as failure:
             # The local log may name the failure class; the phone-facing result stays generic.
             log.warning("task %s worker failure: %s", task_id[:8], failure.__class__.__name__)

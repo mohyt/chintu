@@ -39,6 +39,8 @@ class TaskCommand:
     fork: bool = False
     # The computer's current voice-notes folder, named in the persona so the agent can read the owner's notes.
     notes_dir: str | None = None
+    # With True, an `inspect` run gets web search and public pages instead of files. An adapter without it ignores it.
+    web: bool = False
 
 
 @dataclass(frozen=True)
