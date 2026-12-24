@@ -12,5 +12,6 @@
   "saved-sessions.json": "SavedSessions",
   "notes-page.json": "NotesPage",
   "cards-page.json": "CardsPage",
-  "decisions-page.json": "DecisionsPage"
+  "decisions-page.json": "DecisionsPage",
+  "task-result-app-actions.json": "TaskResult"
 }

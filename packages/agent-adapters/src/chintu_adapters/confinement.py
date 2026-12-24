@@ -50,6 +50,7 @@ PROFILE_TOOLS = {
 }
 # Chintu's own in-process tool: it only hands a card request to the gateway, touches no file and runs no command.
 CARD_TOOL = "mcp__chintu__create_card"
+APP_TOOL = "mcp__chintu__app_action"
 
 _HTTP_URL = re.compile(r"https?://[^\s'\"]*")
 _ABSOLUTE = re.compile(r"(?:^|[\s=:'\"(<>|;&,])(/[^\s'\"<>|;&)]*)")
@@ -238,11 +239,13 @@ def decide(workspace: Path, profile: str, tool_name: str, tool_input: dict, guar
            extra_tools: tuple[str, ...] = ()) -> tuple[bool, str]:
     """(allowed, reason) for one tool call under ``profile``.
 
-    ``extra_tools`` may only name Chintu's own card tool, present when the gateway gave the adapter a card sink;
-    it is never treated as a file or command tool.
+    ``extra_tools`` may only name Chintu's own tools, present when the gateway switched them on: the card tool and
+    the app-action tool. Neither is ever treated as a file or command tool.
     """
     if tool_name == CARD_TOOL and CARD_TOOL in extra_tools:
         return True, "Chintu's card tool only proposes a card; the owner confirms it on the phone."
+    if tool_name == APP_TOOL and APP_TOOL in extra_tools:
+        return True, "Chintu's app tool only suggests an action; the phone checks it and carries it out."
     allowed_tools = PROFILE_TOOLS.get(profile, ())
     if tool_name not in allowed_tools:
         return False, f"Chintu's {profile} profile does not include this tool."

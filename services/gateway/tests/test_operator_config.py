@@ -567,7 +567,8 @@ class AgentRuntimeConfigTests(unittest.TestCase):
         self.assertIn("hello; $(touch BAD)", first["result"]["summary"])
         self.assertEqual(self.fake.clients[-1].prompt, "hello; $(touch BAD)")
         self.assertEqual(self.fake.clients[-1].options.kwargs["permission_mode"], "dontAsk")
-        self.assertEqual(self.fake.clients[-1].options.kwargs["allowed_tools"], [])
+        # Only Chintu's own app tool, which can do nothing but add a suggestion to the result.
+        self.assertEqual(self.fake.clients[-1].options.kwargs["allowed_tools"], ["mcp__chintu__app_action"])
         self.assertIn("PreToolUse", self.fake.clients[-1].options.kwargs["hooks"])
         followup = client.post(f"/api/v1/tasks/{task['task_id']}/messages", headers=headers,
             json={"message_id": uid(), "expected_task_version": first["task_version"], "instruction": "follow"})

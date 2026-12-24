@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
  */
 public final class VoiceCommand {
     public enum Kind { TASK, SWITCH_DESTINATION, NEW_CONVERSATION, TAG_CONVERSATION, NEW_NOTE, CONTINUE_NOTE, FINISH_NOTE,
-        UNKNOWN_COMMAND }
+        APP_ACTION, UNKNOWN_COMMAND }
 
     private static final Pattern NEW_CONVERSATION = Pattern.compile(
             "^(?:start (?:a )?)?new (?:chat|conversation|session)(?: (?:in|inside|at|for) (?:the |my )?(.+?))?$");
@@ -37,17 +37,24 @@ public final class VoiceCommand {
     private final String folderName;
     private final String utterance;
     private final String modelFamily;
+    private final AppAction appAction;
 
     private VoiceCommand(Kind kind, String destinationName, String folderName, String utterance) {
         this(kind, destinationName, folderName, utterance, null);
     }
 
     private VoiceCommand(Kind kind, String destinationName, String folderName, String utterance, String modelFamily) {
+        this(kind, destinationName, folderName, utterance, modelFamily, null);
+    }
+
+    private VoiceCommand(Kind kind, String destinationName, String folderName, String utterance, String modelFamily,
+            AppAction appAction) {
         this.kind = kind;
         this.destinationName = destinationName;
         this.folderName = folderName;
         this.utterance = utterance;
         this.modelFamily = modelFamily;
+        this.appAction = appAction;
     }
 
     public Kind kind() { return kind; }
@@ -57,6 +64,8 @@ public final class VoiceCommand {
     public String folderName() { return folderName; }
     /** For NEW_CONVERSATION: "opus", "sonnet" or "haiku" when a model was named, else null. */
     public String modelFamily() { return modelFamily; }
+    /** For APP_ACTION: what the app should do. */
+    public AppAction appAction() { return appAction; }
     public String utterance() { return utterance; }
 
     /** Case and punctuation normalization for exact command/name comparison only. */
@@ -129,6 +138,8 @@ public final class VoiceCommand {
             String title = again.group(1) == null || again.group(1).isBlank() ? null : again.group(1).trim();
             return new VoiceCommand(Kind.CONTINUE_NOTE, title, null, utterance);
         }
+        AppAction action = AppAction.fromVoice(body);
+        if (action != null) return new VoiceCommand(Kind.APP_ACTION, null, null, utterance, null, action);
         String target = null;
         // Longest prefix first, so optional "to" cannot become a missing target.
         if (body.startsWith("connect me to ")) {

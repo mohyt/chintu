@@ -1,0 +1,11 @@
+{
+  "summary": "I'll start the note and switch to read-only.",
+  "speech_text": "I'll start the note and switch to read-only.",
+  "artifact_ids": [],
+  "partial_effects": [],
+  "error": null,
+  "app_actions": [
+    {"action": "start_note", "value": "standup"},
+    {"action": "set_profile", "value": "inspect"}
+  ]
+}

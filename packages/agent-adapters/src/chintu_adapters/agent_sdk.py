@@ -11,9 +11,10 @@ there is no interactive approval path, so anything that would prompt is denied i
 ``inspect`` and ``develop`` register no bare ``allowed_tools`` entries: the SDK
 auto-approves such entries before any callback, so confinement is enforced by the
 PreToolUse hook in :mod:`chintu_adapters.confinement`, which decides every call.
-``desktop`` is the owner's explicit opt-in to ``bypassPermissions``. The one exception is
-Chintu's own ``mcp__chintu__create_card``, present only when the gateway passes a card sink:
-an in-process tool that can do nothing but propose a card, allowed in every profile.
+``desktop`` is the owner's explicit opt-in to ``bypassPermissions``. The exceptions are
+Chintu's own in-process tools, allowed in every profile: ``mcp__chintu__create_card``, present
+only when the gateway passes a card sink, which can only propose a card; and
+``mcp__chintu__app_action``, which can only add a suggestion to the task's result for the phone.
 """
 
 import re
@@ -29,7 +30,8 @@ import sys
 from typing import AsyncIterator, Callable
 import uuid
 
-from .confinement import CARD_TOOL, PROFILE_TOOLS, guard_for, sandbox_available, sandbox_settings, workspace_hook
+from .app_actions import APP_DESCRIPTION, APP_HINT, APP_SCHEMA, APP_TOOL_NAME, app_action_handler
+from .confinement import APP_TOOL, CARD_TOOL, PROFILE_TOOLS, guard_for, sandbox_available, sandbox_settings, workspace_hook
 from .types import (MAX_INSTRUCTION, AdapterCapabilities, AdapterEvent, BUILTIN_TOOLS, TaskCommand, bounded_text, builtin_tools,
                     result, tool_catalog)
 
@@ -230,7 +232,7 @@ class ClaudeAgentAdapter:
                  max_delta_bytes: int = 256 * 1024, delta_chars: int = 400, delta_seconds: float = 0.4,
                  home: Path | None = None, private_paths: tuple[Path, ...] = (), read_roots: tuple[Path, ...] = (),
                  allowed_domains: tuple[str, ...] = (), sandbox: bool | None = None,
-                 card_sink: CardSink | None = None) -> None:
+                 card_sink: CardSink | None = None, app_actions: bool = False) -> None:
         self.executable = executable
         self.persona = persona
         self.model = model
@@ -244,6 +246,8 @@ class ClaudeAgentAdapter:
         self.sandbox = sandbox_available() if sandbox is None else sandbox
         # Set by the gateway when the board is on: the only thing the create_card tool can do is call it.
         self.card_sink = card_sink
+        # Whether tasks may suggest phone-app actions, returned as `app_actions` in the result.
+        self.app_actions = app_actions
         self.max_turns = max_turns
         self.timeout_seconds = timeout_seconds
         self.stop_seconds = stop_seconds
@@ -323,7 +327,8 @@ class ClaudeAgentAdapter:
         """A confined profile's tools; without a sandbox on this computer its commands are left out."""
         return tuple(name for name in policy.tools if name != "Bash" or self.sandbox)
 
-    def build_options(self, command: TaskCommand, project: Path, sdk=None, notes: list[str] | None = None):
+    def build_options(self, command: TaskCommand, project: Path, sdk=None, notes: list[str] | None = None,
+                      actions: list[dict] | None = None):
         """SDK options for one attempt. Raises ValueError for an unconfigured profile."""
         if command.execution_profile not in self.profiles or command.execution_profile not in PROFILE_POLICIES:
             raise ValueError("Execution profile is not enabled for the claude-agent runtime")
@@ -338,7 +343,16 @@ class ClaudeAgentAdapter:
             return sdk.PermissionResultDeny(
                 message=f"Chintu's {profile} profile does not authorize this action without an interactive approval.")
 
-        extra_tools = (CARD_TOOL,) if self.card_sink is not None else ()
+        own_tools, hints = [], ""
+        if self.card_sink is not None:
+            own_tools.append((CARD_TOOL, sdk.tool(CARD_TOOL_NAME, CARD_DESCRIPTION, CARD_SCHEMA)(
+                card_handler(self.card_sink, command.task_id))))
+            hints += CARD_HINT
+        if self.app_actions:
+            own_tools.append((APP_TOOL, sdk.tool(APP_TOOL_NAME, APP_DESCRIPTION, APP_SCHEMA)(
+                app_action_handler([] if actions is None else actions))))
+            hints += APP_HINT
+        extra_tools = tuple(name for name, _ in own_tools)
         sources = ["user"] if self.load_user_settings else []
         if policy.project_settings and self.load_user_settings:
             sources.append("project")
@@ -348,9 +362,8 @@ class ClaudeAgentAdapter:
             allowed_tools=list(policy.allowed_tools) + list(extra_tools),
             setting_sources=sources,
         )
-        if self.card_sink is not None:
-            card_tool = sdk.tool(CARD_TOOL_NAME, CARD_DESCRIPTION, CARD_SCHEMA)(card_handler(self.card_sink, command.task_id))
-            options["mcp_servers"] = {CARD_SERVER: sdk.create_sdk_mcp_server(CARD_SERVER, tools=[card_tool])}
+        if own_tools:
+            options["mcp_servers"] = {CARD_SERVER: sdk.create_sdk_mcp_server(CARD_SERVER, tools=[tool for _, tool in own_tools])}
         if policy.confined:
             # The hook is the single authority for every tool call; the callback only backs it up.
             hook = workspace_hook(project, profile, notes, guard=self.guard, extra_tools=extra_tools)
@@ -367,9 +380,9 @@ class ClaudeAgentAdapter:
             if policy.confined:
                 persona += PROJECT_HINT
             options["system_prompt"] = {"type": "preset", "preset": "claude_code",
-                                        "append": persona + (CARD_HINT if extra_tools else "")}
+                                        "append": persona + hints}
         elif extra_tools:
-            options["system_prompt"] = {"type": "preset", "preset": "claude_code", "append": CARD_HINT.strip()}
+            options["system_prompt"] = {"type": "preset", "preset": "claude_code", "append": hints.strip()}
         if command.provider_session_id:
             options["resume"] = command.provider_session_id
             if command.fork:
@@ -514,6 +527,7 @@ class ClaudeAgentAdapter:
         progress_count = output_count = 0
         streamed, streamed_events, streamed_bytes, last_flush = "", 0, 0, 0.0
         notes: list[str] = []
+        actions: list[dict] = []
         effects_possible = command.execution_profile != "inspect"
         try:
             deadline = asyncio.get_running_loop().time() + self.timeout_seconds
@@ -525,7 +539,7 @@ class ClaudeAgentAdapter:
             project = Path(command.project_path).resolve(strict=True)
             if not project.is_dir():
                 raise ValueError("Registered project directory unavailable.")
-            options = self.build_options(command, project, sdk, notes)
+            options = self.build_options(command, project, sdk, notes, actions)
             if command.attempt_id in self._cancelled:
                 yield AdapterEvent("cancelled", final_result("Cancelled before provider launch."), session)
                 return
@@ -624,7 +638,11 @@ class ClaudeAgentAdapter:
                                                           partial_effects=effects_possible), session)
             else:
                 text = terminal.result if isinstance(terminal.result, str) and terminal.result.strip() else final_text
-                yield AdapterEvent("succeeded", final_result(text or "Claude Agent finished without a reply."), session)
+                payload = final_result(text or "Claude Agent finished without a reply.")
+                if actions:
+                    # Only a turn that succeeded may act on the phone.
+                    payload["app_actions"] = list(actions)
+                yield AdapterEvent("succeeded", payload, session)
         except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError,
                 asyncio.TimeoutError, ConnectionError, sdk.ClaudeSDKError) as error:
             if client is not None:
