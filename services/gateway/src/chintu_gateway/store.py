@@ -73,6 +73,8 @@ class Store:
         # `(provider, folder, session_id) -> bool`: whether a saved agent session can still be resumed.
         # The gateway sets it to look on disk; without it every recorded session is assumed resumable.
         self.session_saved = None
+        # `(session_id, pid, started) -> bool`: whether a terminal still holds a handed-over session.
+        self.session_in_use = None
         self._local = threading.local()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # umask must also protect WAL/SHM and worker-lock files at runtime.
@@ -135,6 +137,9 @@ class Store:
                     path TEXT NOT NULL, title TEXT, provider_session_id TEXT, created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0);
                 CREATE INDEX IF NOT EXISTS conversation_activity ON conversations(client_id, updated_at);
+                CREATE TABLE IF NOT EXISTS handovers(
+                    session_id TEXT PRIMARY KEY, path TEXT NOT NULL, pid INTEGER NOT NULL, started TEXT NOT NULL,
+                    created_at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             """)
             # Additive columns: model, tags and forks per conversation; titled, reopenable notes.
@@ -549,6 +554,11 @@ class Store:
                 session, path, model = conversation["provider_session_id"], conversation["path"], conversation["model"]
                 restart = body.get("restart")
                 if restart is None:
+                    held = self._handover(db, session)
+                    if held is not None and self.session_in_use is not None and self.session_in_use(
+                            session, held["pid"], held["started"]):
+                        raise ApiError(409, "session_in_use", "This session is still open in a terminal. "
+                                       "Exit it there, then send your message again.")
                     reason = self._session_problem(db, conversation)
                     if reason is not None:
                         raise ApiError(409, "session_unavailable", SESSION_REASONS[reason], details={"reason": reason})
@@ -727,8 +737,22 @@ class Store:
                        "working_directory,model,forked_from,path,title,tags,provider_session_id,fork_pending,"
                        "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (body["conversation_id"], client_id, *fields, path, body["title"], encode(sorted(set(body["tags"]))),
-                        fork["session_id"] if fork else None, 1 if fork else 0, stamp, stamp))
+                        fork["session_id"] if fork else None, 1 if fork and not fork.get("same") else 0, stamp, stamp))
             return self._conversation_view(db, self._conversation_row(db, body["conversation_id"], client_id)), False
+
+    @staticmethod
+    def _handover(db, session_id):
+        return db.execute("SELECT * FROM handovers WHERE session_id=?", (session_id,)).fetchone() if session_id else None
+
+    def hand_over(self, session_id, path, pid, started):
+        """Let the phone continue this very session, kept under `path`, once process `pid` has ended."""
+        with self.transaction() as db:
+            db.execute("INSERT OR REPLACE INTO handovers VALUES (?,?,?,?,?)", (session_id, path, pid, started, now()))
+
+    def handovers(self, path):
+        """`session_id -> row` of the sessions handed over in one folder."""
+        with self.connection() as db:
+            return {row["session_id"]: dict(row) for row in db.execute("SELECT * FROM handovers WHERE path=?", (path,))}
 
     def _turn_conversation(self, db, client_id, body):
         """The conversation a new task joins; an unknown ID starts one at the workspace root."""

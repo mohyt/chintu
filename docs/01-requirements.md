@@ -92,6 +92,7 @@ A cellular handover disconnects the phone. The desktop continues accepted jobs. 
 | FR-36 | Decide from the phone: one mechanism for everything only the owner may approve | V1 (flag) | Grouped notifications with approve and deny, also with the app in the background; policies per kind (expiry, unlocked phone, single use); no timeout ever approves (D44) |
 | FR-37 | Report a missing or expired sign-in that a scheduled job needs as "needs you", not as a failure | V1 | Checked before a run where it is cheap; a job that meets one says so; the board and dashboard list the action and do not count it as a failed source (`docs/13-ataria.md`) |
 | FR-38 | Control the app itself by voice, directly or through the agent | V1 | Fixed phrases after "Chintu" act on the phone at once; the agent may suggest actions with a successful reply (`app_actions`), and the phone does only what is on its own list; a profile that allows more always needs the owner's yes; replayed history never acts |
+| FR-39 | Continue a terminal's own Claude Code session on the phone, and take it back | V1 | `/chintu-control` hands the session over; the phone continues it only after that terminal has ended, and a turn is refused while any terminal has it open; `claude --resume` takes it back |
 
 ## Quality requirements
 

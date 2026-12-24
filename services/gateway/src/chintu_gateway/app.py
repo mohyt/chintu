@@ -27,7 +27,7 @@ from .errors import ApiError, unavailable
 from .manager import Manager
 from .store import Store
 from .systems import TailscaleDiscovery
-from . import ataria as atarias, ataria_web, notes, okf, pairing_page, sessions as saved_sessions, trash
+from . import ataria as atarias, ataria_web, handover, notes, okf, pairing_page, sessions as saved_sessions, trash
 from . import board as boards
 from . import workspace as workspaces
 from .stream import EventHub, StreamRegistry, frame
@@ -180,6 +180,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
     owner_home = Path(os.path.realpath(settings.home or Path.home()))
     store.session_saved = lambda provider, folder, session_id: saved_sessions.session_saved(
         owner_home, provider, folder, session_id)
+    store.session_in_use = lambda session_id, pid, started: handover.in_use(session_id, pid, started, handover.process_table())
     local_secret = write_local_secret(settings)
     hub, streams = EventHub(), StreamRegistry()
     store.listeners.append(hub.notify)
@@ -414,6 +415,33 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         logging.getLogger("chintu.task").info("task %s interruption checked at this computer", task_id[:8])
         manager.wakeup.set()
         return {"task_id": task_id, "released": released}
+
+    @app.post("/local/handover/{session_id}", include_in_schema=False)
+    async def local_handover(request: Request, session_id: str):
+        # `/chintu-control` in a terminal: the phone may continue this Claude Code session once `pid` ends.
+        if not local_only(request):
+            raise refuse_local()
+        pid = integer(request.query_params.get("pid", ""), 2, 2 ** 31)
+        capability = adapter.capabilities() if adapter is not None else None
+        if capability is None or not capability.available or capability.provider != "claude-agent":
+            raise ApiError(409, "invalid_state", "Claude Code isn't enabled for Chintu on this computer.")
+        table = await asyncio.to_thread(handover.process_table)
+        begun = handover.started(pid, table or [])
+        if begun is None:
+            raise ApiError(422, "invalid_request", "That terminal session is not running.")
+        folder = await asyncio.to_thread(saved_sessions.claude_session_folder, owner_home, session_id)
+        if folder is None:
+            raise ApiError(404, "not_found", "Claude Code has not saved this session yet. Send it a message first.")
+        folder = os.path.realpath(folder)
+        found = [(name, root) for name, root in store.project_paths.items()
+                 if not root.startswith("project:") and workspaces.inside(root, folder)]
+        if not found:
+            raise ApiError(409, "invalid_state", "This folder is outside the folders Chintu may work in. "
+                           "Add it with chintu-desktop setup.")
+        name, root = max(found, key=lambda item: len(item[1]))  # the closest workspace
+        store.hand_over(session_id, folder, pid, begun)
+        relative = os.path.relpath(folder, root)
+        return {"session_id": session_id, "project_id": name, "working_directory": "" if relative == "." else relative}
 
     @app.post("/local/pairing-code", include_in_schema=False)
     async def local_pairing_code(request: Request):
@@ -703,7 +731,12 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
             if (item["provider"], item["session_id"]) == (source["provider"], source["session_id"]):
                 if not item["available"]:
                     raise ApiError(422, "invalid_request", item["reason"])
-                return {"provider": item["provider"], "session_id": item["session_id"], "title": item["title"]}
+                chosen = {"provider": item["provider"], "session_id": item["session_id"], "title": item["title"]}
+                if source.get("same"):
+                    if item["session_id"] not in store.handovers(os.path.realpath(path)):
+                        raise ApiError(422, "invalid_request", "That session was not handed to Chintu. Type /chintu-control in it first.")
+                    chosen["same"] = True
+                return chosen
         raise ApiError(422, "invalid_request", "That session is not saved for this folder.")
 
     @api.get("/tags")
@@ -716,6 +749,13 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         relative, path = workspaces.resolve(registered_root(project_id), request.query_params.get("working_directory", ""))
         capability = adapter.capabilities() if adapter is not None else None
         found = saved_sessions.list_sessions(owner_home, path, saved_sessions.availability(capability))
+        given = store.handovers(os.path.realpath(path))
+        if given:
+            table = await asyncio.to_thread(handover.process_table)
+            for item in found:
+                held = given.get(item["session_id"]) if item["provider"] == "claude-agent" else None
+                if held:
+                    item["handover"] = "open" if handover.in_use(item["session_id"], held["pid"], held["started"], table) else "ready"
         return contract.validate("SavedSessions", {"project_id": project_id, "working_directory": relative,
                                                    "sessions": found})
 

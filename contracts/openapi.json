@@ -8045,7 +8045,7 @@
                 "type": "null"
               }
             ],
-            "description": "Start by forking a session saved on the computer for the same folder; the saved session is never written."
+            "description": "Start from a session saved on the computer for the same folder: by default from a copy, and the saved session is never written; with same, the session itself after a handover."
           }
         },
         "required": [
@@ -8934,6 +8934,10 @@
             "minLength": 1,
             "maxLength": 64,
             "pattern": "^[A-Za-z0-9-]{1,64}$"
+          },
+          "same": {
+            "type": "boolean",
+            "description": "Continue the session itself instead of a copy. Only for a session handed over with /chintu-control."
           }
         },
         "required": [
@@ -8961,6 +8965,10 @@
           "title": {
             "type": "string",
             "maxLength": 120
+          },
+          "same": {
+            "type": "boolean",
+            "description": "True when the conversation continues the session itself, not a copy."
           }
         },
         "required": [
@@ -9012,6 +9020,14 @@
                 "type": "null"
               }
             ]
+          },
+          "handover": {
+            "type": "string",
+            "enum": [
+              "open",
+              "ready"
+            ],
+            "description": "Present when the owner typed /chintu-control in this session: ready once its terminal has ended, so a conversation can continue the session itself."
           }
         },
         "required": [

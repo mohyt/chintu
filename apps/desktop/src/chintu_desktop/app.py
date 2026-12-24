@@ -708,6 +708,10 @@ def build_parser():
                                                    "services/ in the Chintu folder")
     listing.add_argument("--json", action="store_true", help="print the records as JSON")
     _shared_options(listing, {})
+    control = commands.add_parser("control", help="hand the Claude Code session this runs in to the phone; "
+                                                   "--install adds the /chintu-control command to Claude Code")
+    control.add_argument("--install", action="store_true", help="write ~/.claude/skills/chintu-control/SKILL.md")
+    _shared_options(control, {})
     switch = commands.add_parser("full-access", help="allow or forbid Full access (the desktop profile) on this "
                                                      "computer, or print whether it is allowed")
     switch.add_argument("action", choices=("on", "off", "status"))
@@ -908,6 +912,17 @@ def main(argv=None):
         return services.main(args.layout, args.json)
     if command == "full-access":
         return _full_access(args.layout, args.action, args.port)
+    if command == "control":
+        from . import control
+        if args.install:
+            try:
+                print("Installed %s\nType /chintu-control in a Claude Code session to continue it on the phone."
+                      % control.install(control.own_command()))
+            except (OSError, ValueError) as error:
+                print("chintu-desktop: %s" % error, file=sys.stderr)
+                return 1
+            return 0
+        return control.run(local.LocalClient(args.layout, args.port, timeout=10))
     if command == "pairing-code":
         try:
             value = local.LocalClient(args.layout, args.port).post_json("/local/pairing-code")
