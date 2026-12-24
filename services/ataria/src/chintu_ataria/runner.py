@@ -126,6 +126,13 @@ class Runner:
                     ready.pop(key, None)
                     found = [{"name": key.lower(), "status": "failed", "note": type(error).__name__}]
                 health[job] = healths.clean(health.get(job, []) + found)
+        # An empty statements folder is the owner's to fill, not a source that broke: say so once, for the agent too.
+        folder = ready["STATEMENTS"]
+        if folder is not None and not (folder.is_dir() and any(f.is_file() and not f.name.startswith(".") for f in folder.rglob("*"))):
+            for job in ("finance", "ledger"):
+                if job in names:
+                    health[job] = healths.clean(health.get(job, []) + [
+                        {"name": "statements", "status": "skipped", "note": "the statements folder is empty"}])
         return ready, health
 
     def job_folders(self, name, ready):

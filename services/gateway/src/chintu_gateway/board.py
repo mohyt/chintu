@@ -105,6 +105,14 @@ LABELS = {
                         "the owner must check or add something. Nothing is published. Answer with the text of the post "
                         "only, ready to paste."),
     },
+    # Ataria runs its own jobs, confined as on its schedule; the board only asks and waits.
+    "ataria": {
+        "title": "Ataria jobs",
+        "description": "Ataria runs the named jobs now, such as work or news, and rebuilds its board.",
+        "assignee": "agent", "execution_profile": None, "review": False, "unlock": False, "engine": True,
+        "fields": [{"name": "jobs", "title": "Jobs", "type": "list", "required": True}],
+        "instruction": "",
+    },
     # The owner's own: the board keeps track of a bill, and nothing here can pay one.
     "bill": {
         "title": "Bill",
@@ -241,6 +249,7 @@ class Board:
         self.start_task = None
         self.can_run = lambda profile: False
         self.ataria_board = None   # async () -> today's AtariaBoard; set when this computer runs Ataria
+        self.ataria_run = None     # async (run_id, jobs, start) -> (state, summary); set with ataria_board
         self._triggers_due = None
         self.wakeup = None   # an EventHub, bound by the app's loop
         with store.transaction() as db:
@@ -518,8 +527,9 @@ class Board:
                 if row["status"] in ("claimed", "running"):
                     cancel = row["task_id"] if row["status"] == "running" else self._submitted(db, row)
                 changes["status"] = value["status"]
+                stopped = "; Ataria finishes the jobs on its own" if LABELS[row["label"]].get("engine") else "; its run was stopped"
                 notes.append(("Moved to the backlog" if value["status"] == "backlog" else "Marked done")
-                             + ("; its run was stopped" if row["status"] in ("claimed", "running") else ""))
+                             + (stopped if row["status"] in ("claimed", "running") else ""))
             if changes:
                 self._change(db, card_id, **changes)
                 for note in notes:
@@ -808,6 +818,37 @@ class Board:
             log.info("rules made %d cards", made)
         return made
 
+    # --- Ataria's jobs ---
+    async def check_engine_runs(self):
+        """Start claimed Ataria cards in the engine and collect the ones that ended."""
+        if self.ataria_run is None:
+            return
+        with self.store.connection() as db:
+            rows = [r for r in db.execute("SELECT * FROM cards WHERE status IN ('claimed','running')").fetchall()
+                    if LABELS.get(r["label"], {}).get("engine")]
+        for row in rows:
+            waiting = row["status"] == "claimed"
+            try:
+                state, summary = await self.ataria_run(self.run_key(row["card_id"], row["run"]),
+                                                       json.loads(row["fields"])["jobs"], waiting)
+            except ApiError as error:
+                if error.body["error"]["code"] != "not_found":
+                    continue             # not answering just now: ask again on the next pass
+                state, summary = "failed", "This computer's Ataria is too old to run jobs from the board."
+            if state == "unknown":
+                state, summary = "failed", "Ataria restarted before the jobs finished."
+            wanted = {"running": "running", "busy": "claimed", "ok": "done", "failed": "failed"}[state]
+            with self.store.transaction() as db:
+                card = self._row(db, row["card_id"])
+                if (card["status"], card["run"]) != (row["status"], row["run"]) or wanted == card["status"]:
+                    continue
+                if state == "busy":
+                    self._change(db, card["card_id"], status=wanted)
+                    self._history(db, card["card_id"], "ataria", "Waiting: Ataria is running other jobs")
+                    continue
+                self._change(db, card["card_id"], status=wanted, agent="ataria", **({} if state == "running" else {"result": summary}))
+                self._history(db, card["card_id"], "ataria", {"running": "Started", "ok": "Done"}.get(state) or "Failed: " + summary)
+
     # --- the runner ---
     @staticmethod
     def run_key(card_id, run):
@@ -844,9 +885,10 @@ class Board:
         with self.store.connection() as db:
             claimed = db.execute("SELECT * FROM cards WHERE status='claimed' ORDER BY updated_at").fetchall()
         for row in claimed:
-            self._start(row)
+            if not LABELS.get(row["label"], {}).get("engine"):
+                self._start(row)
         row = self.claim()
-        if row is not None:
+        if row is not None and not LABELS[row["label"]].get("engine"):
             self._start(row)
 
     def claim(self):
@@ -855,13 +897,16 @@ class Board:
             if db.execute("SELECT 1 FROM cards WHERE status='backlog' AND assign_to_agent=1 LIMIT 1").fetchone() is None:
                 return None
         with self.store.transaction() as db:
-            active = db.execute("SELECT COUNT(*) AS n FROM cards WHERE status IN ('claimed','running')").fetchone()["n"]
-            if active >= CONCURRENCY:
-                return None
+            # Ataria's jobs do not use the gateway's queue, so they and the agent's cards wait only for their own kind.
+            active = [bool(LABELS.get(r["label"], {}).get("engine")) for r in
+                      db.execute("SELECT label FROM cards WHERE status IN ('claimed','running')")]
             for row in db.execute("SELECT * FROM cards WHERE status='backlog' AND assign_to_agent=1 "
                                   "ORDER BY due IS NULL, due, created_at, card_id").fetchall():
                 label = LABELS.get(row["label"])
-                if label is None or label["assignee"] == "person" or not self.can_run(label["execution_profile"]):
+                engine = bool((label or {}).get("engine"))
+                if label is None or label["assignee"] == "person" or active.count(engine) >= CONCURRENCY:
+                    continue
+                if self.ataria_run is None if engine else not self.can_run(label["execution_profile"]):
                     continue
                 changed = db.execute("UPDATE cards SET status='claimed', run=run+1, wait_reason=NULL, version=version+1, "
                                      "updated_at=? WHERE card_id=? AND status='backlog'",
@@ -911,9 +956,11 @@ class Board:
     def finish_runs(self):
         """Move running cards whose task ended: review with a decision, done, or failed with the reason."""
         with self.store.connection() as db:
-            rows = db.execute("SELECT c.card_id, c.task_id, t.snapshot FROM cards c LEFT JOIN tasks t "
+            rows = db.execute("SELECT c.card_id, c.label, c.task_id, t.snapshot FROM cards c LEFT JOIN tasks t "
                               "ON t.task_id=c.task_id WHERE c.status='running'").fetchall()
         for row in rows:
+            if LABELS.get(row["label"], {}).get("engine"):
+                continue
             snapshot = json.loads(row["snapshot"]) if row["snapshot"] else None
             if snapshot is not None and snapshot["state"] not in TERMINAL:
                 continue
@@ -948,6 +995,7 @@ class Board:
             try:
                 await self.check_triggers()
                 self.tick()
+                await self.check_engine_runs()
             except sqlite3.Error:
                 log.warning("board pass failed: storage unavailable")
             except Exception as error:

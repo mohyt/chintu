@@ -9,6 +9,7 @@ Engine API, relative to the configured base URL:
   GET  {url}/status          {"latest_date": "YYYY-MM-DD" | null}
   GET  {url}/today[?date=]   a board (AtariaBoard fields; extra fields are dropped)
   POST {url}/done            {"done": [uid...], "undone": [uid...]} -> {"done", "undone", "done_at"}
+  POST {url}/run             {"id", "jobs": [name...], "start": bool} -> {"state", "summary"}; the board's own, not the phone's
 
 Every engine request carries `Authorization: Bearer <token>` and `X-Ataria: 1`.
 """
@@ -161,6 +162,15 @@ class Engine:
         if not isinstance(value, dict):
             raise ApiError(502, "ataria_error", "The Ataria engine's answer does not match the contract.")
         return self._checked("AtariaDoneResult", {key: value.get(key) for key in ("done", "undone", "done_at")})
+
+
+    async def run(self, run_id, jobs, start):
+        """Start the jobs under this id, or ask how they went. Returns (state, summary)."""
+        value = await self.call("POST", "/run", {"id": run_id, "jobs": jobs, "start": start})
+        state = value.get("state") if isinstance(value, dict) else None
+        if state not in ("running", "busy", "ok", "failed", "unknown"):
+            raise ApiError(502, "ataria_error", "The Ataria engine's answer does not match the contract.")
+        return state, str(value.get("summary") or "")[:4000]
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

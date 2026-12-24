@@ -1,6 +1,6 @@
 # The board: cards, labels, templates and decisions
 
-Design v0.1 · 21 December 2026 · Decision D44 · Status: phase 1 built; drafts, triggers and bills of phase 2 built; off by default
+Design v0.1 · 21 December 2026 · Decision D44 · Status: phase 1 built; drafts, triggers, bills and Ataria jobs of phase 2 built; off by default
 
 Chintu answers questions in conversations, and Ataria writes a daily board of what it found. Neither gives agents work that runs on its own and comes back for a decision. The board does: every piece of agent work outside a conversation is a **card**. The owner can see each card, assign it and stop it, and decides what leaves their hands.
 
@@ -71,7 +71,15 @@ A trigger is a rule of the owner's that makes a card from what Ataria found. The
 
 ## Templates
 
-A template makes a card on a schedule: times on chosen days, or every N minutes (15 at least), in the owner's timezone. If the template's previous card is not yet done or failed, the next one is skipped. A paused template makes nothing. Ataria's jobs move onto templates in phase 2, and until then Ataria's own board keeps working unchanged.
+A template makes a card on a schedule: times on chosen days, or every N minutes (15 at least), in the owner's timezone. If the template's previous card is not yet done or failed, the next one is skipped. A paused template makes nothing.
+
+## Ataria's jobs on the board
+
+An `ataria` card names one or more of Ataria's jobs in `jobs`, such as `news`. Ataria runs them now, confined exactly as on its schedule, and rebuilds its board without sending a digest. The card ends in Done with each job's result and any sign-in that waits on the owner, or in Failed. A template of such cards runs jobs at the owner's own times.
+
+- Ataria's own schedule is unchanged and stays on until the owner sets `schedule.enabled` to false. Leaving both on runs a job twice.
+- One such card runs at a time, beside the agent's card. If the schedule is running, the card waits.
+- A card moved away while its jobs run does not stop them. If Ataria restarts, the card fails and the jobs are not repeated.
 
 ## How a card runs
 

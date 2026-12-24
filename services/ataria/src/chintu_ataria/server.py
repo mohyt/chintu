@@ -24,12 +24,14 @@ import hmac
 import json
 import re
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import vault as okf
+from .runner import Busy
 
 UID_RE = re.compile(r"^(work|meetings|personal|news|finance|ledger|notes|focus)\.[A-Za-z0-9][A-Za-z0-9._=+-]{0,160}$")
 TYPES = {".webp": "image/webp", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".html": "text/html; charset=utf-8",
@@ -226,7 +228,53 @@ def _date(value):
     return value[:10] if value and re.match(r"^\d{4}-\d{2}-\d{2}", value) else None
 
 
-def make_handler(engine, base, token_hash_file, allowed_logins=(), static=None):
+class Runs:
+    """Jobs the gateway asked for, one request at a time, each under the gateway's own id.
+
+    Asking again with the same id never starts a second run. After a restart an id is unknown; only a request
+    that says `start` begins one. Reports hold job names, results and the sign-ins that wait on the owner.
+    """
+
+    KEEP = 50
+
+    def __init__(self, run_jobs):
+        self.run_jobs = run_jobs            # (job names) -> {job: report frontmatter}
+        self.known, self.lock = {}, threading.Lock()
+
+    def ask(self, run_id, jobs, start):
+        with self.lock:
+            found = self.known.get(run_id)
+            if found is None and start:
+                if any(r["state"] == "running" for r in self.known.values()):
+                    return {"state": "busy", "summary": ""}
+                found = self.known[run_id] = {"state": "running", "summary": ""}
+                while len(self.known) > self.KEEP:
+                    self.known.pop(next(iter(self.known)))
+                threading.Thread(target=self._run, args=(run_id, jobs), name="ataria-asked", daemon=True).start()
+            elif found is not None and found["state"] == "busy":
+                del self.known[run_id]      # the schedule had the lock; the next request may start it
+            return dict(found or {"state": "unknown", "summary": ""})
+
+    def _run(self, run_id, jobs):
+        try:
+            reports = self.run_jobs(jobs)
+            lines = []
+            for name, report in reports.items():
+                waiting = [h["action"] for h in report.get("sources_health") or [] if h.get("status") == "needs_you"]
+                lines.append(f"{name}: {report['result']}" + (f" (needs you: {', '.join(waiting)})" if waiting else ""))
+            state = "failed" if any(r["result"] == "failed" for r in reports.values()) else "ok"
+            outcome = {"state": state, "summary": "\n".join(lines)[:4000]}
+        except Busy:
+            outcome = {"state": "busy", "summary": ""}
+        except ValueError as error:
+            outcome = {"state": "failed", "summary": str(error)[:500]}
+        except Exception as error:
+            outcome = {"state": "failed", "summary": f"The jobs could not run ({type(error).__name__})."}
+        with self.lock:
+            self.known[run_id] = outcome
+
+
+def make_handler(engine, base, token_hash_file, allowed_logins=(), static=None, runs=None):
     base = base.rstrip("/")
     static = Path(static or web_root())
     allowed_logins = set(allowed_logins or ())
@@ -344,8 +392,19 @@ def make_handler(engine, base, token_hash_file, allowed_logins=(), static=None):
             if not self.write_ok():
                 return self.send(403, {"error": "not allowed"})
             path, _ = self.route()
-            if path == "/api/v1/done" and not self.gateway():
+            if path in ("/api/v1/done", "/api/v1/run") and not self.gateway():
                 return self.send(403, {"error": "not allowed"})
+            if path == "/api/v1/run" and runs is not None:
+                try:
+                    body = json.loads(self.rfile.read(min(int(self.headers.get("content-length", "0")), 65536)) or b"{}")
+                    run_id, jobs, start = body["id"], body["jobs"], body["start"]
+                    if not (isinstance(run_id, str) and re.fullmatch(r"[0-9a-f-]{36}", run_id) and type(start) is bool
+                            and isinstance(jobs, list) and 0 < len(jobs) <= 20
+                            and all(isinstance(j, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", j) for j in jobs)):
+                        raise ValueError
+                except (ValueError, TypeError, KeyError):
+                    return self.send(400, {"error": "bad request"})
+                return self.send(200, runs.ask(run_id, jobs, start))
             if path not in ("/api/done", "/api/v1/done"):
                 return self.send(404, {"error": "not found"})
             try:
@@ -378,7 +437,7 @@ def make_handler(engine, base, token_hash_file, allowed_logins=(), static=None):
     return Handler
 
 
-def serve(profile, v, port=None, announce=print):
+def serve(profile, v, port=None, announce=print, run_jobs=None):
     settings = profile.get("engine") or {}
     port = int(port or settings.get("port") or 8787)
     base = settings.get("base") or "/ataria"
@@ -386,6 +445,7 @@ def serve(profile, v, port=None, announce=print):
     token_hash_file = settings.get("token_sha256_file") or str(v.data / "engine-token.sha256")
     engine = Engine(profile, v)
     engine.done_dir.mkdir(parents=True, exist_ok=True)
-    handler = make_handler(engine, base, token_hash_file, settings.get("allowed_logins") or ())
+    handler = make_handler(engine, base, token_hash_file, settings.get("allowed_logins") or (),
+                           runs=Runs(run_jobs) if run_jobs else None)
     announce(f"ataria engine on http://127.0.0.1:{port}{base}/")
     ThreadingHTTPServer(("127.0.0.1", port), handler).serve_forever()

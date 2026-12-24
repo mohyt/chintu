@@ -131,7 +131,7 @@ class ServerTests(EngineCase):
         self.concept("work", "todos", "release-notes", p="P1", item="release", tt="Write notes")
         self.merge(outbox=False)
         engine = server.Engine(self.profile, self.v)
-        handler = server.make_handler(engine, "/ataria", str(self.base / "engine.sha256"))
+        handler = server.make_handler(engine, "/ataria", str(self.base / "engine.sha256"), runs=server.Runs(lambda names: {}))
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.httpd.server_close)
@@ -154,6 +154,12 @@ class ServerTests(EngineCase):
 
     def test_only_the_gateway_gets_in(self):
         self.assertEqual(self.call("GET", "/api/today", token=None)[0], 403)
+        ask = {"id": "0" * 36, "jobs": ["news"], "start": False}
+        self.assertEqual(self.call("POST", "/api/v1/run", ask)[0], 200)
+        self.assertEqual(self.call("POST", "/api/v1/run", ask, token=None)[0], 403)
+        for bad in ({"jobs": []}, {"jobs": ["../x"]}, {"id": "x"}, {"start": 1}, {"jobs": "news"}):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.call("POST", "/api/v1/run", {**ask, **bad})[0], 400)
         self.assertEqual(self.call("GET", "/api/today", token="x" * 48)[0], 403)
         self.assertEqual(self.call("POST", "/api/done", {"uid": "work.release"}, write=False)[0], 403)
 

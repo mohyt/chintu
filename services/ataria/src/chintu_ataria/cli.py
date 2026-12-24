@@ -96,7 +96,11 @@ def main(argv=None):
             if args.command == "serve":
                 if not args.no_schedule:
                     scheduler.Scheduler(path, say=say).start()
-                server.serve(value, v, args.port, announce=say)
+
+                def asked(names):
+                    now = profile.load(path)        # as the schedule does: an edited profile needs no restart
+                    return runner.Runner(now, vault.Vault(now, path), profile.chintu_folder(path), say=say).run(only=names)
+                server.serve(value, v, args.port, announce=say, run_jobs=asked)
                 return 0
             if args.command == "schedule":
                 print("\n".join(scheduler.Scheduler(path).status()))
