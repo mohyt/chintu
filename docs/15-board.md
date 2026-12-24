@@ -1,6 +1,6 @@
 # The board: cards, labels, templates and decisions
 
-Design v0.1 · 21 December 2026 · Decision D44 · Status: phase 1 in progress, off by default
+Design v0.1 · 21 December 2026 · Decision D44 · Status: phase 1 built, drafts of phase 2 built, off by default
 
 Chintu answers questions in conversations, and Ataria writes a daily board of what it found. Neither gives agents work that runs on its own and comes back for a decision. The board does: every piece of agent work outside a conversation is a **card**. The owner can see each card, assign it and stop it, and decides what leaves their hands.
 
@@ -37,7 +37,16 @@ The owner uses Chintu in three ways, and the board serves all three:
 | `code-review` | Agent | inspect | `repos` (picked from configured choices) | Review: findings wait for the owner; nothing is posted to a pull request and nothing is approved there |
 | `invest` | Agent | inspect | `tickers` | Review: evidence with a source for every figure; never a trade and never a tip |
 
-Later phases add labels that can act outside the board (`reply`, `z-approval`, `bills`, `code`, `expense`, `travel`, `reels`, `post`). Each one brings its own gates and exact-name write tools.
+## Drafts (phase 2, first part)
+
+| Label | Who does it | Profile | Fields | Result |
+| --- | --- | --- | --- | --- |
+| `reply` | Agent | inspect | `message` (pasted), `points`, `tone` | Review: the text of the reply, to copy or share |
+| `post` | Agent | inspect | `about`, `place` | Review: the text of the post, to copy or share |
+
+Neither label has a tool that sends or publishes: the owner copies the draft. The pasted message is quoted material, and the prompt says so. **Ask for changes** on a card in Review sends the result back with a note and ticks the card again; the next run reads the note and the last result.
+
+Later phases add labels that can act outside the board (`z-approval`, `bills`, `code`, `expense`, `travel`, `reels`), and let `reply` and `post` send. Each one brings its own gates and exact-name write tools.
 
 ## Templates
 

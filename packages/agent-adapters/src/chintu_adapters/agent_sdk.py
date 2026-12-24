@@ -180,7 +180,7 @@ CARD_SCHEMA = {
     "properties": {
         "title": {"type": "string", "minLength": 1, "maxLength": 300, "description": "What the card is about, in a few words."},
         "label": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$",
-                  "description": "The card's one label, such as task, code-review or invest."},
+                  "description": "The card's one label, such as task, reply, post, code-review or invest."},
         "fields": {"type": "object", "maxProperties": 20,
                    "description": "The label's fields by name: a string, or a list of strings (repos, tickers).",
                    "additionalProperties": {"anyOf": [{"type": "string", "maxLength": 4000},

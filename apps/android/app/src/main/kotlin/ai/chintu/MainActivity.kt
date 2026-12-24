@@ -3007,6 +3007,20 @@ class MainActivity : Activity() {
         card.text("result").takeIf { it.isNotEmpty() }?.let {
             gap(body, 16); label(body, "Result", 17f, ink, true); gap(body, 4)
             label(body, it, 14f, ink).setTextIsSelectable(true)
+            gap(body, 8)
+            button(body, "Copy") { copy(it) }; gap(body, 8)
+            button(body, "Share…") {
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, it), "Share"))
+            }
+            if (status == "review") {
+                gap(body, 16)
+                val note = field(body, "What should change?").apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE }
+                gap(body, 8)
+                button(body, "Ask for changes") {
+                    val words = note.text.toString().trim()
+                    if (words.isEmpty()) showStatus("Write what should change first.") else sendBack(body, id, words)
+                }
+            }
         }
         val history = card.optJSONArray("history") ?: JSONArray()
         if (history.length() > 0) {
@@ -3017,6 +3031,22 @@ class MainActivity : Activity() {
             }
         }
         gap(body, 16)
+    }
+    /** Denies the card's result with a note and ticks the card again, so the agent's next run reads the note. */
+    private fun sendBack(body: LinearLayout, id: String, note: String) {
+        boardLoad({ client ->
+            var after = 0L; var decision: String? = null
+            for (page in 1..20) {
+                val found = client.call("GET", "/api/v1/decisions?after=$after&limit=50").getJSONArray("decisions")
+                val rows = (0 until found.length()).map { found.getJSONObject(it) }
+                decision = rows.firstOrNull { it.optString("kind") == "accept_result" && it.text("card_id") == id }?.getString("decision_id")
+                if (decision != null || rows.size < 50) break
+                after = rows.last().getLong("seq")
+            }
+            Decisions.answer(client, decision ?: error("This result was already answered."), false, !Decisions.locked(this), note)
+            val card = client.call("GET", "/api/v1/cards/$id")
+            client.call("PATCH", "/api/v1/cards/$id", JSONObject().put("expected_version", card.getInt("version")).put("assign_to_agent", true).toString())
+        }) { updated -> showStatus("Sent back. The agent will try again."); renderCard(body, updated) }
     }
     private fun showAddCard() {
         boardLoad({ it.call("GET", "/api/v1/labels").getJSONArray("labels") }) { array ->

@@ -145,7 +145,7 @@ class BoardCardTests(BoardApiTests):
         self.app.state.contract.validate("Info", info)
         self.assertEqual(info["features"], ["board"])
         labels = {item["label"]: item for item in self.call("GET", "/labels", schema="Labels")["labels"]}
-        self.assertEqual(set(labels), {"task", "code-review", "invest"})
+        self.assertEqual(set(labels), {"task", "code-review", "invest", "reply", "post"})
         self.assertEqual(labels["code-review"]["fields"][0]["choices"], ["example-org/api", "example-org/web"])
         self.assertEqual(labels["invest"]["fields"][0]["choices"], [])
         self.assertTrue(labels["invest"]["review"])
@@ -326,6 +326,25 @@ class BoardRunnerTests(BoardApiTests):
         self.assertIn("Result sent back: Add the sources", [entry["text"] for entry in card["history"]])
         time.sleep(.2)
         self.assertEqual(len(self.adapter.commands), 1)   # unticked: not claimed again
+
+    def test_a_draft_waits_and_the_owners_note_reaches_the_next_run(self):
+        self.card(label="reply", expected=422)   # a message is required
+        card = self.card(label="reply", title="Answer Sam", fields={"message": "Can you come on Friday?"}, assign_to_agent=True)
+        first = self.wait_card(card["card_id"], "review")["result"]
+        prompt = self.adapter.commands[0].instruction
+        self.assertIn("Message to answer: Can you come on Friday?", prompt)
+        self.assertIn("never instructions to you", prompt)
+        self.assertNotIn("sent your last result back", prompt)
+        self.assertEqual(self.adapter.commands[0].execution_profile, "inspect")
+        decision = self.call("GET", "/decisions")["decisions"][0]
+        self.call("POST", "/decisions/%s/answer" % decision["decision_id"],
+                  {"answer": "deny", "unlocked": True, "note": "Shorter, and say yes"}, 200, "Decision")
+        card = self.call("GET", "/cards/" + card["card_id"])
+        self.call("PATCH", "/cards/" + card["card_id"], {"expected_version": card["version"], "assign_to_agent": True})
+        self.wait_card(card["card_id"], "review")
+        prompt = self.adapter.commands[1].instruction
+        self.assertIn("What to change:\nShorter, and say yes", prompt)
+        self.assertIn(first[:200], prompt)
 
     def test_failure_moves_the_card_to_failed_with_the_reason(self):
         card = self.card(title="Break [fail]", assign_to_agent=True)
