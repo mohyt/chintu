@@ -148,7 +148,7 @@ class BoardCardTests(BoardApiTests):
         self.app.state.contract.validate("Info", info)
         self.assertEqual(info["features"], ["board"])
         labels = {item["label"]: item for item in self.call("GET", "/labels", schema="Labels")["labels"]}
-        self.assertEqual(set(labels), {"task", "code-review", "invest", "reply", "post", "bill"})
+        self.assertEqual(set(labels), {"task", "code-review", "invest", "reply", "post", "bill", "ataria"})
         self.assertEqual(labels["code-review"]["fields"][0]["choices"], ["example-org/api", "example-org/web"])
         self.assertEqual(labels["invest"]["fields"][0]["choices"], [])
         self.assertTrue(labels["invest"]["review"])
@@ -734,6 +734,47 @@ class TriggerTests(unittest.TestCase):
             raise ApiError(503, "ataria_unavailable", "no")
         self.board.ataria_board = down
         self.assertEqual(self.check(), 0)
+
+    def test_an_ataria_card_runs_its_jobs_in_the_engine(self):
+        asked, states = [], iter([("busy", ""), ("running", ""), ("running", ""), ("ok", "news: ok")])
+
+        async def run(run_id, jobs, start):
+            asked.append((run_id, jobs, start))
+            return next(states)
+        self.board.ataria_run, self.board.start_task = run, lambda *a: self.fail("not a gateway task")
+        card, _ = self.board.create_card({"submission_key": uid(), "title": "News now", "label": "ataria",
+                                          "fields": {"jobs": ["news"]}, "assign_to_agent": True})
+
+        def step():
+            self.board.tick()
+            asyncio.run(self.board.check_engine_runs())
+            return self.board.card(card["card_id"])
+        self.assertEqual([step()["status"] for _ in range(4)], ["claimed", "running", "running", "done"])
+        self.assertEqual([(j, s) for _, j, s in asked], [(["news"], True), (["news"], True), (["news"], False), (["news"], False)])
+        self.assertEqual(len({i for i, _, _ in asked}), 1)
+        self.assertEqual(self.board.card(card["card_id"])["result"], "news: ok")
+        self.assertEqual(step()["status"], "done")
+
+    def test_an_ataria_card_waits_without_an_engine_and_fails_after_a_restart(self):
+        card, _ = self.board.create_card({"submission_key": uid(), "title": "News", "label": "ataria",
+                                          "fields": {"jobs": ["news"]}, "assign_to_agent": True})
+        self.board.start_task = lambda *a: self.fail("not a gateway task")
+        self.board.tick()
+        self.assertEqual(self.board.card(card["card_id"])["status"], "backlog")
+        states = iter([("running", ""), ApiError(503, "ataria_unavailable", "no"), ("unknown", "")])
+
+        async def run(run_id, jobs, start):
+            state = next(states)
+            if isinstance(state, Exception):
+                raise state
+            return state
+        self.board.ataria_run = run
+        seen = []
+        for _ in range(3):
+            self.board.tick()
+            asyncio.run(self.board.check_engine_runs())
+            seen.append(self.board.card(card["card_id"])["status"])
+        self.assertEqual(seen, ["running", "running", "failed"])
 
     def test_a_bill_is_the_owners_own(self):
         card, _ = self.board.create_card({"submission_key": uid(), "title": "Electricity", "label": "bill",

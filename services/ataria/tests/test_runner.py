@@ -3,6 +3,8 @@
 import json
 import sqlite3
 import tempfile
+import threading
+import time
 import types
 import unittest
 from contextlib import closing as closing_db
@@ -166,6 +168,50 @@ class RunnerTests(Case):
             self.runner().run("morning", ["interviews"])
         with self.assertRaisesRegex(ValueError, "no job called"):
             self.runner().run("morning", ["nope"])
+
+    def test_an_empty_statements_folder_is_not_trouble(self):
+        folder = self.home / "statements"
+        folder.mkdir()
+        self.profile["personal"]["finance"].update(enabled=True, statements_folder=str(folder))
+        self.save()
+        said = closing(sources_health=[{"name": "statements", "status": "partial", "note": "Unavailable: folder is empty"}])
+        report = self.runner(said).run("morning", only=["finance"])["finance"]
+        self.assertEqual((report["result"], report["sources_health"][0]["status"]), ("ok", "skipped"))
+        (folder / "november.pdf").write_bytes(b"x")
+        self.assertEqual(self.runner(said).run("morning", only=["finance"])["finance"]["result"], "partial")
+
+    def test_jobs_asked_for_by_the_gateway(self):
+        from chintu_ataria import server
+        gate, started = threading.Event(), []
+
+        def jobs(names):
+            started.append(names)
+            gate.wait(5)
+            if names == ["nope"]:
+                raise ValueError("no job called nope")
+            if names == ["busy"]:
+                raise runner.Busy("x")
+            return {"google": {"result": "ok", "sources_health": [{"name": "c", "status": "needs_you", "action": "sign in to mail"}]}}
+        runs = server.Runs(jobs)
+
+        def ended(run_id):
+            for _ in range(500):
+                found = runs.ask(run_id, [], False)
+                if found["state"] != "running":
+                    return found
+                time.sleep(.01)
+        self.assertEqual(runs.ask("a", ["google"], False)["state"], "unknown")
+        self.assertEqual(runs.ask("a", ["google"], True)["state"], "running")
+        self.assertEqual(runs.ask("a", ["google"], True)["state"], "running")     # the same id never starts twice
+        self.assertEqual(runs.ask("b", ["news"], True)["state"], "busy")
+        gate.set()
+        self.assertEqual(ended("a"), {"state": "ok", "summary": "google: ok (needs you: sign in to mail)"})
+        self.assertEqual(started, [["google"]])
+        runs.ask("c", ["nope"], True)
+        self.assertEqual(ended("c"), {"state": "failed", "summary": "no job called nope"})
+        runs.ask("d", ["busy"], True)
+        self.assertEqual(ended("d")["state"], "busy")
+        self.assertEqual(runs.ask("d", ["busy"], False)["state"], "unknown")      # may be started again
 
     def test_one_run_at_a_time(self):
         first = self.runner()

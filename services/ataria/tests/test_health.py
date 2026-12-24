@@ -42,7 +42,8 @@ class ReportSchemaTests(unittest.TestCase):
 class ClassifyTests(unittest.TestCase):
     def test_sign_in_words(self):
         for note in ("Unavailable: connector needs authorisation", "gh auth failed", "The token has expired",
-                     "401 Unauthorized", "Not signed in to Teams", "MCP server status needs-auth", "Please re-authenticate"):
+                     "401 Unauthorized", "Not signed in to Teams", "MCP server status needs-auth", "Please re-authenticate",
+                     "Unavailable: connection lacks required Calendar permissions.", "calendar discovery unavailable due to missing scope"):
             self.assertTrue(health.is_sign_in(note), note)
         for note in ("OK", "Unavailable: timed out", "403 permission denied on the channel", "Unavailable: the GitHub search did not answer",
                      "Unavailable: is `gh auth status` fine?", "authentication failed: network unreachable", ""):

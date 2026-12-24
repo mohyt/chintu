@@ -12,8 +12,8 @@ jobs:
   google:     {folder: inbox/google, connectors: [gmail, google_calendar], slots: [morning, midday], minutes: 20}
   work:       {folder: work, reads: [GITHUB], connectors: [microsoft, outlook, office, teams, sharepoint, atlassian, jira],
                slots: [morning, midday], minutes: 30}
-  meetings:   {folder: meetings, connectors: [microsoft, outlook, office, teams], slots: [morning, midday], minutes: 25}
-  interviews: {folder: meetings, connectors: [microsoft, outlook, office, teams], slots: [morning], minutes: 20, after: [meetings]}
+  meetings:   {folder: meetings, connectors: [microsoft, outlook, office, teams, meetings], slots: [morning, midday], minutes: 25}
+  interviews: {folder: meetings, connectors: [microsoft, outlook, office, teams, meetings], slots: [morning], minutes: 20, after: [meetings]}
   notes:      {folder: notes, reads: [NOTES], slots: [morning, midday], minutes: 15}
   personal:   {folder: personal, reads: [inbox/google/personal], slots: [morning, midday], minutes: 25, after: [google]}
   news:       {folder: news, reads: [FEEDS], web: true, slots: [morning, midday], minutes: 20}

@@ -34,6 +34,7 @@ _SIGN_IN = re.compile(
     r"|auth (failed|required|needed|expired)|needs? (an? )?(authori[sz]ation|auth\b|consent)"
     r"|authori[sz]ation (is )?(required|needed|missing|expired|revoked)|(token|session|credentials?|login|sign[- ]?in)"
     r" (has |have |is |are )?(expired|revoked|missing|invalid)|(expired|invalid|missing) (token|session|credentials?)"
+    r"|(lacks?|missing|insufficient) (the )?(required |necessary |needed )?(\w+ )?(permissions?|scopes?)"
     r"|needs-auth|oauth (sign[- ]?in|consent|authori[sz]ation) (is )?(required|needed|expired|revoked))\b", re.I)
 _NETWORK = re.compile(r"\b(time[d]? ?out|timeout|network|could not resolve|connection (refused|reset)|unreachable|offline)\b", re.I)
 

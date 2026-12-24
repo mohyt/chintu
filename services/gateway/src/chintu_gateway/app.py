@@ -607,7 +607,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
     # --- Ataria: the phone's Today board, passed to the separate Ataria engine on loopback. ---
     engine = atarias.Engine(settings.ataria, contract) if settings.ataria is not None else None
     if board is not None and engine is not None:
-        board.ataria_board = engine.board
+        board.ataria_board, board.ataria_run = engine.board, engine.run
 
     def ataria_engine():
         if engine is None:
