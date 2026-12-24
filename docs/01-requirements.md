@@ -94,6 +94,7 @@ A cellular handover disconnects the phone. The desktop continues accepted jobs. 
 | FR-38 | Control the app itself by voice, directly or through the agent | V1 | Fixed phrases after "Chintu" act on the phone at once; the agent may suggest actions with a successful reply (`app_actions`), and the phone does only what is on its own list; a profile that allows more always needs the owner's yes; replayed history never acts |
 | FR-39 | Continue a terminal's own Claude Code session on the phone, and take it back | V1 | `/chintu-control` hands the session over; the phone continues it only after that terminal has ended, and a turn is refused while any terminal has it open; `claude --resume` takes it back |
 | FR-40 | Have an agent draft replies and posts that the owner sends | V1 (flag) | `reply` and `post` cards end in Review as text to copy or share; no tool can send them; a result sent back with a note is revised using that note |
+| FR-41 | Make cards from Ataria's findings by the owner's rules | V1 (flag) | Rules live in the owner's `labels.json`; one card per item, at most 10 a day per rule; an item's words are quoted and only a draft label may be ticked by a rule; `bill` cards are the owner's own and nothing pays them |
 
 ## Quality requirements
 

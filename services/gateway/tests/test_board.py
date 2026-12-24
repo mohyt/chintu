@@ -1,5 +1,6 @@
 """The board, phase 1: cards, templates, the runner and decisions (board.py)."""
 
+import asyncio
 import dataclasses
 import importlib.util
 import json
@@ -18,6 +19,7 @@ from chintu_gateway import Settings, Store, create_app
 from chintu_gateway.board import Board, BoardConfig, CardSink, parse_config
 from chintu_gateway.config import load_config
 from chintu_gateway.contract import Contract
+from chintu_gateway.errors import ApiError
 from chintu_gateway.store import BOARD_CLIENT
 from starlette.testclient import TestClient
 
@@ -145,7 +147,7 @@ class BoardCardTests(BoardApiTests):
         self.app.state.contract.validate("Info", info)
         self.assertEqual(info["features"], ["board"])
         labels = {item["label"]: item for item in self.call("GET", "/labels", schema="Labels")["labels"]}
-        self.assertEqual(set(labels), {"task", "code-review", "invest", "reply", "post"})
+        self.assertEqual(set(labels), {"task", "code-review", "invest", "reply", "post", "bill"})
         self.assertEqual(labels["code-review"]["fields"][0]["choices"], ["example-org/api", "example-org/web"])
         self.assertEqual(labels["invest"]["fields"][0]["choices"], [])
         self.assertTrue(labels["invest"]["review"])
@@ -576,6 +578,96 @@ class CardSinkTests(unittest.TestCase):
     def test_unbound_sink_refuses(self):
         with self.assertRaisesRegex(ValueError, "not running"):
             CardSink()(uid(), {"title": "x", "label": "task"})
+
+
+class TriggerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.labels = self.root / "labels.json"
+        self.clock = Clock(datetime(2026, 11, 22, 9, tzinfo=timezone.utc))
+        self.store = Store(self.root / "x.sqlite3")
+        self.board = Board(self.store, BoardConfig(enabled=True, timezone="UTC", labels_file=self.labels), clock=self.clock)
+        example = Path(__file__).resolve().parents[3] / "contracts/examples/ataria-board.json"
+        self.found = json.loads(example.read_text())
+        self.asked = 0
+
+        async def ataria():
+            self.asked += 1
+            return self.found
+        self.board.ataria_board = ataria
+
+    def rules(self, *rules):
+        self.labels.write_text(json.dumps({"labels": {}, "triggers": list(rules)}))
+
+    def check(self):
+        self.clock.advance(minutes=6)
+        return asyncio.run(self.board.check_triggers())
+
+    def cards(self):
+        return self.board.cards_page()["cards"]
+
+    def test_a_rule_makes_one_card_per_item_and_never_a_second(self):
+        self.rules({"id": "mail", "label": "reply", "lanes": ["work"], "words": ["release"], "assign_to_agent": True},
+                   {"id": "meet", "label": "task", "lanes": ["meetings"], "priorities": ["P0", "P1"]})
+        self.assertEqual(self.check(), 2)
+        cards = {c["label"]: c for c in self.cards()}
+        self.assertEqual(cards["reply"]["source"], {"kind": "trigger", "ref": "mail"})
+        self.assertTrue(cards["reply"]["assign_to_agent"])
+        self.assertIn("release notes thread", cards["reply"]["fields"]["message"])
+        self.assertFalse(cards["task"]["assign_to_agent"])
+        self.assertEqual(cards["task"]["due"], "2026-11-22")
+        contract = Contract()
+        for card in cards.values():
+            contract.validate("Card", card)
+        card = self.board.card(cards["task"]["card_id"])
+        self.board.update_card(card["card_id"], {"expected_version": card["version"], "status": "done"})
+        self.assertEqual(self.check(), 0)
+
+    def test_a_day_has_a_limit_and_the_next_day_goes_on(self):
+        self.rules({"id": "all", "label": "task", "lanes": ["work"]})
+        item = next(i for i in self.found["items"] if i["lane"] == "work" and i["kind"] == "item")
+        self.found = {**self.found, "items": [{**item, "uid": "work.n%d" % n} for n in range(13)]}
+        self.assertEqual(self.check(), 10)
+        self.assertEqual(self.check(), 0)
+        self.clock.advance(days=1)
+        self.assertEqual(self.check(), 3)
+
+    def test_done_items_and_digests_make_nothing_and_no_rules_ask_nothing(self):
+        self.assertEqual(self.check(), 0)
+        self.assertEqual(self.asked, 0)
+        self.rules({"id": "all", "label": "task", "lanes": ["work", "meetings"]})
+        self.found = {**self.found, "items": [{**i, "group": "done", "done": True} if n % 2 else {**i, "group": "info"}
+                                              for n, i in enumerate(self.found["items"])]}
+        self.assertEqual(self.check(), 0)
+        self.assertEqual(self.asked, 1)
+
+    def test_a_rule_cannot_hand_quoted_words_to_a_working_agent_and_a_broken_file_is_ignored(self):
+        good = {"id": "a", "label": "task", "lanes": ["work"]}
+        for bad in ({"assign_to_agent": True}, {"label": "code-review"}, {"label": "bill", "assign_to_agent": True},
+                    {"lanes": []}, {"id": "A b"}, {"priorities": ["P9"]}, {"words": "invoice"}, {"run": "x"}):
+            with self.subTest(bad=bad):
+                self.rules({**good, **bad})
+                with self.assertLogs("chintu.board", "WARNING"):
+                    self.assertEqual(self.check(), 0)
+        self.rules(good, good)
+        with self.assertLogs("chintu.board", "WARNING"):
+            self.assertEqual(self.check(), 0)
+
+    def test_an_unreachable_engine_is_only_a_pause(self):
+        self.rules({"id": "all", "label": "task", "lanes": ["work"]})
+
+        async def down():
+            raise ApiError(503, "ataria_unavailable", "no")
+        self.board.ataria_board = down
+        self.assertEqual(self.check(), 0)
+
+    def test_a_bill_is_the_owners_own(self):
+        card, _ = self.board.create_card({"submission_key": uid(), "title": "Electricity", "label": "bill",
+                                          "fields": {"payee": "Example Power", "amount": "42.00"}, "due": "2026-11-30"})
+        with self.assertRaises(ApiError):
+            self.board.update_card(card["card_id"], {"expected_version": card["version"], "assign_to_agent": True})
 
 
 class BoardConfigTests(unittest.TestCase):
