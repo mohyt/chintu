@@ -28,7 +28,7 @@ from .manager import Manager
 from .store import Store
 from .systems import TailscaleDiscovery
 from . import ataria as atarias, ataria_web, handover, notes, okf, pairing_page, sessions as saved_sessions, trash
-from . import board as boards
+from . import board as boards, coding
 from . import workspace as workspaces
 from .stream import EventHub, StreamRegistry, frame
 
@@ -207,12 +207,22 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         capability = adapter.capabilities()
         return capability.available and profile in capability.execution_profiles and board_project(profile) is not None
 
-    def board_start(key, profile, prompt, title):
+    def board_repositories():
+        """Looked up again at most once a minute: finding repositories reads folders."""
+        now = time.monotonic()
+        if repositories_at.get("until", 0) < now:
+            repositories_at.update(until=now + 60, found=coding.repositories(settings.projects))
+        return repositories_at["found"]
+
+    repositories_at = {}
+
+    def board_start(key, profile, prompt, title, project=None):
         """Run a card as an ordinary task, owned by the board; the key makes a resubmission a replay."""
-        if adapter is None or board_project(profile) is None:
+        project = project or board_project(profile)
+        if adapter is None or project is None:
             raise unavailable()
         value = contract.request("SubmitTask", {
-            "submission_key": key, "project_id": board_project(profile), "provider": adapter.capabilities().provider,
+            "submission_key": key, "project_id": project, "provider": adapter.capabilities().provider,
             "instruction": prompt, "execution_profile": profile, "title": " ".join(title.split())[:120]})
         snapshot, _ = store.submit(boards.BOARD_CLIENT, value, validate_capability)
         manager.wakeup.set()
@@ -221,6 +231,8 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
     if board is not None:
         board.start_task, board.can_run = board_start, board_can_run
         manager.prepare = board.prepare_run
+        board.repositories = board_repositories
+        board.models = lambda: adapter.capabilities().models if adapter is not None else ()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -1007,6 +1019,12 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         page = found.decisions_page(state, integer(request.query_params.get("after", "0")),
                                     integer(request.query_params.get("limit", "50"), 1, 200))
         return contract.validate("DecisionsPage", page)
+
+    @api.get("/notices")
+    async def list_notices(request: Request):
+        page = board_on().notices_page(integer(request.query_params.get("after", "0")),
+                                       integer(request.query_params.get("limit", "50"), 1, 200))
+        return contract.validate("NoticesPage", page)
 
     @api.post("/decisions/{decision_id}/answer")
     async def answer_decision(request: Request, decision_id: str):

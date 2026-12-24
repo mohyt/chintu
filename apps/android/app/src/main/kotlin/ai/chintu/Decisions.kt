@@ -19,6 +19,7 @@ import org.json.JSONObject
  */
 object Decisions {
     const val CHANNEL = "chintu-decisions"
+    private const val CHANNEL_RESULTS = "chintu-results"
     private const val GROUP = "ai.chintu.decisions"
     private const val SUMMARY_ID = 43
     const val ACTION_ANSWER = "ai.chintu.action.ANSWER_DECISION"
@@ -56,6 +57,41 @@ object Decisions {
         val fresh = CardBoard.fresh(plain, last).map { values[it] }
         prefs(context).edit().putLong(seqKey(gateway), CardBoard.lastSeq(plain, last)).apply()
         return Poll(fresh, page.optInt("pending", fresh.size))
+    }
+
+    /**
+     * What cards did without a decision to make: finished, failed, or new from the owner's rules. The first time a
+     * computer is asked, this only remembers where it is, so old news is never announced. An older gateway has none.
+     */
+    fun announce(context: Context, gateway: String, computer: String, api: GatewayApi): Boolean {
+        val key = "notice:$gateway"
+        val known = prefs(context).contains(key)
+        val last = prefs(context).getLong(key, 0L)
+        val page = try { api.call("GET", "/api/v1/notices?after=$last&limit=${if (known) 50 else 1}") }
+            catch (failure: ApiFailure) { if (failure.status == 404) return false else throw failure }
+        val array = page.getJSONArray("notices")
+        val fresh = if (known) (0 until array.length()).map { array.getJSONObject(it) } else emptyList()
+        val next = if (known) fresh.maxOfOrNull { it.getLong("seq") } ?: last else page.getLong("last_seq")
+        prefs(context).edit().putLong(key, next).apply()
+        if (fresh.isEmpty()) return false
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_RESULTS, "Finished cards", NotificationManager.IMPORTANCE_DEFAULT)
+            .apply { description = "A card finished or failed, or your rules made new cards" })
+        try {
+            fresh.forEach { notice ->
+                val id = CardBoard.notificationId("notice:$gateway:${notice.getLong("seq")}")
+                val text = notice.optString("text")
+                val hidden = Notification.Builder(context, CHANNEL_RESULTS).setSmallIcon(R.drawable.chintu_icon)
+                    .setContentTitle("News from your cards").setContentText("Unlock to see details")
+                    .setContentIntent(openBoard(context, gateway, id)).build()
+                manager.notify(id, Notification.Builder(context, CHANNEL_RESULTS).setSmallIcon(R.drawable.chintu_icon)
+                    .setContentTitle(CardBoard.noticeTitle(notice.optString("kind"), notice.optString("title")))
+                    .setContentText(text.ifBlank { computer }.take(160)).setStyle(Notification.BigTextStyle().bigText(text.take(1200)))
+                    .setSubText(computer).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(hidden)
+                    .setContentIntent(openBoard(context, gateway, id)).build())
+            }
+        } catch (_: SecurityException) { /* notifications are off for Chintu */ }
+        return true
     }
 
     fun answer(api: GatewayApi, decisionId: String, approve: Boolean, unlocked: Boolean, note: String = ""): JSONObject =

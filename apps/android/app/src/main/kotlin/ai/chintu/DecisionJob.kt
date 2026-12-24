@@ -42,6 +42,7 @@ class DecisionJob : JobService() {
                     val api = GatewayApi(computer.url, store.token() ?: continue)
                     if (!Decisions.boardOn(api.call("GET", "/api/v1/info"))) continue
                     Decisions.notify(this, computer.url, computer.name, Decisions.poll(this, computer.url, api).fresh)
+                    Decisions.announce(this, computer.url, computer.name, api)
                 } catch (_: Exception) { /* offline or an older gateway: try again next time */ }
             }
             jobFinished(params, false)

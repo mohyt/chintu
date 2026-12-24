@@ -88,7 +88,10 @@ class TaskWatchService : Service() {
                 nextDecisions = System.currentTimeMillis() + DECISION_EVERY_MS
                 try {
                     if (board == null) board = Decisions.boardOn(api.call("GET", "/api/v1/info"))
-                    if (board == true) Decisions.notify(this, gateway, computer, Decisions.poll(this, gateway, api).fresh)
+                    if (board == true) {
+                        Decisions.notify(this, gateway, computer, Decisions.poll(this, gateway, api).fresh)
+                        Decisions.announce(this, gateway, computer, api)
+                    }
                 } catch (_: Exception) { /* transient, or an older gateway; the task watch goes on */ }
             }
             try {

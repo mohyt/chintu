@@ -187,6 +187,14 @@ public final class CardBoard {
         return !(approve && needsUnlock && locked);
     }
 
+    /** The title of a notification about a card that needs no answer: it finished, failed, or is new. */
+    public static String noticeTitle(String kind, String title) {
+        String name = title == null || title.trim().isEmpty() ? "A card" : title.trim();
+        if ("done".equals(kind)) return "Done: " + name;
+        if ("failed".equals(kind)) return "Failed: " + name;
+        return name;
+    }
+
     /** A stable notification id per decision, away from the app's fixed ids (41, 42 and so on). */
     public static int notificationId(String decisionId) {
         return 1000 + (decisionId == null ? 0 : (decisionId.hashCode() & 0x3fffffff) % 1_000_000);

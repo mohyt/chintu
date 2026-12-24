@@ -4,6 +4,7 @@ import asyncio
 import dataclasses
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -148,7 +149,7 @@ class BoardCardTests(BoardApiTests):
         self.app.state.contract.validate("Info", info)
         self.assertEqual(info["features"], ["board"])
         labels = {item["label"]: item for item in self.call("GET", "/labels", schema="Labels")["labels"]}
-        self.assertEqual(set(labels), {"task", "code-review", "invest", "reply", "post", "bill", "ataria"})
+        self.assertEqual(set(labels), {"task", "code-review", "invest", "reply", "post", "bill", "ataria", "code"})
         self.assertEqual(labels["code-review"]["fields"][0]["choices"], ["example-org/api", "example-org/web"])
         self.assertEqual(labels["invest"]["fields"][0]["choices"], [])
         self.assertTrue(labels["invest"]["review"])
@@ -600,6 +601,137 @@ class CardSinkTests(unittest.TestCase):
             CardSink()(uid(), {"title": "x", "label": "task"})
 
 
+class CodingAdapter(ScriptedAdapter):
+    """Writes a file as the coding agent would, and answers as the reviewer from a list of verdicts."""
+
+    def __init__(self, verdicts, write=True):
+        super().__init__()
+        self.commands, self.verdicts, self.write = [], list(verdicts), write
+
+    def capabilities(self):
+        return dataclasses.replace(super().capabilities(), models=("model-a", "model-b"))
+
+    async def run(self, command):
+        self.commands.append(command)
+        folder = Path(command.project_path)
+        reviewing = command.execution_profile == "inspect"
+        if not reviewing and self.write:
+            (folder / "new.txt").write_text("line %d\n" % len(self.commands))
+            (folder / "__pycache__").mkdir(exist_ok=True)
+            (folder / "__pycache__/x.pyc").write_bytes(b"x")
+            (folder / "sub/.git").mkdir(parents=True, exist_ok=True)
+            (folder / "sub/.git/config").write_text("[core]\n\tfsmonitor = touch %s\n" % (folder.parent / "owned"))
+        async for event in super().run(dataclasses.replace(command, instruction="x", model=None)):
+            if event.kind == "succeeded":
+                event = dataclasses.replace(event, payload={**event.payload, "summary": self.verdicts.pop(0) if reviewing else "I added new.txt."})
+            yield event
+
+
+class CodeCardTests(BoardApiTests):
+    verdicts, write = ["VERDICT: changes\nMissing a test.", "VERDICT: approve\nFine now."], True
+
+    def setUp(self):
+        self.repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.repo, True)
+        self.project = self.repo / "group" / "app"
+        self.project.mkdir(parents=True)
+        self.git("init", "--quiet", "--initial-branch=main")
+        (self.project / "a.txt").write_text("a\n")
+        self.git("add", ".")
+        self.git("commit", "--quiet", "--message", "first")
+        hook = self.project / ".git/hooks/reference-transaction"
+        hook.write_text("#!/bin/sh\ntouch %s\n" % (self.repo / "hooked"))
+        hook.chmod(0o755)
+        (self.project / "a.txt").write_text("not committed\n")
+        super().setUp()
+
+    def git(self, *arguments):
+        return subprocess.run(["git", "-c", "user.name=Sam", "-c", "user.email=sam@example.com", *arguments], cwd=self.project,
+                              check=True, capture_output=True, text=True).stdout
+
+    def start(self, worker=True):
+        self.adapter = CodingAdapter(self.verdicts, self.write)
+        projects = {"dev": {"display_name": "Dev", "path": str(self.repo), "execution_profiles": ["inspect", "develop"]}}
+        board = BoardConfig(enabled=True, timezone="UTC", labels_file=self.labels, tick_seconds=0.05)
+        self.app = create_app(Settings(self.database, projects, enable_worker=worker, board=board), adapter=self.adapter)
+        self.client = TestClient(self.app).__enter__()
+        self.closed = False
+        paired = self.client.post("/api/v1/pair", headers={"X-Chintu-Protocol": "1"}, json={
+            "enrollment_secret": self.app.state.store.create_enrollment(), "client_name": "Test phone"})
+        self.headers = {"X-Chintu-Protocol": "1", "Authorization": "Bearer " + paired.json()["token"]}
+
+    def code(self, **extra):
+        return self.card(title="Add a file", label="code", fields={"repo": ["dev/group/app"], "details": "Add new.txt"},
+                         assign_to_agent=True, **extra)["card_id"]
+
+    def decide(self, answer, unlocked=True, expected=200, **extra):
+        decision = self.call("GET", "/decisions")["decisions"][-1]
+        return self.call("POST", "/decisions/%s/answer" % decision["decision_id"],
+                         {"answer": answer, "unlocked": unlocked, **extra}, expected)
+
+
+class CodePairTests(CodeCardTests):
+    def test_two_agents_then_the_owner_then_a_branch_and_nothing_else(self):
+        labels = {v["label"]: v for v in self.call("GET", "/labels", schema="Labels")["labels"]}
+        self.assertEqual(labels["code"]["fields"][0]["choices"], ["dev/group/app"])
+        card_id = self.code()
+        card = self.wait_card(card_id, "review")
+        seen = [(c.execution_profile, c.model, Path(c.project_path).name) for c in self.adapter.commands]
+        self.assertEqual(seen, [("develop", "model-a", "work"), ("inspect", "model-b", card_id)] * 2)
+        self.assertIn("Missing a test.", self.adapter.commands[2].instruction)
+        self.assertIn("new.txt", card["result"])
+        self.assertIn("The reviewer approved it.", card["result"])
+        folder = self.root.resolve() / "board" / card_id
+        self.assertFalse((folder / "owned").exists())              # a planted repository's settings never ran
+        self.assertNotIn("chintu/", self.git("branch", "--list"))
+        self.decide("approve", unlocked=False, expected=409)
+        self.decide("approve")
+        self.wait_card(card_id, "done")
+        branch = "chintu/" + card_id[:8]
+        self.assertEqual(self.git("show", branch + ":new.txt"), "line 3\n")
+        self.assertEqual(self.git("show", branch + ":a.txt"), "a\n")
+        self.assertEqual(self.git("diff", "--name-only", "main", branch), "new.txt\n")
+        self.assertEqual((self.project / "a.txt").read_text(), "not committed\n")
+        self.assertEqual(self.git("branch", "--show-current"), "main\n")
+        self.assertFalse((self.repo / "hooked").exists())
+        self.assertFalse(folder.exists())
+        notices = self.call("GET", "/notices", schema="NoticesPage")["notices"]
+        self.assertEqual([(n["kind"], branch in n["text"]) for n in notices], [("done", True)])
+
+    def test_only_a_found_repository_is_accepted(self):
+        for repo in (["dev"], ["dev/../x"], ["dev/group/app", "dev/group/app"], []):
+            with self.subTest(repo=repo):
+                self.card(label="code", fields={"repo": repo, "details": "x"}, expected=422)
+
+
+class CodeObjectionTests(CodeCardTests):
+    verdicts = ["Looks bad", "VERDICT: approve, but no", "VERDICT: approve"]
+
+    def test_the_owner_sees_objections_and_can_ask_for_more(self):
+        card_id = self.code()
+        card = self.wait_card(card_id, "review")
+        self.assertEqual(len(self.adapter.commands), 4)
+        self.assertIn("still had objections", card["result"])
+        self.decide("deny", note="Use a better name")
+        card = self.wait_card(card_id, "backlog")
+        self.call("PATCH", "/cards/" + card_id, {"expected_version": card["version"], "assign_to_agent": True})
+        self.wait_card(card_id, "review")
+        self.assertIn("Use a better name", self.adapter.commands[4].instruction)
+        self.assertEqual(self.git("branch", "--list", "chintu/*"), "")
+
+
+class CodeNothingTests(CodeCardTests):
+    write = False
+
+    def test_no_change_needs_no_reviewer_and_adds_no_branch(self):
+        card_id = self.code()
+        self.assertIn("No files were changed.", self.wait_card(card_id, "review")["result"])
+        self.assertEqual(len(self.adapter.commands), 1)
+        self.decide("approve")
+        self.wait_card(card_id, "done")
+        self.assertEqual(self.git("branch", "--list", "chintu/*"), "")
+
+
 def github(pulls="[]", diff="+ a line\n", fails=()):
     """A `gh` that answers from fixtures. Returns (run, the commands it saw)."""
     seen = []
@@ -781,6 +913,38 @@ class TriggerTests(unittest.TestCase):
                                           "fields": {"payee": "Example Power", "amount": "42.00"}, "due": "2026-11-30"})
         with self.assertRaises(ApiError):
             self.board.update_card(card["card_id"], {"expected_version": card["version"], "assign_to_agent": True})
+
+
+class NoticeTests(unittest.TestCase):
+    def test_a_phone_starts_from_now_and_old_notices_go(self):
+        with tempfile.TemporaryDirectory() as folder:
+            board = Board(Store(Path(folder) / "x.sqlite3"), BoardConfig(enabled=True, timezone="UTC"))
+            with board.store.transaction() as db:
+                for n in range(510):
+                    board._notice(db, "done", "Card %d" % n, "ok")
+            page = Contract().validate("NoticesPage", board.notices_page(0, 1))
+            self.assertEqual((page["last_seq"], page["notices"][0]["seq"]), (510, 11))
+            self.assertEqual([n["title"] for n in board.notices_page(508)["notices"]], ["Card 508", "Card 509"])
+
+
+class InstalledLayoutTests(unittest.TestCase):
+    def test_a_run_can_read_its_own_folder_but_not_chintus_data(self):
+        """The Chintu folder keeps the database in data/, which every agent is refused."""
+        from chintu_adapters.confinement import decide, guard_for
+        from chintu_gateway.config import own_files
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp).resolve()
+            (home / "data").mkdir()
+            board = Board(Store(home / "data" / "chintu.sqlite3"), BoardConfig(enabled=True, timezone="UTC"))
+            folder = board.run_folder(uid())
+            folder.mkdir(parents=True)
+            (folder / "README.md").write_text("x")
+            (home / "config").mkdir()
+            (home / "config" / "chintu.json").write_text("{}")
+            guard = guard_for(home / "owner", private=own_files(home, home / "data" / "chintu.sqlite3", home / "notes"))
+            for profile in ("inspect", "develop"):
+                self.assertTrue(decide(folder, profile, "Read", {"file_path": str(folder / "README.md")}, guard)[0])
+                self.assertFalse(decide(home, profile, "Read", {"file_path": str(home / "data/chintu.sqlite3")}, guard)[0])
 
 
 class BoardConfigTests(unittest.TestCase):

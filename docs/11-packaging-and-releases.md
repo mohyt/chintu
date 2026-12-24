@@ -40,6 +40,7 @@ Outside a repo checkout the desktop app uses a per-user data folder (see
   logs/
   vaults/main/   your Markdown vault; voice notes are in 00-Inbox/Notes
   work/          the folder the agent starts with
+  board/         one folder for each review or code card at work; removed when the card ends
 ```
 
 | Folder | Written by | Rule |
@@ -49,7 +50,8 @@ Outside a repo checkout the desktop app uses a per-user data folder (see
 | `state/` | tray | Rebuilt when missing |
 | `secrets/` | gateway (`local.secret`, new at every start), tray (`ataria.token`, `ataria-remote.json`) | Never shown to the agent |
 | `services/` | tray, on a change and once a minute | Not for editing; `chintu-desktop services` reads it and says when it is out of date |
-| `vaults/`, `work/` | you, Chintu and the agent | The only ones the agent can open |
+| `vaults/`, `work/` | you, Chintu and the agent | The agent can open these |
+| `board/` | gateway, and the agent of that card | A card's agent can open only its own card's folder |
 
 A folder of an earlier release (`gateway.local.json` and the rest at the top) is put in this order
 on the next start, only while the gateway and the engine are stopped. Nothing is overwritten, and the
