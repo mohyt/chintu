@@ -6819,6 +6819,38 @@
           "execution_profile"
         ]
       },
+      "AppAction": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "start_note",
+              "new_chat",
+              "quiet_mode",
+              "read_aloud",
+              "switch_computer",
+              "set_profile"
+            ]
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "value"
+        ]
+      },
       "TaskResult": {
         "type": "object",
         "additionalProperties": false,
@@ -6839,6 +6871,14 @@
               "format": "uuid"
             },
             "maxItems": 100
+          },
+          "app_actions": {
+            "type": "array",
+            "maxItems": 5,
+            "description": "What the agent suggests the phone app do after this reply. Absent when there is nothing. The phone checks each one against its own list, ignores what it does not know, and asks the owner before a profile that allows more.",
+            "items": {
+              "$ref": "#/components/schemas/AppAction"
+            }
           },
           "partial_effects": {
             "type": "array",

@@ -41,6 +41,14 @@ class VersionTests(unittest.TestCase):
                 found = re.search(r'__version__ = "([^"]+)"', (ROOT / module).read_text()).group(1)
                 self.assertEqual(found, VERSION, "__version__ uses the VERSION spelling (shown to people)")
 
+    def test_shipped_pins_match_the_gateway(self):
+        """Dependabot edits only pyproject.toml; the packages and the tests must use the same versions."""
+        wanted = tomllib.loads((ROOT / "services/gateway/pyproject.toml").read_text())["project"]["dependencies"]
+        for name, version in (item.split("==") for item in wanted if "==" in item):
+            for file in ("requirements-dev.lock", "packaging/requirements-runtime.txt", "packaging/debian/requirements-linux.txt"):
+                with self.subTest(file=file, package=name):
+                    self.assertRegex((ROOT / file).read_text(), rf"(?m)^{name}=={re.escape(version)}(\s|$)")
+
     def test_release_notes_exist(self):
         self.assertTrue((ROOT / "docs" / "releases" / f"v{VERSION}.md").is_file())
 

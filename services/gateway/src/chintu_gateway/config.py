@@ -178,6 +178,8 @@ class OperatorConfig:
         if self.settings.board.enabled and "card_sink" in inspect.signature(ClaudeAgentAdapter).parameters:
             # The create_card tool exists only with the board on; the app points the sink at its board.
             extra["card_sink"] = self.settings.board.sink
+        if "app_actions" in inspect.signature(ClaudeAgentAdapter).parameters:
+            extra["app_actions"] = True
         adapter = ClaudeAgentAdapter(runtime["executable"], model=runtime["model"],
                                      profiles=tuple(runtime["profiles"]),
                                      load_user_settings=runtime["load_user_settings"], **extra)

@@ -20,6 +20,7 @@ import android.view.ViewGroup
 import android.widget.*
 import ai.chintu.core.EventCursor
 import ai.chintu.core.SubmissionGuard
+import ai.chintu.core.AppAction
 import ai.chintu.core.VoiceCommand
 import ai.chintu.core.DestinationMatcher
 import ai.chintu.core.ChatTranscript
@@ -210,10 +211,11 @@ class MainActivity : Activity() {
     private var decisionsPending = 0
     /** Open the Cards page once connected: a decision notification or an approve that needs the phone unlocked. */
     private var openBoardOnConnect = false
-    /** A yes/no Chintu asked about a card: one read back from a phrase, or an add_card decision from the agent. */
+    /** A yes/no Chintu asked: a card read back from a phrase, an add_card decision, or a profile that allows more. */
     private sealed class CardQuestion {
         class Phrase(val card: CardPhrase) : CardQuestion()
         class Decision(val id: String, val needsUnlock: Boolean) : CardQuestion()
+        class Profile(val wanted: String) : CardQuestion()
     }
     private var cardQuestion: CardQuestion? = null
     private var cardQuestionText = ""
@@ -1406,6 +1408,7 @@ class MainActivity : Activity() {
             VoiceCommand.Kind.NEW_NOTE -> startNote(command.destinationName())
             VoiceCommand.Kind.CONTINUE_NOTE -> continueNoteByVoice(command.destinationName())
             VoiceCommand.Kind.FINISH_NOTE -> respond("No note is open. Say Chintu, new note, to start one.")
+            VoiceCommand.Kind.APP_ACTION -> performAppAction(command.appAction())
             VoiceCommand.Kind.UNKNOWN_COMMAND -> respond("Try “Chintu, new chat”, “Chintu, new note”, or “Chintu, switch to” followed by a saved computer name.")
             VoiceCommand.Kind.TASK -> {
                 if (guard.pending() != null) {
@@ -1732,6 +1735,8 @@ class MainActivity : Activity() {
         computers.activate(target.url)
         epoch++; polling = false; handler.removeCallbacks(poll)
         pendingReply = null; discovered = emptyList(); discoveryList.removeAllViews()
+        // A yes meant for the last computer must not change this one.
+        if (cardQuestion is CardQuestion.Profile) { cardQuestion = null; renderQuestion() }
         discoveryStatus.text = "Looking for other computers visible from ${target.name}…"
         handler.postDelayed({ autoDiscover() }, 300)
         store = candidate; selectedComputer = target; guard = SubmissionGuard(store); cursor = EventCursor(store.cursor)
@@ -2738,7 +2743,11 @@ class MainActivity : Activity() {
     private fun dropCardQuestion(spoken: Boolean) {
         val question = cardQuestion ?: return
         cardQuestion = null; renderQuestion()
-        val line = if (question is CardQuestion.Phrase) "Card not added." else "The card proposal is still waiting in 📋 Cards."
+        val line = when (question) {
+            is CardQuestion.Phrase -> "Card not added."
+            is CardQuestion.Decision -> "The card proposal is still waiting in 📋 Cards."
+            is CardQuestion.Profile -> "Permissions stay as they were."
+        }
         if (spoken) respond(line) else showStatus(line)
     }
     private fun answerCardQuestion(question: CardQuestion, yes: Boolean) {
@@ -2747,6 +2756,62 @@ class MainActivity : Activity() {
         when (question) {
             is CardQuestion.Phrase -> if (yes) postCard(question.card) else respond("Okay, not added.")
             is CardQuestion.Decision -> answerDecision(question.id, yes, question.needsUnlock) { respond(it) }
+            is CardQuestion.Profile -> if (yes) setProfile(question.wanted) else respond("Okay, permissions stay as they were.")
+        }
+    }
+    // --- App actions: said to the phone ("Chintu, quiet mode on") or suggested by the agent with its reply (FR-38). ---
+    /** The agent's suggestions, after its reply was read. Anything this app does not know is ignored. */
+    private fun performAgentActions(actions: List<AppAction>, ticket: Int, attempt: Int = 0) {
+        if (actions.isEmpty() || ticket != epoch || !foreground) return
+        val wait = pendingReply != null || busy || inDialog || (::speech.isInitialized && (speech.isSpeaking || speech.isListening))
+        if (wait) {
+            if (attempt < 120) handler.postDelayed({ performAgentActions(actions, ticket, attempt + 1) }, 1000)
+            return
+        }
+        if (noteMode || cardQuestion != null || resumeQuestion != null) { showStatus("The agent suggested a change in the app, but you were busy. Ask again if you still want it."); return }
+        performAppAction(actions.first())
+        // Switching computers changes the epoch, so what was suggested for the old one ends there.
+        if (actions.size > 1) handler.postDelayed({ performAgentActions(actions.drop(1), ticket) }, 1000)
+    }
+    private fun performAppAction(action: AppAction) {
+        when (action.kind()) {
+            AppAction.Kind.START_NOTE -> startNote(action.value())
+            AppAction.Kind.NEW_CHAT -> startChatByVoice(null)
+            AppAction.Kind.QUIET_MODE -> {
+                // Say it while speech is still allowed: before quiet mode starts, after it ends.
+                if (action.on()) { respond("Quiet mode is on."); quiet.isChecked = true } else { quiet.isChecked = false; respond("Quiet mode is off.") }
+                preferences.edit().putBoolean("quiet", quiet.isChecked).apply()
+            }
+            AppAction.Kind.READ_ALOUD -> {
+                autoSpeech.isChecked = action.on(); preferences.edit().putBoolean("auto_speech", action.on()).apply()
+                respond(if (action.on()) "I'll read replies aloud." else "Replies stay on screen.")
+            }
+            AppAction.Kind.SWITCH_COMPUTER -> action.value()?.let { switchByName(it) }
+            AppAction.Kind.SET_PROFILE -> askProfile(action.value().orEmpty())
+            AppAction.Kind.READ_AGAIN -> if (lastReply.isBlank()) respond("There's nothing to read yet.") else speak(lastReply)
+        }
+    }
+    /** Fewer permissions apply at once. More always need the owner's yes, whoever asked. */
+    private fun askProfile(wanted: String) {
+        if (!connected || selection() == null) { respond("Connect a computer and choose a workspace first."); return }
+        if ((0 until profile.count).none { profile.getItemAtPosition(it).toString() == wanted }) {
+            respond("${profileName(wanted)} isn't allowed for this workspace on ${selectedComputer?.name ?: "this computer"}."); return
+        }
+        val current = selection()?.third
+        if (current == wanted) { respond("This is already ${profileName(wanted)}."); return }
+        if (AppAction.widens(current, wanted)) askCard(CardQuestion.Profile(wanted), "Switch to ${profileName(wanted)}? The agent will be able to do more. Yes or no.")
+        else setProfile(wanted)
+    }
+    private fun setProfile(wanted: String) {
+        val index = (0 until profile.count).firstOrNull { profile.getItemAtPosition(it).toString() == wanted }
+        if (!connected || index == null) { respond("I couldn't change the permissions."); return }
+        profile.setSelection(index); persistChoices()
+        respond("${profileName(wanted)} from your next message, in a new chat.")
+    }
+    private fun appActions(result: JSONObject): List<AppAction> {
+        val array = result.optJSONArray("app_actions") ?: return emptyList()
+        return (0 until minOf(array.length(), 5)).mapNotNull { i ->
+            array.optJSONObject(i)?.let { AppAction.fromAgent(it.text("action"), it.text("value")) }
         }
     }
     private fun postCard(card: CardPhrase) {
@@ -3347,7 +3412,7 @@ class MainActivity : Activity() {
                 val page = client.call("GET", "/api/v1/events?after=${eventCursor.get()}&limit=100")
                 val events = page.getJSONArray("events"); val messages = mutableListOf<String>(); val live = eventCursor.canSpeak(); var changed = false
                 val progressLines = mutableListOf<Pair<String, String>>(); var finished = false
-                val finishedIds = mutableSetOf<String>()
+                val finishedIds = mutableSetOf<String>(); var suggested = emptyList<AppAction>()
                 val chatChanged = linkedSetOf<String>(); val chatLines = mutableListOf<JSONObject>()
                 for (i in 0 until events.length()) {
                     val event = events.getJSONObject(i)
@@ -3364,6 +3429,8 @@ class MainActivity : Activity() {
                         if (kind in listOf("progress", "output")) progressLines.add(kind to event.getJSONObject("payload").optString("text"))
                         if (kind in listOf("completed", "failed", "cancelled", "interrupted")) {
                             finished = true
+                            // Live only: replayed history never acts on the app.
+                            if (live && kind == "completed") suggested = appActions(event.getJSONObject("payload"))
                             if (live && speakNew) { val text = event.getJSONObject("payload").optString("speech_text"); if (text.isNotBlank()) messages.add(text) }
                         }
                     }
@@ -3401,6 +3468,7 @@ class MainActivity : Activity() {
                         snapshot?.let { showTask(it) }
                         if (foreground && polling && speakNew && repliesAllowed())
                             messages.lastOrNull()?.let { pendingReply = selectedId!! to it }
+                        if (suggested.isNotEmpty()) { val actions = suggested; handler.postDelayed({ performAgentActions(actions, epoch) }, 1000) }
                     }
                     // With the push stream up, polling is only a safety net; without it, poll every second while a
                     // chat turn runs in front of the owner so its output still streams.

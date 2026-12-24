@@ -91,6 +91,7 @@ A cellular handover disconnects the phone. The desktop continues accepted jobs. 
 | FR-35 | Turn words into a card only when they ask for one, and read it back first | V1 (flag) | Phone phrases ("add a card", "create a task", "remind me to") and one `create_card` chat tool, allowed in every profile and able only to propose cards; a proposed card waits for an `add_card` decision (D44) |
 | FR-36 | Decide from the phone: one mechanism for everything only the owner may approve | V1 (flag) | Grouped notifications with approve and deny, also with the app in the background; policies per kind (expiry, unlocked phone, single use); no timeout ever approves (D44) |
 | FR-37 | Report a missing or expired sign-in that a scheduled job needs as "needs you", not as a failure | V1 | Checked before a run where it is cheap; a job that meets one says so; the board and dashboard list the action and do not count it as a failed source (`docs/13-ataria.md`) |
+| FR-38 | Control the app itself by voice, directly or through the agent | V1 | Fixed phrases after "Chintu" act on the phone at once; the agent may suggest actions with a successful reply (`app_actions`), and the phone does only what is on its own list; a profile that allows more always needs the owner's yes; replayed history never acts |
 
 ## Quality requirements
 

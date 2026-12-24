@@ -13,7 +13,9 @@ JAVA=${JAVA_HOME:+$JAVA_HOME/bin/}java
 "$JAVA" -cp "$TEST_DIR" SseParserTest
 "$JAVAC" -d "$TEST_DIR" app/src/main/java/ai/chintu/core/AtariaBoard.java tests/AtariaBoardTest.java
 "$JAVA" -cp "$TEST_DIR" AtariaBoardTest
-"$JAVAC" -d "$TEST_DIR" app/src/main/java/ai/chintu/core/ConversationPolicy.java app/src/main/java/ai/chintu/core/ResumeAnswer.java app/src/main/java/ai/chintu/core/VoiceCommand.java app/src/main/java/ai/chintu/core/ChatLabels.java tests/ConversationTest.java
+"$JAVAC" -d "$TEST_DIR" app/src/main/java/ai/chintu/core/ConversationPolicy.java app/src/main/java/ai/chintu/core/ResumeAnswer.java app/src/main/java/ai/chintu/core/AppAction.java app/src/main/java/ai/chintu/core/VoiceCommand.java app/src/main/java/ai/chintu/core/ChatLabels.java tests/ConversationTest.java
 "$JAVA" -cp "$TEST_DIR" ConversationTest
-"$JAVAC" -d "$TEST_DIR" app/src/main/java/ai/chintu/core/CardBoard.java app/src/main/java/ai/chintu/core/CardPhrase.java app/src/main/java/ai/chintu/core/VoiceCommand.java tests/CardBoardTest.java
+"$JAVAC" -d "$TEST_DIR" app/src/main/java/ai/chintu/core/CardBoard.java app/src/main/java/ai/chintu/core/CardPhrase.java app/src/main/java/ai/chintu/core/AppAction.java app/src/main/java/ai/chintu/core/VoiceCommand.java tests/CardBoardTest.java
 "$JAVA" -cp "$TEST_DIR" CardBoardTest
+"$JAVAC" -d "$TEST_DIR" app/src/main/java/ai/chintu/core/AppAction.java app/src/main/java/ai/chintu/core/VoiceCommand.java tests/AppActionTest.java
+"$JAVA" -cp "$TEST_DIR" AppActionTest
