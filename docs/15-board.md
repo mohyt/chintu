@@ -1,6 +1,6 @@
 # The board: cards, labels, templates and decisions
 
-Design v0.1 · 21 December 2026 · Decision D44 · Status: phase 1 built, drafts of phase 2 built, off by default
+Design v0.1 · 21 December 2026 · Decision D44 · Status: phase 1 built; drafts, triggers and bills of phase 2 built; off by default
 
 Chintu answers questions in conversations, and Ataria writes a daily board of what it found. Neither gives agents work that runs on its own and comes back for a decision. The board does: every piece of agent work outside a conversation is a **card**. The owner can see each card, assign it and stop it, and decides what leaves their hands.
 
@@ -46,7 +46,23 @@ The owner uses Chintu in three ways, and the board serves all three:
 
 Neither label has a tool that sends or publishes: the owner copies the draft. The pasted message is quoted material, and the prompt says so. **Ask for changes** on a card in Review sends the result back with a note and ticks the card again; the next run reads the note and the last result.
 
-Later phases add labels that can act outside the board (`z-approval`, `bills`, `code`, `expense`, `travel`, `reels`), and let `reply` and `post` send. Each one brings its own gates and exact-name write tools.
+Later phases add labels that can act outside the board (`z-approval`, `code`, `expense`, `travel`, `reels`), and let `reply` and `post` send. Each one brings its own gates and exact-name write tools.
+
+## Triggers
+
+A trigger is a rule of the owner's that makes a card from what Ataria found. The rules are in `config/labels.json`, beside the labels' own values:
+
+```json
+{"labels": {}, "triggers": [
+  {"id": "bills", "label": "bill", "lanes": ["finance", "ledger"], "words": ["due", "invoice"]},
+  {"id": "mail", "label": "reply", "lanes": ["work"], "priorities": ["P0", "P1"], "assign_to_agent": true}]}
+```
+
+- Every five minutes the gateway reads today's Ataria board. The first rule that matches an open item makes its card, and an item never makes a second one. Without rules, it does not read the board.
+- A rule matches on the job that wrote the item, its priority and whole words. A rule makes at most 10 cards a day.
+- An item's words come from mail and chats other people wrote. They are quoted on the card, and only a `reply` card may be ticked for an agent by a rule: its agent only reads and drafts. `task` and `bill` cards from a rule are the owner's own to-dos until the owner ticks them.
+- A `reply` card from a rule holds what Ataria wrote about the message, not the message itself.
+- `bill` has the fields `payee`, `amount` and `details`. It cannot go to an agent, and nothing in Chintu pays it.
 
 ## Templates
 

@@ -22,6 +22,7 @@ from typing import Callable
 from uuid import NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import triggers
 from .errors import ApiError
 from .store import BOARD_CLIENT, TERMINAL, digest, encode
 
@@ -98,9 +99,21 @@ LABELS = {
                         "the owner must check or add something. Nothing is published. Answer with the text of the post "
                         "only, ready to paste."),
     },
+    # The owner's own: the board keeps track of a bill, and nothing here can pay one.
+    "bill": {
+        "title": "Bill",
+        "description": "A bill for you to pay. Chintu never pays it; mark the card done when you have.",
+        "assignee": "person", "execution_profile": None, "review": False, "unlock": False,
+        "fields": [{"name": "payee", "title": "Who to pay", "type": "text", "required": False},
+                   {"name": "amount", "title": "Amount", "type": "text", "required": False},
+                   {"name": "details", "title": "Details", "type": "text", "required": False}],
+        "instruction": "",
+    },
 }
 # How much of an earlier draft goes back to the agent with the owner's note.
 REVISION_LIMIT = 3000
+# How often the rules look at Ataria's board.
+TRIGGER_SECONDS = 300
 
 
 def stamp(moment):
@@ -221,6 +234,8 @@ class Board:
         # can_run(profile) -> bool.
         self.start_task = None
         self.can_run = lambda profile: False
+        self.ataria_board = None   # async () -> today's AtariaBoard; set when this computer runs Ataria
+        self._triggers_due = None
         self.wakeup = None   # an EventHub, bound by the app's loop
         with store.transaction() as db:
             db.executescript("""
@@ -747,6 +762,46 @@ class Board:
                            (last, self._next_stamp(template["schedule"], False, moment), row["template_id"]))
         return made
 
+    # --- triggers ---
+    async def check_triggers(self):
+        """Every few minutes, make cards from Ataria's board by the owner's rules. Without rules it asks nothing."""
+        now = self.now()
+        if self.ataria_board is None or (self._triggers_due is not None and now < self._triggers_due):
+            return 0
+        self._triggers_due = now + timedelta(seconds=TRIGGER_SECONDS)
+        rules = triggers.read(self.config.labels_file)
+        if not rules:
+            return 0
+        try:
+            found = await self.ataria_board()
+        except ApiError as error:
+            log.info("triggers skipped: %s", error.body["error"]["code"])
+            return 0
+        return self.make_trigger_cards(rules, found["items"])
+
+    def make_trigger_cards(self, rules, items):
+        """One card per item, from the first rule that matches it; an item never makes a second card."""
+        midnight = stamp(datetime.combine(self.now().astimezone(self.zone).date(), time(0), self.zone))
+        made = 0
+        with self.store.transaction() as db:
+            today = {rule.id: db.execute("SELECT COUNT(*) AS n FROM cards WHERE source_kind='trigger' AND source_ref=? "
+                                         "AND created_at>=?", (rule.id, midnight)).fetchone()["n"] for rule in rules}
+            for item in items:
+                rule = next((r for r in rules if r.matches(item)), None)
+                if rule is None or today[rule.id] >= triggers.MAX_PER_DAY:
+                    continue
+                key = str(uuid5(NAMESPACE_URL, "chintu-board-trigger:" + item["uid"]))
+                if db.execute("SELECT 1 FROM cards WHERE submission_key=?", (key,)).fetchone() is not None:
+                    continue
+                title, fields, due = triggers.card(rule, item)
+                self._insert(db, key=key, body_digest=digest({"trigger": item["uid"]}), title=title, label=rule.label,
+                             fields=fields, assign=rule.assign_to_agent, source=("trigger", rule.id), due=due, by="rule " + rule.id)
+                today[rule.id] += 1
+                made += 1
+        if made:
+            log.info("rules made %d cards", made)
+        return made
+
     # --- the runner ---
     @staticmethod
     def run_key(card_id, run):
@@ -863,6 +918,7 @@ class Board:
         """The board's loop: a pass at start, then on every wake-up (task events, board changes) or each tick."""
         while True:
             try:
+                await self.check_triggers()
                 self.tick()
             except sqlite3.Error:
                 log.warning("board pass failed: storage unavailable")
