@@ -58,9 +58,10 @@ object Decisions {
         return Poll(fresh, page.optInt("pending", fresh.size))
     }
 
-    fun answer(api: GatewayApi, decisionId: String, approve: Boolean, unlocked: Boolean): JSONObject =
+    fun answer(api: GatewayApi, decisionId: String, approve: Boolean, unlocked: Boolean, note: String = ""): JSONObject =
         api.call("POST", "/api/v1/decisions/$decisionId/answer",
-            JSONObject().put("answer", if (approve) "approve" else "deny").put("unlocked", unlocked).toString())
+            JSONObject().put("answer", if (approve) "approve" else "deny").put("unlocked", unlocked)
+                .apply { if (note.isNotBlank()) put("note", note.take(1000)) }.toString())
 
     private fun openBoard(context: Context, gateway: String, code: Int): PendingIntent = PendingIntent.getActivity(context, code,
         Intent(context, MainActivity::class.java).setAction(ACTION_OPEN_BOARD).putExtra("gateway", gateway)
