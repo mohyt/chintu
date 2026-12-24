@@ -95,6 +95,7 @@ A cellular handover disconnects the phone. The desktop continues accepted jobs. 
 | FR-39 | Continue a terminal's own Claude Code session on the phone, and take it back | V1 | `/chintu-control` hands the session over; the phone continues it only after that terminal has ended, and a turn is refused while any terminal has it open; `claude --resume` takes it back |
 | FR-40 | Have an agent draft replies and posts that the owner sends | V1 (flag) | `reply` and `post` cards end in Review as text to copy or share; no tool can send them; a result sent back with a note is revised using that note |
 | FR-41 | Make cards from Ataria's findings by the owner's rules | V1 (flag) | Rules live in the owner's `labels.json`; one card per item, at most 10 a day per rule; an item's words are quoted and only a draft label may be ticked by a rule; `bill` cards are the owner's own and nothing pays them |
+| FR-42 | Give a review or research card what it needs to do its work | V1 (flag) | A `code-review` run reads only the diffs the gateway fetched for it and has no network; an `invest` run has web search and public pages and no files; neither can write anywhere |
 
 ## Quality requirements
 

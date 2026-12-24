@@ -31,7 +31,8 @@ from typing import AsyncIterator, Callable
 import uuid
 
 from .app_actions import APP_DESCRIPTION, APP_HINT, APP_SCHEMA, APP_TOOL_NAME, app_action_handler
-from .confinement import APP_TOOL, CARD_TOOL, PROFILE_TOOLS, guard_for, sandbox_available, sandbox_settings, workspace_hook
+from .confinement import (APP_TOOL, CARD_TOOL, PROFILE_TOOLS, WEB_TOOLS, guard_for, sandbox_available, sandbox_settings, web_hook,
+                          workspace_hook)
 from .types import (MAX_INSTRUCTION, AdapterCapabilities, AdapterEvent, BUILTIN_TOOLS, TaskCommand, bounded_text, builtin_tools,
                     result, tool_catalog)
 
@@ -343,22 +344,25 @@ class ClaudeAgentAdapter:
             return sdk.PermissionResultDeny(
                 message=f"Chintu's {profile} profile does not authorize this action without an interactive approval.")
 
+        if command.web and profile != "inspect":
+            raise ValueError("Only an inspect run can be given the web")
         own_tools, hints = [], ""
-        if self.card_sink is not None:
+        if self.card_sink is not None and not command.web:
             own_tools.append((CARD_TOOL, sdk.tool(CARD_TOOL_NAME, CARD_DESCRIPTION, CARD_SCHEMA)(
                 card_handler(self.card_sink, command.task_id))))
             hints += CARD_HINT
-        if self.app_actions:
+        if self.app_actions and not command.web:
             own_tools.append((APP_TOOL, sdk.tool(APP_TOOL_NAME, APP_DESCRIPTION, APP_SCHEMA)(
                 app_action_handler([] if actions is None else actions))))
             hints += APP_HINT
         extra_tools = tuple(name for name, _ in own_tools)
-        sources = ["user"] if self.load_user_settings else []
+        # A run with the web holds nothing private to send out: no files, no notes folder, none of the owner's settings.
+        sources = ["user"] if self.load_user_settings and not command.web else []
         if policy.project_settings and self.load_user_settings:
             sources.append("project")
         options = dict(
             cwd=str(project), model=command.model or self.model, permission_mode=policy.permission_mode,
-            tools=list(self._profile_tools(policy)) if policy.tools is not None else dict(CLAUDE_CODE_PRESET),
+            tools=list(WEB_TOOLS) if command.web else list(self._profile_tools(policy)) if policy.tools is not None else dict(CLAUDE_CODE_PRESET),
             allowed_tools=list(policy.allowed_tools) + list(extra_tools),
             setting_sources=sources,
         )
@@ -366,7 +370,8 @@ class ClaudeAgentAdapter:
             options["mcp_servers"] = {CARD_SERVER: sdk.create_sdk_mcp_server(CARD_SERVER, tools=[tool for _, tool in own_tools])}
         if policy.confined:
             # The hook is the single authority for every tool call; the callback only backs it up.
-            hook = workspace_hook(project, profile, notes, guard=self.guard, extra_tools=extra_tools)
+            hook = web_hook(notes) if command.web else workspace_hook(
+                project, profile, notes, guard=self.guard, extra_tools=extra_tools)
             options["hooks"] = {"PreToolUse": [sdk.HookMatcher(hooks=[hook])]}
             options["can_use_tool"] = deny
             settings = sandbox_settings(self.guard, self.allowed_domains)
@@ -376,8 +381,8 @@ class ClaudeAgentAdapter:
         if self.persona:
             # Keep Claude Code's own preset (tools, safety, CLAUDE.md loading) and append the voice-assistant persona.
             # The notes folder is read per task: the owner can change it from the phone while the gateway runs.
-            persona = self.persona + (NOTES_HINT.format(folder=command.notes_dir) if command.notes_dir else "")
-            if policy.confined:
+            persona = self.persona + (NOTES_HINT.format(folder=command.notes_dir) if command.notes_dir and not command.web else "")
+            if policy.confined and not command.web:
                 persona += PROJECT_HINT
             options["system_prompt"] = {"type": "preset", "preset": "claude_code",
                                         "append": persona + hints}

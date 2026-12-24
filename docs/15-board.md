@@ -37,6 +37,11 @@ The owner uses Chintu in three ways, and the board serves all three:
 | `code-review` | Agent | inspect | `repos` (picked from configured choices) | Review: findings wait for the owner; nothing is posted to a pull request and nothing is approved there |
 | `invest` | Agent | inspect | `tickers` | Review: evidence with a source for every figure; never a trade and never a tip |
 
+`inspect` has only file-reading tools, so the gateway gives these two labels what they need and nothing more:
+
+- **`code-review`** runs in a private folder of its own. Before the run the gateway fetches each repository's open pull requests, or its latest five commits when it has none, with the owner's `gh` login: at most 10 repositories, 10 changes each, 200,000 characters a diff. The agent reads only that folder and has no network. It sees the diffs, not the rest of the code. The folder is deleted when the run ends. `repos` takes GitHub names, `owner/name`. If nothing could be read, the card fails with the reason and no agent starts.
+- **`invest`** gets web search and public `https` pages instead of files: no workspace, notes, connectors or Chintu tools, and no address on the owner's own network. With nothing private in the run, a page that tries to give it orders has nothing to take.
+
 ## Drafts (phase 2, first part)
 
 | Label | Who does it | Profile | Fields | Result |

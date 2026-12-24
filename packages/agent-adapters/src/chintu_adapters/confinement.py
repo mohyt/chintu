@@ -36,6 +36,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 FILE_TOOLS = {
     "Read": ("file_path",), "Edit": ("file_path",), "Write": ("file_path",),
@@ -261,6 +262,41 @@ def decide(workspace: Path, profile: str, tool_name: str, tool_input: dict, guar
         return False, (f"Chintu's {profile} profile refuses commands that reference paths outside the "
                        "workspace, the home directory, '..', sudo, or piped downloads.")
     return False, f"Chintu's {profile} profile does not include this tool."
+
+
+WEB_TOOLS = ("WebSearch", "WebFetch")
+_PUBLIC_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]")
+_LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".arpa", ".ts.net")
+
+
+def decide_web(tool_name: str, tool_input: dict) -> tuple[bool, str]:
+    """(allowed, reason) for a run that may use only the public web: no files, no commands, nothing on this network."""
+    if tool_name == "WebSearch":
+        return True, "This run may search the web."
+    if tool_name == "WebFetch":
+        try:
+            url = urlsplit(tool_input.get("url", "") if isinstance(tool_input, dict) else "")
+            host, plain = (url.hostname or "").rstrip("."), url.port in (None, 443) and not url.username and not url.password
+        except (ValueError, TypeError, AttributeError):
+            return False, "Malformed address."
+        if url.scheme == "https" and plain and _PUBLIC_HOST.fullmatch(host) and not host.endswith(_LOCAL_SUFFIXES):
+            return True, "A public page."
+        return False, "This run may open only public https pages."
+    return False, "This run has only the web: no files, commands or connectors."
+
+
+def web_hook(notes: list[str] | None = None, note_limit: int = 20):
+    """The PreToolUse callback of a run with only the web."""
+    async def pre_tool_use(input_data, tool_use_id, context):
+        data = input_data if isinstance(input_data, dict) else {}
+        tool_name = str(data.get("tool_name", ""))
+        allowed, reason = decide_web(tool_name, data.get("tool_input", {}))
+        if not allowed and notes is not None and len(notes) < note_limit:
+            notes.append(f"Refused in a web-only run: {tool_name[:60] or 'tool'}")
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow" if allowed else "deny",
+                                       "permissionDecisionReason": reason}}
+
+    return pre_tool_use
 
 
 def workspace_hook(workspace: Path, profile: str, notes: list[str] | None = None, note_limit: int = 20,

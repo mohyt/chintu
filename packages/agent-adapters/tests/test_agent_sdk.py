@@ -351,6 +351,32 @@ class ClaudeAgentAdapterTests(unittest.IsolatedAsyncioTestCase):
         plain = adapter.build_options(self.command(provider_session_id=SESSION), self.root).kwargs
         self.assertNotIn("fork_session", plain)
 
+    async def test_a_web_run_has_the_public_web_and_nothing_else(self):
+        sink = lambda task_id, request: {}
+        adapter = self.adapter(persona="You are Chintu.", card_sink=sink, load_user_settings=True)
+        options = adapter.build_options(self.command(web=True, notes_dir="/notes"), self.root)
+        self.assertEqual(options.tools, ["WebSearch", "WebFetch"])
+        self.assertEqual((options.allowed_tools, options.setting_sources), ([], []))
+        self.assertFalse(getattr(options, "mcp_servers", None))
+        self.assertNotIn("/notes", options.system_prompt["append"])
+        hook = options.hooks["PreToolUse"][0].hooks[0]
+
+        async def allowed(tool, **value):
+            answer = await hook({"tool_name": tool, "tool_input": value}, None, None)
+            return answer["hookSpecificOutput"]["permissionDecision"] == "allow"
+        self.assertTrue(await allowed("WebSearch", query="x"))
+        self.assertTrue(await allowed("WebFetch", url="https://www.example.com/page?a=1"))
+        for url in ("http://example.com", "https://localhost/", "https://127.0.0.1/", "https://[::1]/", "https://169.254.169.254/",
+                    "https://box.tail1.ts.net/", "https://printer.local/", "https://example.com:8443/", "https://u:p@example.com/",
+                    "file:///etc/passwd", "https://intranet/", "https://2130706433/", "https://127.0.0.1./", "", None, 5):
+            with self.subTest(url=url):
+                self.assertFalse(await allowed("WebFetch", url=url))
+        for tool in ("Read", "Bash", "Write", "mcp__mail__search", "mcp__chintu__create_card"):
+            with self.subTest(tool=tool):
+                self.assertFalse(await allowed(tool, file_path=str(self.root / "docs")))
+        with self.assertRaises(ValueError):
+            adapter.build_options(self.command(web=True, execution_profile="develop"), self.root)
+
     async def test_invalid_session_rejected_before_launch(self):
         events = await self.collect(self.adapter(), self.command("x", provider_session_id="--continue"))
         self.assertEqual([event.kind for event in events], ["failed"])
