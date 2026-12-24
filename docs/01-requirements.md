@@ -97,6 +97,8 @@ A cellular handover disconnects the phone. The desktop continues accepted jobs. 
 | FR-41 | Make cards from Ataria's findings by the owner's rules | V1 (flag) | Rules live in the owner's `labels.json`; one card per item, at most 10 a day per rule; an item's words are quoted and only a draft label may be ticked by a rule; `bill` cards are the owner's own and nothing pays them |
 | FR-42 | Give a review or research card what it needs to do its work | V1 (flag) | A `code-review` run reads only the diffs the gateway fetched for it and has no network; an `invest` run has web search and public pages and no files; neither can write anywhere |
 | FR-43 | Run Ataria's jobs from a card or a recurring card | V1 (flag) | An `ataria` card runs the named jobs in the engine with their own confinement; the same card never starts them twice; it waits while the schedule runs and fails, without repeating, after a restart |
+| FR-44 | Change code from a card, with a second agent's review and the owner's decision | V1 (flag) | The writer has only a copy without git, no network; the reviewer is read-only and uses another model when there is one; an accepted change becomes a new branch and nothing is pushed; the owner's files, hooks and current branch are untouched |
+| FR-45 | Tell the owner on the phone when a card ends or a rule makes cards | V1 (flag) | Chintu's own notifications, no other channel; the lock screen shows no detail; a newly paired phone gets no old news |
 
 ## Quality requirements
 

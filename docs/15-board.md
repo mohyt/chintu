@@ -1,6 +1,6 @@
 # The board: cards, labels, templates and decisions
 
-Design v0.1 · 21 December 2026 · Decision D44 · Status: phase 1 built; drafts, triggers, bills and Ataria jobs of phase 2 built; off by default
+Design v0.1 · 21 December 2026 · Decision D44 · Status: phase 1 built; drafts, triggers, bills, Ataria jobs and phone notices of phase 2 built; the coding pair of phase 3 built; off by default
 
 Chintu answers questions in conversations, and Ataria writes a daily board of what it found. Neither gives agents work that runs on its own and comes back for a decision. The board does: every piece of agent work outside a conversation is a **card**. The owner can see each card, assign it and stop it, and decides what leaves their hands.
 
@@ -39,7 +39,7 @@ The owner uses Chintu in three ways, and the board serves all three:
 
 `inspect` has only file-reading tools, so the gateway gives these two labels what they need and nothing more:
 
-- **`code-review`** runs in a private folder of its own. Before the run the gateway fetches each repository's open pull requests, or its latest five commits when it has none, with the owner's `gh` login: at most 10 repositories, 10 changes each, 200,000 characters a diff. The agent reads only that folder and has no network. It sees the diffs, not the rest of the code. The folder is deleted when the run ends. `repos` takes GitHub names, `owner/name`. If nothing could be read, the card fails with the reason and no agent starts.
+- **`code-review`** runs in a private folder of its own, `board/` in the Chintu folder; `data/` is closed to every agent. Before the run the gateway fetches each repository's open pull requests, or its latest five commits when it has none, with the owner's `gh` login: at most 10 repositories, 10 changes each, 200,000 characters a diff. The agent reads only that folder and has no network. It sees the diffs, not the rest of the code. The folder is deleted when the run ends. `repos` takes GitHub names, `owner/name`. If nothing could be read, the card fails with the reason and no agent starts.
 - **`invest`** gets web search and public `https` pages instead of files: no workspace, notes, connectors or Chintu tools, and no address on the owner's own network. With nothing private in the run, a page that tries to give it orders has nothing to take.
 
 ## Drafts (phase 2, first part)
@@ -52,6 +52,22 @@ The owner uses Chintu in three ways, and the board serves all three:
 Neither label has a tool that sends or publishes: the owner copies the draft. The pasted message is quoted material, and the prompt says so. **Ask for changes** on a card in Review sends the result back with a note and ticks the card again; the next run reads the note and the last result.
 
 Later phases add labels that can act outside the board (`z-approval`, `code`, `expense`, `travel`, `reels`), and let `reply` and `post` send. Each one brings its own gates and exact-name write tools.
+
+## Coding cards (phase 3, first part)
+
+A `code` card names one repository and what to change. Two agents work on it in turn, each on its own model:
+
+1. **Write.** An agent changes a copy of the repository's last commit and runs what tests it can. Uncommitted work is not in the copy.
+2. **Review.** A second agent, read-only and on another model, reads the change and the code around it. Its first line is a verdict; anything but a clear approval counts as "changes".
+3. **Correct, once.** The first agent corrects, and the reviewer looks again.
+4. **Decide.** The owner sees the answer, the files, the review and the start of the diff, also when the reviewer still objects. Accepting needs an unlocked phone. **Ask for changes** starts again from the same copy.
+
+An accepted change becomes one new branch, `chintu/<card>`, in the owner's repository. The owner's files, index and current branch stay as they are, and nothing is pushed or merged.
+
+- `repo` offers the git repositories found up to three folders deep in the workspaces that allow both read-only and read-and-write work. `choices` in `labels.json` can narrow the list, and `"models": ["writer", "reviewer"]` chooses the models.
+- **Only the gateway runs git.** The agent gets plain files without `.git`, commands run in the same sandbox as any read-and-write task, and there is no internet. A `.git` the agent leaves behind is removed unread, and the owner's git hooks do not run.
+- The copy has no installed dependencies, so some tests cannot run there.
+- One agent works at a time. Several cards at once, squads across computers, a bot that opens pull requests, budgets and the trust ladder are not built.
 
 ## Triggers
 
@@ -72,6 +88,19 @@ A trigger is a rule of the owner's that makes a card from what Ataria found. The
 ## Templates
 
 A template makes a card on a schedule: times on chosen days, or every N minutes (15 at least), in the owner's timezone. If the template's previous card is not yet done or failed, the next one is skipped. A paused template makes nothing.
+
+## What reaches the phone
+
+Everything comes as a notification from the Chintu app. The board has no other channel.
+
+| What happened | Notification |
+| --- | --- |
+| A result, a draft, a code change or a proposed card waits | A decision, with Approve and Deny |
+| A card finished without needing an answer | "Done", with the answer |
+| A card failed | "Failed", with the reason |
+| The owner's rules made cards | One line with their titles |
+
+The last three are notices (`GET /api/v1/notices`): nothing to answer, and the newest 500 are kept. A phone that asks for the first time starts from now. The lock screen shows only that there is news. With the app closed the phone looks every 15 minutes, as for decisions.
 
 ## Ataria's jobs on the board
 

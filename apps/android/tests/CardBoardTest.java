@@ -67,6 +67,9 @@ public final class CardBoardTest {
         List<int[]> polled = Arrays.asList(new int[]{14, 1}, new int[]{12, 1}, new int[]{13, 0}, new int[]{9, 1});
         check(CardBoard.fresh(polled, 10).equals(Arrays.asList(1, 0)), "New pending decisions oldest first");
         check(CardBoard.fresh(polled, 14).isEmpty(), "Nothing new");
+        check(CardBoard.noticeTitle("done", "News now").equals("Done: News now"), "A finished card says so");
+        check(CardBoard.noticeTitle("failed", " ").equals("Failed: A card"), "A failed card without a title");
+        check(CardBoard.noticeTitle("new", "2 new cards from your rules").equals("2 new cards from your rules"), "New cards keep their words");
         check(CardBoard.lastSeq(polled, 10) == 14 && CardBoard.lastSeq(polled, 20) == 20, "Last seq only grows");
         check(!CardBoard.answerFromNotification(true, true, true), "Locked approve that needs unlock opens the app");
         check(CardBoard.answerFromNotification(false, true, true), "Deny never needs the unlock");

@@ -2714,11 +2714,13 @@ class MainActivity : Activity() {
     private fun pollDecisions() {
         handler.removeCallbacks(decisionPoll)
         if (!foreground || !connected || !boardEnabled || !store.isPaired()) return
-        val origin = store; val ticket = epoch
+        val origin = store; val ticket = epoch; val computer = selectedComputer?.name ?: "your computer"
         executor.execute {
             val result = try { Decisions.poll(this, origin.gateway, api(origin)) } catch (_: Exception) { null }
+            val news = try { Decisions.announce(this, origin.gateway, computer, api(origin)) } catch (_: Exception) { false }
             ui(ticket) {
                 if (result != null) { decisionsPending = result.pending; updateCardsButton(); onNewDecisions(result.fresh) }
+                if (news) boardBody?.let { refreshBoard() }
                 if (foreground && boardEnabled) { handler.removeCallbacks(decisionPoll); handler.postDelayed(decisionPoll, 30_000) }
             }
         }
