@@ -2561,20 +2561,24 @@ class MainActivity : Activity() {
             val others = all.size - rows.size
             ui(ticket) {
                 val scroller = ScrollView(this); val body = column(scroller, 20)
-                label(body, "The new chat starts from a copy of the session; the original stays as it was.", 13f, muted); gap(body)
+                label(body, "The new chat starts from a copy of the session; the original stays as it was. A session you gave me with /chintu-control goes on as it is.", 13f, muted); gap(body)
                 if (others > 0) { label(body, "$others saved session${if (others == 1) " belongs" else "s belong"} to another agent and can't continue here.", 12f, muted); gap(body, 8) }
                 lateinit var dialog: android.app.Dialog
                 if (rows.isEmpty()) label(body, "No saved sessions for ${folderSpoken(page.text("working_directory"))}.", 14f, muted)
                 rows.forEach { session ->
-                    val usable = session.optBoolean("available")
+                    val handover = session.text("handover")
+                    val usable = session.optBoolean("available") && handover != "open"
                     val row = column(padding = 14).apply { background = shape(surface, 18); isClickable = usable; isFocusable = usable; alpha = if (usable) 1f else .55f }
                     label(row, session.text("title").ifEmpty { session.getString("session_id").take(8) }, 15f, ink, true).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
                     label(row, listOf(if (session.getString("provider") == "codex") "Codex" else "Claude Code", "${session.optInt("messages")} messages",
                         timeAgo(stamp(session.optString("updated_at")))).joinToString(" · "), 12f, muted)
-                    if (!usable) label(row, session.text("reason").ifEmpty { "This session can't be continued here." }, 12f, muted)
+                    if (handover == "ready") label(row, "Handed over: continues this session", 12f, accent)
+                    if (handover == "open") label(row, "Still open in a terminal. Exit it there first.", 12f, muted)
+                    else if (!usable) label(row, session.text("reason").ifEmpty { "This session can't be continued here." }, 12f, muted)
                     if (usable) row.setOnClickListener {
                         dialog.dismiss()
                         val from = JSONObject().put("provider", session.getString("provider")).put("session_id", session.getString("session_id"))
+                            .apply { if (handover == "ready") put("same", true) }
                         startChat(choice, page.text("working_directory"), announce = false, model = model, tags = tags, from = from,
                             title = session.text("title").take(120))
                     }
@@ -2593,7 +2597,8 @@ class MainActivity : Activity() {
             val chat = ensureConversation(origin, choice)
             ui(ticket) {
                 renderChat()
-                val message = if (from != null) "Continuing ${title.ifEmpty { "that session" }} in a new chat. The original session stays as it was."
+                val message = if (from?.optBoolean("same") == true) "I'm continuing ${title.ifEmpty { "that session" }} where the terminal left off."
+                    else if (from != null) "Continuing ${title.ifEmpty { "that session" }} in a new chat. The original session stays as it was."
                     else "New chat in ${folderSpoken(chat.text("working_directory"))}${chat.text("model").takeIf { it.isNotEmpty() }?.let { " with ${modelName(it)}" }.orEmpty()}. I'm starting fresh."
                 if (announce) respond(message) else { showStatus(message); handler.post { showConversation() } }
             }
@@ -3329,6 +3334,10 @@ class MainActivity : Activity() {
                         ask(ResumeAnswer.Question.CHECK_INTERRUPTED, interruptedLine(found), text)
                     }
                     return@background
+                }
+                if (e.status == 409 && e.code == "session_in_use") {
+                    // Nothing was sent: the words stay in the box until the terminal lets go of the session.
+                    submission.rejected(); error(e.serverMessage)
                 }
                 if (e.status == 409 && e.code == "session_unavailable") {
                     // The chat's agent session can't be resumed: hold the words and ask how to start the next session.

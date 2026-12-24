@@ -201,6 +201,24 @@ def claude_session_file(home, folder, session_id):
     return Path(home) / ".claude" / "projects" / encode_folder(os.path.realpath(folder)) / (session_id + ".jsonl")
 
 
+def claude_session_folder(home, session_id):
+    """The folder a saved Claude Code session belongs to, from the session itself, or None if it is not saved."""
+    if not SESSION_ID.match(session_id):
+        return None
+    try:
+        directories = sorted(path for path in (Path(home) / ".claude" / "projects").iterdir() if path.is_dir())
+    except OSError:
+        return None
+    for directory in directories:
+        for line in _lines(directory / (session_id + ".jsonl"))[:MAX_LINES]:
+            record = _record(line)
+            folder = record.get("cwd") if record else None
+            # The agent may have changed folder since: only the one the file is kept under counts.
+            if isinstance(folder, str) and encode_folder(folder) == directory.name:
+                return folder
+    return None
+
+
 def codex_session_file(home, session_id, max_files=MAX_FILES):
     """The Codex rollout holding `session_id` (its name ends with the ID), else None."""
     root = Path(home) / ".codex" / "sessions"
