@@ -113,6 +113,12 @@ Manual alternative: download `Chintu-<version>-arm64.dmg` from [Releases](https:
 
 **A computer nobody logs in to.** Without a desktop session there is no top bar, so the installer offers to run Chintu as a service instead (`--background` answers yes). The service starts with the computer, before anyone logs in, and does what the tray does: it runs the gateway and the Ataria engine, starts either again if it stops, and shares the gateway on your tailnet with Tailscale Serve. Pair a phone from a terminal with `chintu-desktop pair`, which prints the QR code. `chintu-desktop services` shows what runs. To set this up later: `chintu-desktop install-service --tailscale-serve`, then `sudo loginctl enable-linger $USER` once. Logging in to the desktop later is fine: the tray then only shows the service's state.
 
+If the repository is private for you, the `curl` command answers 404. Install the [GitHub CLI](https://cli.github.com), run `gh auth login` with an account that has access, and use this instead; the installer downloads the package with the same sign-in:
+
+```sh
+gh api -H 'Accept: application/vnd.github.raw' repos/mohyt/chintu/contents/install.sh | bash
+```
+
 `curl … | bash -s -- --version 0.6.0` pins a version and `--pre` installs the newest test release (see `--help` for the rest). Running the same command later upgrades Chintu in place: it stops the running tray and gateway, installs, and starts them again. On a first install it also offers to set up [Ataria](#ataria-daily-board). The `.deb` bundles wheels for the system Python 3.12, 3.13 and 3.14, so it installs on Ubuntu 24.04, Ubuntu 26.04 and Debian 13.
 
 <img src="docs/images/install/ubuntu-1-installer.png" width="700" alt="Terminal output of the one-line installer on Ubuntu: checksum verified, chintu-desktop 0.4.2 installed, login item created, Chintu running in the top panel">

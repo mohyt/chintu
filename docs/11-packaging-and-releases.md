@@ -98,7 +98,8 @@ The same assets can be published by hand from local builds with
   `curl -fsSL https://raw.githubusercontent.com/mohyt/chintu/main/install.sh | bash`. The root
   `install.sh` reads the release from the GitHub API (`--version` or `CHINTU_VERSION` pins one,
   `--pre` takes the newest release including candidates, `--file` installs a package you already
-  have, `GITHUB_TOKEN` is needed only while the repository is private). It compares the installed
+  have). A private repository needs a sign-in: the installer uses `GITHUB_TOKEN`, or else the
+  GitHub CLI's (`gh auth login`), and never exports it to the programs it starts. It compares the installed
   version first (nothing to do when it is current; `--force` reinstalls or downgrades), stops the
   running tray and gateway before an upgrade, and afterwards checks an existing Ataria profile with
   `chintu-desktop ataria doctor` or, on a first install, offers `chintu-desktop ataria init`

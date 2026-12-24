@@ -19,7 +19,10 @@
 #   --no-start             install without starting the tray          CHINTU_NO_START=1
 #   --background / --no-background   Linux without a desktop: run as a service  CHINTU_BACKGROUND=1 / 0
 #   CHINTU_HOME            keep Chintu's settings, data and notes in this folder
-#   GITHUB_TOKEN           only needed while the repository is private
+#   GITHUB_TOKEN           for a private repository; without it the GitHub CLI's sign-in is used
+#
+# While the repository is private, install gh, run `gh auth login`, then:
+#   gh api -H 'Accept: application/vnd.github.raw' repos/mohyt/chintu/contents/install.sh | bash
 #
 # Supports Ubuntu/Debian (amd64, arm64) and macOS on Apple silicon. Tailscale and a Claude Code
 # or Codex sign-in are separate; the script checks for them and says what to run.
@@ -53,6 +56,14 @@ Install or upgrade Chintu (and its Ataria daily board).
                    computer and shares it on your tailnet (asked when there is a terminal)
   --no-background  do not ask; start Chintu at the next desktop login only
 USAGE
+}
+
+# A private repository needs a sign-in: GITHUB_TOKEN if set, else the one the GitHub CLI already has.
+# The token stays in this process: it is not exported to the programs the installer starts.
+github_sign_in() {
+  [ -z "${GITHUB_TOKEN:-}" ] || return 0
+  command -v gh > /dev/null 2>&1 || return 0
+  GITHUB_TOKEN="$(gh auth token --hostname github.com 2> /dev/null < /dev/null)" || GITHUB_TOKEN=""
 }
 
 fetch() {  # fetch <url> <output> [accept]
@@ -206,7 +217,7 @@ choose_release() {
     fetch "$API/releases/tags/$TAG" "$WORK/release.json" || die "release $TAG not found"
   elif [ "${CHINTU_PRE:-0}" = 1 ]; then
     fetch "$API/releases?per_page=20" "$WORK/releases.json" \
-      || die "could not list releases (private repository? set GITHUB_TOKEN)"
+      || die "could not list releases (private repository? run 'gh auth login', or set GITHUB_TOKEN)"
     # Newest first; skip drafts. One key per line, whether GitHub sends pretty or minified JSON.
     TAG="$(tr ',{}' '\n' < "$WORK/releases.json" | awk -F'"' '
       /"tag_name":/ { tag = $4 }
@@ -216,7 +227,7 @@ choose_release() {
     fetch "$API/releases/tags/$TAG" "$WORK/release.json" || die "release $TAG not found"
   else
     fetch "$API/releases/latest" "$WORK/release.json" \
-      || die "could not read the latest release (private repository? set GITHUB_TOKEN)"
+      || die "could not read the latest release (private repository? run 'gh auth login', or set GITHUB_TOKEN)"
   fi
   tr ',{}' '\n' < "$WORK/release.json" > "$WORK/release.lines"
   mv "$WORK/release.lines" "$WORK/release.json"
@@ -588,6 +599,7 @@ main() {
   if [ -n "${CHINTU_PACKAGE:-}" ]; then
     package_from_file
   else
+    github_sign_in
     choose_release
     ASSET="$(asset_name "$VERSION")"
   fi
