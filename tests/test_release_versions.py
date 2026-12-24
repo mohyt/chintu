@@ -85,6 +85,15 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             sh("parse_args --bogus")
 
+    def test_private_repository_uses_the_github_cli_sign_in(self):
+        gh = ("T=$(mktemp -d); printf '#!/bin/sh\\n%s\\n' > $T/gh; chmod +x $T/gh; PATH=$T:$PATH; ")
+        self.assertEqual(sh("unset GITHUB_TOKEN; " + gh % "echo from-gh" + "github_sign_in; echo $GITHUB_TOKEN; "
+                            "bash -c 'echo \"child:${GITHUB_TOKEN:-}\"'"), "from-gh\nchild:")
+        self.assertEqual(sh("GITHUB_TOKEN=mine; " + gh % "echo from-gh" + "github_sign_in; echo $GITHUB_TOKEN"), "mine")
+        # Signed out, or no gh at all: carry on without a token, as for a public repository.
+        self.assertEqual(sh("unset GITHUB_TOKEN; " + gh % "exit 1" + "github_sign_in; echo [$GITHUB_TOKEN]"), "[]")
+        self.assertEqual(sh("unset GITHUB_TOKEN; PATH=/nonexistent; github_sign_in; echo [${GITHUB_TOKEN:-}]"), "[]")
+
     def test_asset_names_and_local_files(self):
         self.assertEqual(sh("OS=Linux ARCH=amd64; asset_name 0.7.0-rc1"), "chintu-desktop_0.7.0-rc1_amd64.deb")
         self.assertEqual(sh("OS=Darwin ARCH=arm64; asset_name 0.7.0-rc1"), "Chintu-0.7.0-rc1-arm64.dmg")
