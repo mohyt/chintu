@@ -2915,6 +2915,7 @@ class MainActivity : Activity() {
         decisionsPending = data.decisions.optInt("pending", decisionList.size); updateCardsButton()
         val decided = decisionList.mapNotNull { it.text("card_id").ifEmpty { null } }.toSet()
         button(body, "＋  Add card", true) { showAddCard() }
+        gap(body, 8); button(body, "Agents: runs, limits and trust") { showAgents() }
         val today = java.time.LocalDate.now().toString()
         val groups = CardBoard.group(cards.map { card ->
             CardBoard.Entry(card.getString("card_id"), card.getString("title"), card.getString("label"), card.getString("status"),
@@ -2940,7 +2941,9 @@ class MainActivity : Activity() {
         label(box, decision.optString("title"), 15f, ink, true)
         decision.text("detail").takeIf { it.isNotEmpty() }?.let { label(box, it, 13f, muted) }
         val needsUnlock = decision.optJSONObject("policy")?.optBoolean("needs_unlock") ?: false
-        val kind = if (decision.optString("kind") == "accept_result") "Accept the result" else "Add this card"
+        val kind = when (decision.optString("kind")) {
+            "accept_result" -> "Accept the result"; "trust_label" -> "Stop asking about this kind of card"; else -> "Add this card"
+        }
         label(box, kind + if (needsUnlock) " · approve needs the phone unlocked" else "", 12f, muted)
         if (card != null) {
             box.isClickable = true; box.setOnClickListener { showCard(card.getString("card_id")) }
@@ -2971,6 +2974,51 @@ class MainActivity : Activity() {
             val scroller = ScrollView(this); val body = column(scroller, 20)
             renderCard(body, card)
             boardPage("Card", scroller) { refreshBoard() }
+        }
+    }
+    /** What each agent did in the last 30 days, today's limits for cards, and which results no longer wait for the owner. */
+    private fun showAgents() {
+        boardLoad({ it.call("GET", "/api/v1/agents") }) { found ->
+            val scroller = ScrollView(this); val body = column(scroller, 20)
+            renderAgents(body, found); boardPage("Agents", scroller)
+        }
+    }
+    private fun amount(value: JSONObject, name: String) = if (value.isNull(name)) "not reported" else "%,d".format(value.getLong(name))
+    private fun renderAgents(body: LinearLayout, found: JSONObject) {
+        body.removeAllViews()
+        found.optJSONObject("limits")?.let { limits ->
+            label(body, "Cards today", 17f, ink, true); gap(body, 4)
+            label(body, "${limits.getInt("runs_today")} of ${limits.getInt("runs_per_day")} runs", 14f, ink)
+            label(body, amount(limits, "tokens_today") + " tokens" + if (limits.isNull("tokens_per_day")) "" else " of ${amount(limits, "tokens_per_day")}", 14f, ink)
+            if (limits.optBoolean("reached")) label(body, "The limit is reached. Other cards wait until tomorrow; your chats go on.", 13f, accent)
+            gap(body, 16)
+        }
+        label(body, "Last ${found.getInt("days")} days", 17f, ink, true); gap(body, 4)
+        val agents = found.getJSONArray("agents")
+        if (agents.length() == 0) label(body, "No agent has run yet.", 14f, muted)
+        (0 until agents.length()).map { agents.getJSONObject(it) }.forEach { agent ->
+            val box = column(padding = 14).apply { background = shape(surface, 18) }
+            body.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+            label(box, agentName(agent.getString("agent")), 15f, ink, true)
+            val time = if (agent.isNull("average_seconds")) "" else " · ${agent.getDouble("average_seconds").toInt()} s on average"
+            label(box, "${agent.getInt("runs")} runs · ${agent.getInt("succeeded")} finished · ${agent.getInt("failed")} failed · ${agent.getInt("stopped")} stopped$time", 13f, ink)
+            label(box, "Tokens: ${amount(agent, "input_tokens")} in, ${amount(agent, "output_tokens")} out", 13f, muted)
+            if (!agent.isNull("cost_usd")) label(box, "Worth about $%.2f at API prices; not a bill".format(agent.getDouble("cost_usd")), 13f, muted)
+            if (agent.getInt("accepted") + agent.getInt("sent_back") > 0)
+                label(box, "You accepted ${agent.getInt("accepted")} results and sent back ${agent.getInt("sent_back")}", 13f, muted)
+        }
+        val trust = found.getJSONArray("trust")
+        if (trust.length() > 0) { gap(body, 12); label(body, "Results that wait for you", 17f, ink, true); gap(body, 4) }
+        (0 until trust.length()).map { trust.getJSONObject(it) }.forEach { row ->
+            val who = "${row.getString("title")} · ${agentName(row.getString("agent"))}"
+            if (row.getBoolean("trusted")) {
+                label(body, "$who: finishes without asking", 14f, ink); gap(body, 4)
+                button(body, "Ask me again") {
+                    val request = JSONObject().put("label", row.getString("label")).put("agent", row.getString("agent")).put("trusted", false)
+                    boardLoad({ it.call("POST", "/api/v1/agents/trust", request.toString()) }) { showStatus("Results of this kind wait for you again."); renderAgents(body, it) }
+                }
+            } else label(body, "$who: asks you. ${row.getInt("accepted_in_a_row")} of ${row.getInt("needed")} accepted in a row", 14f, ink)
+            gap(body, 8)
         }
     }
     private fun fieldName(name: String) = name.replace('_', ' ').replaceFirstChar { it.uppercase() }
@@ -3082,10 +3130,25 @@ class MainActivity : Activity() {
                     val choices = spec.optJSONArray("choices")?.let { c -> (0 until c.length()).map { c.getString(it) } }.orEmpty()
                     when {
                         kind == "list" && choices.isNotEmpty() -> {
+                            // A computer can offer a hundred skills: a long list stays folded until it is asked for.
+                            val list = column(fieldsBox)
                             val boxes = choices.map { choice -> CheckBox(this).apply {
                                 text = choice; setTextColor(ink); buttonTintList = android.content.res.ColorStateList.valueOf(accent)
-                                fieldsBox.addView(this, LinearLayout.LayoutParams(-1, -2))
+                                list.addView(this, LinearLayout.LayoutParams(-1, -2))
                             } }
+                            if (choices.size > 12) {
+                                list.visibility = View.GONE
+                                val filter = field(fieldsBox, "Search ${choices.size} choices", single = true)
+                                fieldsBox.removeView(filter); fieldsBox.addView(filter, fieldsBox.indexOfChild(list))
+                                filter.addTextChangedListener(object : android.text.TextWatcher {
+                                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                                    override fun afterTextChanged(s: android.text.Editable?) {
+                                        val words = s.toString().trim(); list.visibility = View.VISIBLE
+                                        boxes.forEach { it.visibility = if (it.isChecked || (words.isNotEmpty() && it.text.contains(words, true))) View.VISIBLE else View.GONE }
+                                    }
+                                })
+                            }
                             readers[name] = { boxes.filter { it.isChecked }.map { it.text.toString() } }
                         }
                         kind == "list" -> { val input = field(fieldsBox, "Comma-separated"); readers[name] = { CardBoard.splitList(input.text.toString()) } }

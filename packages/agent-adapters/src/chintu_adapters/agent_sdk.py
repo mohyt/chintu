@@ -34,7 +34,7 @@ from .app_actions import APP_DESCRIPTION, APP_HINT, APP_SCHEMA, APP_TOOL_NAME, a
 from .confinement import (APP_TOOL, CARD_TOOL, PROFILE_TOOLS, WEB_TOOLS, guard_for, sandbox_available, sandbox_settings, web_hook,
                           workspace_hook)
 from .types import (MAX_INSTRUCTION, AdapterCapabilities, AdapterEvent, BUILTIN_TOOLS, TaskCommand, bounded_text, builtin_tools,
-                    result, tool_catalog)
+                    result, tool_catalog, usage)
 
 
 PROVIDER = "claude-agent"
@@ -146,6 +146,19 @@ def final_result(summary: str, *, error: str | None = None, partial_effects: boo
     return payload
 
 
+def mcp_prefix(server) -> str:
+    return "mcp__%s__" % re.sub(r"[^A-Za-z0-9_-]", "_", str(server))
+
+
+def used(terminal) -> dict:
+    """What the run used, from Claude Code's result. The cost is its own estimate at API prices, not a bill."""
+    counts = getattr(terminal, "usage", None)
+    counts = counts if isinstance(counts, dict) else {}
+    fresh = [counts.get(k) for k in ("input_tokens", "cache_creation_input_tokens") if type(counts.get(k)) is int]
+    return usage(sum(fresh) if fresh else None, counts.get("cache_read_input_tokens"), counts.get("output_tokens"),
+                 getattr(terminal, "total_cost_usd", None))
+
+
 DEFAULT_PERSONA = (
     "You are Chintu, the owner's spoken personal assistant, reached by voice from their phone. "
     "Act on their behalf like a capable chief of staff: use the owner's profile, memory, skills and every connected "
@@ -228,7 +241,8 @@ class ClaudeAgentAdapter:
                  models: tuple[str, ...] | None = None, profiles: tuple[str, ...] = DEFAULT_PROFILES, load_user_settings: bool = True,
                  max_turns: int | None = None, timeout_seconds: float = 1800, stop_seconds: float = 10,
                  max_progress_events: int = 150, max_output_events: int = 60, sdk=None,
-                 persona: str | None = DEFAULT_PERSONA, probe_seconds: float = 10,
+                 persona: str | None = DEFAULT_PERSONA, probe_seconds: float = 20,
+                 connect_seconds: float = 10, settle_seconds: float = 2,
                  catalog_seconds: float = 300, stream_text: bool = True, max_delta_events: int = 800,
                  max_delta_bytes: int = 256 * 1024, delta_chars: int = 400, delta_seconds: float = 0.4,
                  home: Path | None = None, private_paths: tuple[Path, ...] = (), read_roots: tuple[Path, ...] = (),
@@ -265,9 +279,11 @@ class ClaudeAgentAdapter:
         self.delta_chars = delta_chars
         self.delta_seconds = delta_seconds
         self.probe_seconds = probe_seconds
+        self.connect_seconds, self.settle_seconds = connect_seconds, settle_seconds
         self.catalog_seconds = catalog_seconds
         # Tool names each profile's last session announced in its init message, and recent probe results.
         self._seen_tools: dict[str, list[str]] = {}
+        self._read_only: set[str] = set()   # connector tools whose server says they only read
         self._catalogs: dict[tuple[str, str], tuple[float, dict]] = {}
         if "desktop" in self.profiles:
             log.warning("claude-agent desktop profile enabled: bypassPermissions, no workspace confinement")
@@ -346,6 +362,9 @@ class ClaudeAgentAdapter:
 
         if command.web and profile != "inspect":
             raise ValueError("Only an inspect run can be given the web")
+        if (command.skills or command.grants) and (command.web or profile != "inspect"):
+            # A run with the web could send out what a connector holds.
+            raise ValueError("Only an inspect run without the web can be given skills or connectors")
         own_tools, hints = [], ""
         if self.card_sink is not None and not command.web:
             own_tools.append((CARD_TOOL, sdk.tool(CARD_TOOL_NAME, CARD_DESCRIPTION, CARD_SCHEMA)(
@@ -366,12 +385,16 @@ class ClaudeAgentAdapter:
             allowed_tools=list(policy.allowed_tools) + list(extra_tools),
             setting_sources=sources,
         )
+        if command.skills:
+            options["tools"].append("Skill")
+            options["skills"] = list(command.skills)
         if own_tools:
             options["mcp_servers"] = {CARD_SERVER: sdk.create_sdk_mcp_server(CARD_SERVER, tools=[tool for _, tool in own_tools])}
         if policy.confined:
             # The hook is the single authority for every tool call; the callback only backs it up.
             hook = web_hook(notes) if command.web else workspace_hook(
-                project, profile, notes, guard=self.guard, extra_tools=extra_tools)
+                project, profile, notes, guard=self.guard, extra_tools=extra_tools, skills=command.skills,
+                grants=command.grants)
             options["hooks"] = {"PreToolUse": [sdk.HookMatcher(hooks=[hook])]}
             options["can_use_tool"] = deny
             settings = sandbox_settings(self.guard, self.allowed_domains)
@@ -443,6 +466,39 @@ class ClaudeAgentAdapter:
         self._catalogs[key] = (now, catalog)
         return catalog
 
+    async def picks(self, project_path: str) -> dict:
+        """What the owner may pick for one card: {"skills": [name], "connectors": {server: {"read": [tool], "write": [tool]}}}.
+
+        Asks Claude Code as the `inspect` profile, so nothing appears that such a run could not reach. A tool is
+        "read" only when its server says so; everything else is "write". Raises when Claude Code does not answer.
+        """
+        if not self.load_user_settings:
+            return {"skills": [], "connectors": {}}
+        catalog = await asyncio.wait_for(self._probe(Path(project_path).resolve(strict=True), "inspect"), self.probe_seconds)
+        connectors = {}
+        for tool in catalog["tools"]:
+            if tool["kind"] == "mcp" and tool["server"] != CARD_SERVER:
+                kinds = connectors.setdefault(tool["server"], {"read": [], "write": []})
+                kinds["read" if tool["name"] in self._read_only else "write"].append(tool["name"])
+        return {"skills": [skill["name"] for skill in catalog["skills"]], "connectors": connectors}
+
+    async def _connected(self, client, prefixes=None) -> dict:
+        """Claude Code's connector status once none is still connecting, or after `connect_seconds`. With `prefixes`
+        (`mcp__server__`), only those servers are waited for."""
+        deadline = asyncio.get_running_loop().time() + self.connect_seconds
+        while True:
+            status = await client.get_mcp_status()
+            servers = (status.get("mcpServers") if isinstance(status, dict) else None) or []
+            waiting = [s for s in servers if isinstance(s, dict) and s.get("status") == "pending"
+                       and (prefixes is None or mcp_prefix(s.get("name")) in prefixes)]
+            # The account's connectors join the list a moment after the start, so the first empty answer is not final.
+            known = {mcp_prefix(s.get("name")) for s in servers if isinstance(s, dict)}
+            early = asyncio.get_running_loop().time() < deadline - self.connect_seconds + self.settle_seconds
+            if (not waiting and not (early if prefixes is None else early and prefixes - known)) or (
+                    asyncio.get_running_loop().time() >= deadline):
+                return status
+            await asyncio.sleep(min(.5, self.settle_seconds or .5))
+
     async def _probe(self, project: Path, profile: str) -> dict:
         """Start Claude Code without sending a prompt, read its MCP status and commands, and stop it."""
         sdk = self._sdk()
@@ -450,7 +506,7 @@ class ClaudeAgentAdapter:
         client = sdk.ClaudeSDKClient(options=self.build_options(command, project, sdk))
         try:
             await client.connect()
-            status = await client.get_mcp_status()
+            status = await self._connected(client)
             info = await client.get_server_info() or {}
         finally:
             await self._disconnect(client)
@@ -462,11 +518,17 @@ class ClaudeAgentAdapter:
             listed = [tool for tool in server.get("tools") or [] if isinstance(tool, dict) and isinstance(tool.get("name"), str)]
             servers.append({"name": name, "status": server.get("status"), "tools": len(listed)})
             for tool in listed:
-                full = tool["name"] if tool["name"].startswith("mcp__") else f"mcp__{name}__{tool['name']}"
+                # Claude Code replaces what a tool name may not hold: "claude.ai Gmail" is mcp__claude_ai_Gmail__….
+                full = tool["name"] if tool["name"].startswith("mcp__") else mcp_prefix(name) + tool["name"]
+                notes = tool.get("annotations")
+                if isinstance(notes, dict) and notes.get("readOnly") is True and not notes.get("destructive"):
+                    self._read_only.add(full)
+                else:
+                    self._read_only.discard(full)
                 tools.append({"name": full, "kind": "mcp", "server": name, "description": tool.get("description")})
         commands = info.get("commands") if isinstance(info, dict) else None
-        skills = [{"name": entry.get("name"), "description": entry.get("description")}
-                  for entry in commands or [] if isinstance(entry, dict)]
+        skills = [{"name": entry.get("name"), "description": entry.get("description")}   # not /compact, /clear and so on
+                  for entry in commands or [] if isinstance(entry, dict) and not entry.get("builtin")]
         return tool_catalog("probe", tools, servers, skills)
 
     # -- execution --------------------------------------------------------
@@ -558,6 +620,8 @@ class ClaudeAgentAdapter:
                 await self._disconnect(client)
                 yield AdapterEvent("cancelled", final_result("Cancelled before the instruction was sent."), session)
                 return
+            if command.grants:   # they connect in the background; without this the agent starts before they are there
+                await within(self._connected(client, {"__".join(name.split("__")[:2]) + "__" for name in command.grants}))
             # The instruction travels over the SDK's stdin JSON stream, never as argv or shell text.
             await within(client.query(command.instruction))
             stream = client.receive_response()
@@ -640,14 +704,14 @@ class ClaudeAgentAdapter:
                 text = terminal.result if isinstance(terminal.result, str) and terminal.result.strip() else final_text
                 summary = text or f"Claude Agent reported a failure ({terminal.subtype})."
                 yield AdapterEvent("failed", final_result(summary, error="provider_failure",
-                                                          partial_effects=effects_possible), session)
+                                                          partial_effects=effects_possible), session, used(terminal))
             else:
                 text = terminal.result if isinstance(terminal.result, str) and terminal.result.strip() else final_text
                 payload = final_result(text or "Claude Agent finished without a reply.")
                 if actions:
                     # Only a turn that succeeded may act on the phone.
                     payload["app_actions"] = list(actions)
-                yield AdapterEvent("succeeded", payload, session)
+                yield AdapterEvent("succeeded", payload, session, used(terminal))
         except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError,
                 asyncio.TimeoutError, ConnectionError, sdk.ClaudeSDKError) as error:
             if client is not None:

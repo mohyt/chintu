@@ -41,6 +41,9 @@ class TaskCommand:
     notes_dir: str | None = None
     # With True, an `inspect` run gets web search and public pages instead of files. An adapter without it ignores it.
     web: bool = False
+    # What the owner picked for this one `inspect` run: skills by name, connector tools by exact name (`mcp__…`).
+    skills: tuple[str, ...] = ()
+    grants: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -48,6 +51,17 @@ class AdapterEvent:
     kind: str
     payload: dict
     provider_session_id: str | None = None
+    # On the last event, what the run used as far as the provider said; see `usage`.
+    usage: dict | None = None
+
+
+def usage(input_tokens=None, cached_tokens=None, output_tokens=None, cost_usd=None) -> dict:
+    """What a run used. None is "not reported", never zero. `input_tokens` leaves out what came from the cache."""
+    def count(value):
+        return value if type(value) is int and value >= 0 else None
+    cost = float(cost_usd) if type(cost_usd) in (int, float) and 0 <= cost_usd < 1e6 else None
+    return {"input_tokens": count(input_tokens), "cached_tokens": count(cached_tokens),
+            "output_tokens": count(output_tokens), "cost_usd": cost}
 
 
 class Adapter(Protocol):
@@ -59,6 +73,9 @@ class Adapter(Protocol):
 
     # Optional: adapters without it report no tool catalog.
     async def tools(self, project_path: str, execution_profile: str) -> dict: ...
+
+    # Optional: the skills and connectors a card may be given; see `ClaudeAgentAdapter.picks`.
+    async def picks(self, project_path: str) -> dict: ...
 
 
 def bounded_text(text: str, limit: int = 4000) -> str:

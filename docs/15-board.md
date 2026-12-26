@@ -115,6 +115,13 @@ An `ataria` card names one or more of Ataria's jobs in `jobs`, such as `news`. A
 
 The gateway claims a ticked card and runs it as an ordinary task, through the same queue, adapters, confinement and limits as a phone request. Its prompt is built from the label's instruction, the owner's extra instructions and the card's title and fields. When the task finishes, the card moves to Review with an `accept_result` decision, or straight to Done for labels without review. If the task fails, is cancelled or is interrupted, the card moves to Failed. A card in flight survives a restart and is never run twice.
 
+## Limits, trust and picks
+
+- **Limits.** Cards may start 40 agent runs a day; `"runs_per_day"` and `"tokens_per_day"` in the `board` block of `chintu.json` change that. A coding card takes two to four runs. When the limit is reached, no new card starts until tomorrow and the phone says so once. A card already started finishes, so a day can end a little above the limit. The owner's own chats never count and never wait. There is no limit in money: on a subscription a run has no price, and an agent reports its cost only afterwards.
+- **Statistics.** **Cards → Agents** shows runs, results, tokens and how many results were accepted, for each agent. A number an agent did not report is shown as not reported. The cost is the agent's own estimate at API prices, not a bill.
+- **Trust.** After ten accepted results in a row from one agent on one label, the board asks whether to stop asking; saying yes needs an unlocked phone. Results then go straight to Done with a notification. One result sent back, moved back to the backlog or failed ends it, and the count starts from zero. **Ask me again** ends it at once. A trusted coding change becomes a branch without asking only when the reviewer approved it, it is at most 400 changed lines, and it touches no build, release, dependency, agent-instruction or permission file.
+- **Skills and connectors.** Task, reply and post cards offer what Claude Code reports on this computer. The run gets the picked skills, and of each picked connector the tools that its server marks as read-only. That mark is the connector's own claim. A tool that can change something is given only when its exact name is in `"write_tools": ["mcp__server__tool"]` for that label in `labels.json`. A card with web access can have neither, because a page could ask the agent to send out what a connector holds. If a picked connector is gone when the card runs, the card fails and says so.
+
 ## Configuration
 
 The board is a block in the gateway's configuration (`config/chintu.json`):

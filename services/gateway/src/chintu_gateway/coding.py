@@ -40,6 +40,24 @@ def git(*arguments, cwd=None):
     return done.stdout
 
 
+# Files that decide what runs elsewhere, with whose rights, or who must approve: the owner always looks at these.
+GUARDED = re.compile(r"(?:^|/)(?:\.github|\.gitlab-ci\.yml|\.circleci|\.husky|\.gitmodules|\.gitattributes|CODEOWNERS|Jenkinsfile|"
+                     r"Dockerfile[^/]*|Makefile|AGENTS\.md|CLAUDE\.md|\.claude|\.codex|\.mcp\.json|"
+                     r"package(?:-lock)?\.json|pyproject\.toml|setup\.py|requirements[^/]*\.txt|[^/]*\.lock|[^/]*\.gradle(?:\.kts)?)(?:/|$)")
+MAX_UNSEEN = 400
+
+
+def guarded(diff):
+    """Whether a change must be shown to the owner even when the agent is trusted: it touches such a file, it is long,
+    or it holds something the diff cannot show."""
+    lines = diff.splitlines()
+    names = [line[4:].split("\t")[0].strip('"') for line in lines if line.startswith(("--- ", "+++ "))]
+    names += [part for line in lines if line.startswith("diff --git ") for part in line[11:].split(" ")]
+    changed = sum(line[:1] in "+-" and not line.startswith(("+++ ", "--- ")) for line in lines if line)
+    return (changed > MAX_UNSEEN or len(diff) >= MAX_DIFF or any(line.startswith(("Binary files", "GIT binary", "new mode", "new file mode 12"))
+            for line in lines) or any(GUARDED.search(re.sub(r"^[ab]/", "", name)) for name in names if name != "/dev/null"))
+
+
 def repositories(projects):
     """{choice: folder} for the git repositories in the workspaces where an agent may both read and write."""
     found = {}

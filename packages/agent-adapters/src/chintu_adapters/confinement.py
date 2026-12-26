@@ -237,8 +237,11 @@ def bash_allowed(workspace: Path, command: str) -> bool:
 
 
 def decide(workspace: Path, profile: str, tool_name: str, tool_input: dict, guard: Guard = Guard(),
-           extra_tools: tuple[str, ...] = ()) -> tuple[bool, str]:
+           extra_tools: tuple[str, ...] = (), skills: tuple[str, ...] = (),
+           grants: tuple[str, ...] = ()) -> tuple[bool, str]:
     """(allowed, reason) for one tool call under ``profile``.
+
+    ``skills`` and ``grants`` are what the owner picked for this run; both match by exact name only.
 
     ``extra_tools`` may only name Chintu's own tools, present when the gateway switched them on: the card tool and
     the app-action tool. Neither is ever treated as a file or command tool.
@@ -247,6 +250,10 @@ def decide(workspace: Path, profile: str, tool_name: str, tool_input: dict, guar
         return True, "Chintu's card tool only proposes a card; the owner confirms it on the phone."
     if tool_name == APP_TOOL and APP_TOOL in extra_tools:
         return True, "Chintu's app tool only suggests an action; the phone checks it and carries it out."
+    if tool_name.startswith("mcp__") and tool_name in grants:
+        return True, "The owner picked this connector for the run."
+    if tool_name == "Skill" and isinstance(tool_input, dict) and tool_input.get("skill") in skills:
+        return True, "The owner picked this skill for the run."
     allowed_tools = PROFILE_TOOLS.get(profile, ())
     if tool_name not in allowed_tools:
         return False, f"Chintu's {profile} profile does not include this tool."
@@ -300,14 +307,15 @@ def web_hook(notes: list[str] | None = None, note_limit: int = 20):
 
 
 def workspace_hook(workspace: Path, profile: str, notes: list[str] | None = None, note_limit: int = 20,
-                   guard: Guard = Guard(), extra_tools: tuple[str, ...] = ()):
+                   guard: Guard = Guard(), extra_tools: tuple[str, ...] = (), skills: tuple[str, ...] = (),
+                   grants: tuple[str, ...] = ()):
     """Build the PreToolUse callback; ``notes`` collects bounded denial messages for progress."""
     workspace = Path(workspace).resolve()
 
     async def pre_tool_use(input_data, tool_use_id, context):
         tool_name = str(input_data.get("tool_name", "")) if isinstance(input_data, dict) else ""
         tool_input = input_data.get("tool_input", {}) if isinstance(input_data, dict) else {}
-        allowed, reason = decide(workspace, profile, tool_name, tool_input, guard, extra_tools)
+        allowed, reason = decide(workspace, profile, tool_name, tool_input, guard, extra_tools, skills, grants)
         if not allowed and notes is not None and len(notes) < note_limit:
             notes.append(f"Refused by the {profile} profile: {tool_name[:60] or 'tool'}")
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse",

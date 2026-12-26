@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,7 @@ class ClaudeAgentAdapterTests(unittest.IsolatedAsyncioTestCase):
         kwargs.setdefault("sdk", fake)
         kwargs.setdefault("stop_seconds", 0.2)
         kwargs.setdefault("sandbox", True)
+        kwargs.setdefault("settle_seconds", 0)
         return ClaudeAgentAdapter(str(self.executable), **kwargs)
 
     def command(self, instruction="hello", **kwargs):
@@ -475,14 +477,41 @@ class ClaudeAgentAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("mcp__github__list_prs", names)
         issue = next(tool for tool in catalog["tools"] if tool["name"] == "mcp__github__get_issue")
         self.assertEqual((issue["kind"], issue["server"], issue["description"]), ("mcp", "github", "Get an issue"))
-        self.assertEqual(catalog["mcp_servers"], [{"name": "github", "status": "connected", "tools": 2},
+        self.assertEqual(catalog["mcp_servers"], [{"name": "github", "status": "connected", "tools": 3},
                                                   {"name": "calendar", "status": "needs-auth", "tools": 0},
                                                   {"name": "odd", "status": "unknown", "tools": 0}])
-        self.assertEqual(catalog["skills"], [{"name": "review", "description": "Review the current diff"},
-                                             {"name": "compact", "description": None}])
+        self.assertEqual(catalog["skills"], [{"name": "review", "description": "Review the current diff"}])
         again = await adapter.tools(str(self.root), "desktop")
         self.assertEqual(again["source"], "cached")
         self.assertEqual(len(fake.clients), 1)
+
+    async def test_picks_tell_reading_from_writing_and_a_run_gets_only_what_was_picked(self):
+        adapter = self.adapter()
+        self.assertEqual(await adapter.picks(str(self.root)), {"skills": ["review"], "connectors": {
+            "github": {"read": ["mcp__github__get_issue"], "write": ["mcp__github__list_prs", "mcp__github__drop"]}}})
+        command = self.command("hello", skills=("review",), grants=("mcp__github__get_issue",))
+        events = await self.collect(adapter, command)
+        self.assertEqual(events[-1].usage, {"input_tokens": 7, "cached_tokens": 5, "output_tokens": 6, "cost_usd": .5})
+        options = fake.clients[-1].options.kwargs
+        self.assertEqual((options["skills"], options["tools"][-1], options["allowed_tools"]), (["review"], "Skill", []))
+        hook = options["hooks"]["PreToolUse"][0].hooks[0]
+        for name, value, wanted in (("mcp__github__get_issue", {}, "allow"), ("mcp__github__list_prs", {}, "deny"),
+                                    ("Skill", {"skill": "review"}, "allow"), ("Skill", {"skill": "other"}, "deny"), ("Skill", {}, "deny")):
+            answer = await hook({"tool_name": name, "tool_input": value}, None, None)
+            self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], wanted, (name, value))
+        for extra in ({"web": True}, {"execution_profile": "develop"}):
+            with self.assertRaises(ValueError):
+                adapter.build_options(replace(command, **extra), self.root)
+
+    async def test_a_run_waits_for_its_connector(self):
+        adapter, answers = self.adapter(connect_seconds=2, settle_seconds=.05), ["missing", "pending", "connected"]
+
+        class Client:
+            async def get_mcp_status(self):
+                state = answers.pop(0)
+                return {"mcpServers": [] if state == "missing" else [{"name": "claude.ai Mail", "status": state}, {"name": "x", "status": "pending"}]}
+        await adapter._connected(Client(), {"mcp__claude_ai_Mail__"})
+        self.assertEqual(answers, [])
 
     async def test_failed_probe_falls_back_to_tools_seen_in_the_last_session(self):
         adapter = self.adapter(profiles=("desktop",))
