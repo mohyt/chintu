@@ -1,6 +1,6 @@
-"""Draft pull requests as the owner's own GitHub App.
+"""Draft pull requests, with the owner's `gh` sign-in (GhLogin) or as a GitHub App of the owner's own (GitHubApp).
 
-The App may write code and pull requests in the repositories the owner installed it on, and nothing else. Each use asks
+Only the gateway holds either one; the agents have no network and never see them. The App may write code and pull requests in the repositories the owner installed it on, and nothing else. Each use asks
 GitHub for a token for one repository. Chintu pushes only a card's own `chintu/…` branch, never with force, and there is
 no code here that merges, approves or closes anything.
 """
@@ -71,13 +71,17 @@ class GitHubApp:
     def about(self):
         return self.call("GET", "/app", self._jwt())
 
-    def repository(self, source):
-        """`owner/name` when the folder's origin is on GitHub and the App is installed there, else None."""
+    @staticmethod
+    def origin(source):
         try:
             match = ORIGIN.fullmatch(coding.git("remote", "get-url", "origin", cwd=Path(source)).strip())
         except PreparationError:
             return None
-        name = "%s/%s" % match.groups() if match else None
+        return "%s/%s" % match.groups() if match else None
+
+    def repository(self, source):
+        """`owner/name` when the folder's origin is on GitHub and the App is installed there, else None."""
+        name = self.origin(source)
         return name if name and self.call("GET", "/repos/%s/installation" % name, self._jwt()) else None
 
     def _token(self, name):
@@ -94,7 +98,7 @@ class GitHubApp:
         token = self._token(name)
         about = self.call("GET", "/repos/" + name, token)
         if about is None:
-            raise PreparationError("GitHub does not show %s to the App." % name)
+            raise PreparationError("GitHub does not show %s to this sign-in." % name)
         base, start = about["default_branch"], shop.start()
         compared = self.call("GET", "/repos/%s/compare/%s...%s" % (name, urllib.request.quote(base, safe=""), start), token)
         if compared is None or compared.get("status") not in ("identical", "behind"):
@@ -108,3 +112,30 @@ class GitHubApp:
         if not pull:
             raise PreparationError("GitHub did not open the pull request.")
         return "https://github.com/%s/pull/%d" % (name, pull["number"])
+
+
+class GhLogin(GitHubApp):
+    """The same, with the `gh` sign-in this computer already has. Pull requests are then the owner's own."""
+
+    def __init__(self, program="gh", opener=None):
+        super().__init__("", "", opener)
+        self.program = program
+
+    def _token(self, name=None):
+        try:
+            done = subprocess.run([self.program, "auth", "token", "--hostname", "github.com"], capture_output=True, text=True,
+                                  timeout=SECONDS, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            raise PreparationError("The gh program did not answer on this computer.") from None
+        if done.returncode or not done.stdout.strip():
+            raise PreparationError("gh is not signed in on this computer. Run `gh auth login` there.")
+        return done.stdout.strip()
+
+    def about(self):
+        return self.call("GET", "/user", self._token())
+
+    def repository(self, source):
+        """`owner/name` when the folder's origin is on GitHub and the owner may push there, else None."""
+        name = self.origin(source)
+        found = self.call("GET", "/repos/" + name, self._token()) if name else None
+        return name if found and (found.get("permissions") or {}).get("push") else None

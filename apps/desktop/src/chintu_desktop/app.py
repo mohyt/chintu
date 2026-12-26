@@ -721,9 +721,10 @@ def build_parser():
     helper.add_argument("action", choices=("add", "remove", "list"))
     helper.add_argument("name", nargs="?", help="a short name for the other computer, such as Mac")
     _shared_options(helper, {})
-    github = commands.add_parser("github", help="let accepted code cards open draft pull requests through your own GitHub App")
+    github = commands.add_parser("github", help="let accepted code cards open draft pull requests with this computer's gh sign-in")
     github.add_argument("action", choices=("on", "off", "status"))
-    github.add_argument("--app-id", help="the App ID GitHub shows; without it, `on` explains how to make the App")
+    github.add_argument("--app", action="store_true", help="use a GitHub App of your own instead, and explain how to make it")
+    github.add_argument("--app-id", help="the App ID GitHub shows")
     github.add_argument("--key", help="the private key file GitHub gave you")
     _shared_options(github, {})
     codex = commands.add_parser("codex", help="let Chintu use Codex beside Claude, after checking on this computer "
@@ -947,7 +948,7 @@ def main(argv=None):
         return subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), "helper", args.action,
                                *([args.name] if args.name else [])]).returncode
     if command == "github":
-        extra = [part for name, value in (("--app-id", args.app_id), ("--key", args.key)) if value for part in (name, value)]
+        extra = [part for name, value in (("--app-id", args.app_id), ("--key", args.key)) if value for part in (name, value)] + (["--app"] if args.app else [])
         return subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), "github", args.action,
                                *extra]).returncode
     if command == "codex":

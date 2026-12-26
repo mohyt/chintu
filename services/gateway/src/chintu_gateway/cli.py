@@ -82,9 +82,10 @@ def main():
     helper = subparsers.add_parser("helper", help="Other computers whose agents may join a squad")
     helper.add_argument("action", choices=("add", "remove", "list"))
     helper.add_argument("name", nargs="?", help="a short name for the other computer, such as Mac")
-    github = subparsers.add_parser("github", help="Let accepted code cards open draft pull requests through your own GitHub App")
+    github = subparsers.add_parser("github", help="Let accepted code cards open draft pull requests with this computer's gh sign-in")
     github.add_argument("action", choices=("on", "off", "status"))
-    github.add_argument("--app-id", help="the App ID GitHub shows; without it, `on` explains how to make the App")
+    github.add_argument("--app", action="store_true", help="use a GitHub App of your own instead, and explain how to make it")
+    github.add_argument("--app-id", help="the App ID GitHub shows")
     github.add_argument("--key", help="the private key file GitHub gave you")
     codex = subparsers.add_parser("codex", help="Let Chintu use Codex beside Claude, after checking its limits on this computer")
     codex.add_argument("action", choices=("on", "off", "status"))
@@ -123,7 +124,7 @@ def main():
             if config is None:
                 raise ValueError("github requires --config")
             from . import github_setup
-            sys.exit(github_setup.main(args.action, config, args.config, args.app_id, args.key))
+            sys.exit(github_setup.main(args.action, config, args.config, args.app_id, args.key, args.app))
         if args.command == "codex":
             if config is None:
                 raise ValueError("codex requires --config")
