@@ -717,6 +717,10 @@ def build_parser():
     resume.add_argument("--copy", action="store_true", help="open a copy, so the phone can go on with its own chat")
     resume.add_argument("--in-claude", action="store_true", help=argparse.SUPPRESS)
     _shared_options(resume, {})
+    helper = commands.add_parser("helper", help="other computers whose agents may join a squad of your cards")
+    helper.add_argument("action", choices=("add", "remove", "list"))
+    helper.add_argument("name", nargs="?", help="a short name for the other computer, such as Mac")
+    _shared_options(helper, {})
     github = commands.add_parser("github", help="let accepted code cards open draft pull requests through your own GitHub App")
     github.add_argument("action", choices=("on", "off", "status"))
     github.add_argument("--app-id", help="the App ID GitHub shows; without it, `on` explains how to make the App")
@@ -939,6 +943,9 @@ def main(argv=None):
                 return 1
             return 0
         return control.run(local.LocalClient(args.layout, args.port, timeout=10))
+    if command == "helper":
+        return subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), "helper", args.action,
+                               *([args.name] if args.name else [])]).returncode
     if command == "github":
         extra = [part for name, value in (("--app-id", args.app_id), ("--key", args.key)) if value for part in (name, value)]
         return subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), "github", args.action,

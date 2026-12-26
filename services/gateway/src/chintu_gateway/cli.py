@@ -79,6 +79,9 @@ def main():
                        help="Explicitly select one enabled real provider (claude-agent uses the Claude Agent SDK)")
     check = subparsers.add_parser("check-config", help="Validate config without provider probes, login checks or inference")
     check.add_argument("--contract", type=Path, default=DEFAULT_CONTRACT)
+    helper = subparsers.add_parser("helper", help="Other computers whose agents may join a squad")
+    helper.add_argument("action", choices=("add", "remove", "list"))
+    helper.add_argument("name", nargs="?", help="a short name for the other computer, such as Mac")
     github = subparsers.add_parser("github", help="Let accepted code cards open draft pull requests through your own GitHub App")
     github.add_argument("action", choices=("on", "off", "status"))
     github.add_argument("--app-id", help="the App ID GitHub shows; without it, `on` explains how to make the App")
@@ -109,6 +112,13 @@ def main():
                 "projects": list(settings.projects), "provider_selected": False,
                 "runtime_verified": False, "inference_performed": False}))
             return
+        if args.command == "helper":
+            if config is None:
+                raise ValueError("helper requires --config")
+            from . import helpers
+            # The code holds a secret, so it is read from the terminal and never given as an argument.
+            code = input("Pairing code from `chintu-desktop pairing-code` on the other computer: ") if args.action == "add" else None
+            sys.exit(helpers.main(args.action, config.directory, args.name, code))
         if args.command == "github":
             if config is None:
                 raise ValueError("github requires --config")
