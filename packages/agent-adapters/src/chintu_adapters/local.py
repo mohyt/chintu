@@ -15,6 +15,7 @@ import signal
 from typing import AsyncIterator
 import uuid
 
+from .confinement import SECRET_PLACES
 from .types import MAX_INSTRUCTION, AdapterCapabilities, AdapterEvent, TaskCommand, bounded_text, result
 
 
@@ -34,6 +35,10 @@ class ProtocolError(Exception):
     pass
 
 
+class VersionChanged(ProtocolError):
+    """The runtime was updated since its limits were checked."""
+
+
 class LocalAdapter:
     provider = ""
     required_flags: tuple[str, ...] = ()
@@ -42,12 +47,14 @@ class LocalAdapter:
 
     def __init__(self, executable: str | None = None, *, evidence: RuntimeEvidence | None = None,
                  timeout_seconds: float = 600, stop_seconds: float = 2,
-                 max_output_bytes: int = 2 * 1024 * 1024) -> None:
+                 max_output_bytes: int = 2 * 1024 * 1024, models: tuple[str, ...] = ()) -> None:
         self.executable = executable or self.provider
         self.evidence = evidence
         self.timeout_seconds = timeout_seconds
         self.stop_seconds = stop_seconds
         self.max_output_bytes = max_output_bytes
+        # Models a conversation may choose, the default first; empty means the runtime's own default only.
+        self.models = tuple(models)
         self._processes: dict[str, asyncio.subprocess.Process] = {}
         self._cancelled: set[str] = set()
         self._active: set[str] = set()
@@ -65,7 +72,7 @@ class LocalAdapter:
             self.provider, ready, evidence.execution_profiles if ready else (),
             continuation, ready, False, False, False,
             None if ready else "Disabled: pinned runtime, authentication, protocol, confinement and cancellation evidence required.",
-            fork=continuation and self.supports_fork,
+            fork=continuation and self.supports_fork, models=self.models if ready else (),
         )
 
     async def _capture_probe(self, *args: str) -> str:
@@ -75,9 +82,11 @@ class LocalAdapter:
         )
         try:
             async with asyncio.timeout(5):
-                output = await process.stdout.read(65537)
-                if len(output) > 65536:
-                    raise ProtocolError("Runtime probe output limit exceeded.")
+                output = b""
+                while chunk := await process.stdout.read(65537):   # one read returns only what has arrived
+                    output += chunk
+                    if len(output) > 65536:
+                        raise ProtocolError("Runtime probe output limit exceeded.")
                 await process.wait()
                 if process.returncode != 0:
                     raise ProtocolError("Runtime probe failed.")
@@ -89,7 +98,7 @@ class LocalAdapter:
         version = await self._capture_probe("--version")
         match = re.search(r"\b\d+\.\d+\.\d+\b", version)
         if match is None or match.group() != self.evidence.version:
-            raise ProtocolError("Pinned runtime version mismatch.")
+            raise VersionChanged("Pinned runtime version mismatch.")
         help_text = await self._capture_probe(*self.help_args())
         if any(flag not in help_text for flag in self.required_flags):
             raise ProtocolError("Required runtime protocol flags unavailable.")
@@ -164,8 +173,8 @@ class LocalAdapter:
             except (ValueError, AttributeError):
                 yield AdapterEvent("failed", result("Invalid provider session identifier.", error="invalid_request"))
                 return
-        if command.model is not None:
-            yield AdapterEvent("failed", result("This runtime has one fixed model.", error="unsupported_capability"))
+        if command.model is not None and command.model not in self.models:
+            yield AdapterEvent("failed", result("Model is not enabled for this runtime.", error="unsupported_capability"))
             return
         if command.fork and (not caps.fork or not command.provider_session_id):
             yield AdapterEvent("failed", result("Forking a saved session is unavailable.", error="unsupported_capability"))
@@ -265,6 +274,10 @@ class LocalAdapter:
             else:
                 payload = terminal.payload or result(summary or "Provider finished.")
                 yield AdapterEvent(terminal.kind, payload, session)
+        except VersionChanged:
+            yield AdapterEvent("failed", result("%s was updated on this computer, so Chintu must check its limits again. "
+                                                "Run there: chintu-desktop %s on" % (self.provider.capitalize(), self.provider),
+                                                error="runtime_error"), session)
         except (ProtocolError, ValueError, KeyError, TypeError, AttributeError, RecursionError, UnicodeError, OSError,
                 asyncio.TimeoutError, ConnectionError):
             if process is not None:
@@ -289,21 +302,48 @@ class CodexAdapter(LocalAdapter):
     provider = "codex"
     supports_fork = True
     required_flags = ("--json", "--sandbox", "--ignore-user-config", "--ignore-rules")
+    # Codex loads these even when it ignores the owner's settings. The owner's connected accounts are not for a run
+    # that is meant to stay in one folder, and subagents would run outside what Chintu counts.
+    CLOSED = ("apps", "plugins", "remote_plugin", "hooks", "multi_agent", "browser_use", "browser_use_external",
+              "in_app_browser", "image_generation", "memories")
+
+    def __init__(self, *args, private_paths=(), home=None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        home = Path(home or Path.home())
+        self.private_paths = tuple(dict.fromkeys(
+            [str(home / place) for place in (*SECRET_PLACES, ".codex")] + [str(Path(p)) for p in private_paths]))
+
+    def limits(self, profile, private=()) -> list[str]:
+        """What a run may reach, as `-c` settings: the folder, no network, and none of the protected places."""
+        files = {":root": "read", ":workspace_roots": {".": "write" if profile == "develop" else "read"}}
+        if profile == "develop":
+            files[":slash_tmp"] = "write"   # tests and compilers need a temporary folder
+        # Codex cannot close a place inside one that is already closed, so only the outermost are named.
+        places = {os.path.realpath(place) for place in (*self.private_paths, *private)}
+        files.update({place: "deny" for place in sorted(places) if not any(str(up) in places for up in Path(place).parents)})
+
+        def toml(value):
+            return json.dumps(value, ensure_ascii=False) if isinstance(value, str) else \
+                "{" + ",".join(json.dumps(k, ensure_ascii=False) + "=" + toml(v) for k, v in value.items()) + "}"
+        return ["-c", 'default_permissions="chintu"', "-c", "permissions.chintu.filesystem=" + toml(files),
+                "-c", "permissions.chintu.network.enabled=false"]
 
     def help_args(self) -> tuple[str, ...]:
         return ("exec", "--help")
 
     def argv(self, command: TaskCommand) -> list[str]:
-        sandbox = "read-only" if command.execution_profile == "inspect" else "workspace-write"
-        args = [self.executable, "exec", "-c", 'approval_policy="never"',
-                "-c", 'sandbox_mode="' + sandbox + '"', "--ignore-user-config", "--ignore-rules", "--json"]
+        args = [self.executable, "exec", "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
+                *self.limits(command.execution_profile), *(f"--disable={name}" for name in self.CLOSED),
+                "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--json"]
+        if command.model is not None:
+            args += ["--model", command.model]
         if command.provider_session_id and command.fork:
             # `codex exec fork` copies the saved session into a new one; the original rollout is not written.
             args += ["fork", command.provider_session_id, "-"]
         elif command.provider_session_id:
             args += ["resume", command.provider_session_id, "-"]
         else:
-            args += ["--sandbox", sandbox, "-"]
+            args += ["-"]
         return args
 
     def normalize(self, record: dict) -> tuple[list[AdapterEvent], str | None]:
@@ -317,6 +357,8 @@ class CodexAdapter(LocalAdapter):
                 if not isinstance(text, str):
                     raise ProtocolError("Invalid agent text.")
                 return [AdapterEvent("output", {"text": bounded_text(text)})], None
+            if item.get("type") == "command_execution" and isinstance(item.get("command"), str):
+                return [AdapterEvent("progress", {"text": bounded_text("Running: " + " ".join(item["command"].split()), 200)})], None
             if item.get("type") != "reasoning":
                 return [AdapterEvent("progress", {"text": "Provider completed an operation."})], None
         if kind == "turn.completed":

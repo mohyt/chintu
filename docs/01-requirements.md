@@ -101,6 +101,7 @@ A cellular handover disconnects the phone. The desktop continues accepted jobs. 
 | FR-45 | Tell the owner on the phone when a card ends or a rule makes cards | V1 (flag) | Chintu's own notifications, no other channel; the lock screen shows no detail; a newly paired phone gets no old news |
 | FR-46 | Open a phone chat's own session in a terminal on that computer | V1 | `chintu-desktop resume` lists the chats and opens one; `/chintu-resume` does the same inside Claude Code, where the owner types the `/resume` line it gives; refused while a turn is unfinished or another terminal has it; the phone's turns are refused until the terminal ends; `--copy` leaves the phone's chat free |
 | FR-47 | Run several cards at once, beside the phone's own task | V1 (flag) | `board.parallel`, 1 to 4, 2 by default; a chat never waits for a card; the phone's tasks still run one at a time; one card never has two runs at once (D44) |
+| FR-48 | Use more than one agent on a computer, each only after its limits were measured there | V1 | Every enabled runtime serves its own tasks, chats and sessions; `chintu-desktop codex on` measures files, writes, network, continuing and stopping, and writes the evidence only when all hold; a runtime that fails or changed version is left out and the gateway still starts; coding cards let another company's model review; hand-over and resume work for Codex (D48) |
 
 ## Quality requirements
 

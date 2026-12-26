@@ -79,6 +79,10 @@ def main():
                        help="Explicitly select one enabled real provider (claude-agent uses the Claude Agent SDK)")
     check = subparsers.add_parser("check-config", help="Validate config without provider probes, login checks or inference")
     check.add_argument("--contract", type=Path, default=DEFAULT_CONTRACT)
+    codex = subparsers.add_parser("codex", help="Let Chintu use Codex beside Claude, after checking its limits on this computer")
+    codex.add_argument("action", choices=("on", "off", "status"))
+    codex.add_argument("--models", default="", help="models a chat may choose, separated by commas, the default first")
+    codex.add_argument("--executable", help="the codex program (default: the one on your PATH)")
     reconcile = subparsers.add_parser("reconcile", help="Offline: record externally confirmed stop and clear quarantine")
     reconcile.add_argument("--task-id", required=True, type=UUID)
     reconcile.add_argument("--confirmed-stopped", required=True, action="store_true")
@@ -101,6 +105,12 @@ def main():
                 "projects": list(settings.projects), "provider_selected": False,
                 "runtime_verified": False, "inference_performed": False}))
             return
+        if args.command == "codex":
+            if config is None:
+                raise ValueError("codex requires --config")
+            from . import codex_setup
+            sys.exit(codex_setup.main(args.action, config, args.config, [m.strip() for m in args.models.split(",") if m.strip()],
+                                      args.executable))
         if args.command == "pair-url":
             print(_pair_url(settings, args.port))
             return
@@ -124,10 +134,12 @@ def main():
             print(json.dumps({"task_id": snapshot["task_id"], "state": snapshot["state"],
                               "workspace_quarantine_cleared": True, "task_relaunched": False}))
             return
+        others = ()
         if args.command == "serve" and args.provider:
             if args.scripted or config is None:
                 raise ValueError("--provider requires --config and cannot be combined with --scripted")
             settings, adapter = config.selected(args.provider)
+            others = config.others(args.provider)
         else:
             from chintu_adapters import ScriptedAdapter
             adapter = ScriptedAdapter() if getattr(args, "scripted", False) else None
@@ -139,7 +151,7 @@ def main():
         return
     import uvicorn
     try:
-        app = create_app(settings, adapter=adapter)
+        app = create_app(settings, adapter=adapter, others=others)
     except (ValueError, OSError) as error:
         parser.error(str(error) if isinstance(error, ValueError) else "Could not access local workspace or evidence record")
     import logging

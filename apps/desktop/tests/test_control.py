@@ -38,7 +38,7 @@ class ControlTests(unittest.TestCase):
     def test_says_why_it_cannot(self):
         for environ, pid, words in (({}, 50, "inside a Claude Code session"),
                                     ({"CLAUDE_CODE_SESSION_ID": "x; rm"}, 50, "inside a Claude Code session"),
-                                    ({"CLAUDE_CODE_SESSION_ID": SESSION, "CLAUDE_CONFIG_DIR": "/home/sam/.claude-b"}, 50, "another Claude profile"),
+                                    ({"CLAUDE_CODE_SESSION_ID": SESSION, "CLAUDE_CONFIG_DIR": "/home/sam/.claude-b"}, 50, "another Claude Code profile"),
                                     (None, 60, "could not find")):
             code, text, client = self.run_it(environ=environ, pid=pid)
             self.assertEqual((code, client.paths), (1, []))
@@ -47,6 +47,17 @@ class ControlTests(unittest.TestCase):
         refused = local.HttpError(409, json.dumps({"error": {"message": "Outside the folders."}}).encode())
         self.assertIn("Outside the folders.", self.run_it(Client(refused))[1])
         self.assertEqual(self.run_it(Client(local.Unreachable("no gateway")))[0], 1)
+
+    def test_a_codex_session_is_handed_over_too(self):
+        table = {50: (40, "chintu-desktop"), 40: (30, "codex"), 30: (20, "node"), 20: (1, "bash")}
+        lines, client = [], Client()
+        environ = {"CODEX_THREAD_ID": SESSION}
+        self.assertEqual(control.run(client, environ, table, 50, "/home/sam", lines.append, lines.append), 0)
+        self.assertEqual(client.paths, ["/local/handover/%s?pid=40&provider=codex" % SESSION])
+        self.assertIn("codex resume " + SESSION, lines[-1])
+        environ["CODEX_HOME"] = "/home/sam/.codex-b"
+        self.assertEqual(control.run(client, environ, table, 50, "/home/sam", lines.append, lines.append), 1)
+        self.assertIn("another Codex profile", lines[-1])
 
     def test_the_skill_is_written_and_never_replaces_another(self):
         with tempfile.TemporaryDirectory() as home:
@@ -118,6 +129,13 @@ class ResumeTests(unittest.TestCase):
     def test_a_copy_leaves_the_phone_chat_alone(self):
         _, _, paths, started = self.run_it("1", copy=True)
         self.assertEqual((paths, started[0][1][-1]), ([], "--fork-session"))
+
+    def test_a_codex_chat_opens_in_codex(self):
+        chats = [{**chat(1, "Fix the build"), "provider": "codex"}]
+        self.assertEqual(self.run_it("1", chats=chats)[3], [("/srv/app", ["codex", "--no-daemon", "resume", SESSION])])
+        self.assertEqual(self.run_it("1", chats=chats, copy=True)[3], [("/srv/app", ["codex", "--no-daemon", "fork", SESSION])])
+        self.assertIn("chintu-desktop resume 1", self.run_it("1", chats=chats, in_claude=True, cwd="/srv/app")[1])
+        self.assertIn("Codex", self.run_it(answer="", chats=chats)[1])
 
     def test_a_refusal_opens_nothing(self):
         refused = local.HttpError(409, json.dumps({"error": {"message": "Still working."}}).encode())

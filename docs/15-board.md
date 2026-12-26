@@ -64,7 +64,7 @@ A `code` card names one repository and what to change. Two agents work on it in 
 
 An accepted change becomes one new branch, `chintu/<card>`, in the owner's repository. The owner's files, index and current branch stay as they are, and nothing is pushed or merged.
 
-- `repo` offers the git repositories found up to three folders deep in the workspaces that allow both read-only and read-and-write work. `choices` in `labels.json` can narrow the list, and `"models": ["writer", "reviewer"]` chooses the models.
+- `repo` offers the git repositories found up to three folders deep in the workspaces that allow both read-only and read-and-write work. `choices` in `labels.json` can narrow the list, and `"models": ["writer", "reviewer"]` chooses who works: a model's name, or `codex` for Codex's own default. Without a choice the main agent writes, and Codex reviews when it is on; otherwise the main agent's next model does.
 - **Only the gateway runs git.** The agent gets plain files without `.git`, commands run in the same sandbox as any read-and-write task, and there is no internet. A `.git` the agent leaves behind is removed unread, and the owner's git hooks do not run.
 - The copy has no installed dependencies, so some tests cannot run there.
 - Within a card one agent works at a time; several cards run at once (see [Behaviour](#behaviour-worth-knowing)). Two cards on one repository each start from its last commit, so their branches may conflict when you merge them.

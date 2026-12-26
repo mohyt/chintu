@@ -119,7 +119,7 @@ class BoardOffTests(BoardApiTests):
     def test_every_board_route_is_404_and_info_lists_no_feature(self):
         info = self.client.get("/api/v1/info").json()
         self.app.state.contract.validate("Info", info)
-        self.assertEqual(info["api_version"], "1.3.0")
+        self.assertEqual(info["api_version"], "1.4.0")
         self.assertNotIn("features", info)
         for method, route in (("GET", "/labels"), ("GET", "/cards"), ("POST", "/cards"), ("GET", "/cards/" + uid()),
                               ("PATCH", "/cards/" + uid()), ("GET", "/templates"), ("POST", "/templates"),
@@ -741,6 +741,24 @@ class CodeCardTests(BoardApiTests):
         decision = self.call("GET", "/decisions")["decisions"][-1]
         return self.call("POST", "/decisions/%s/answer" % decision["decision_id"],
                          {"answer": answer, "unlocked": unlocked, **extra}, expected)
+
+
+class CodingAgentsTests(unittest.TestCase):
+    def test_another_companys_model_reviews_when_there_is_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            labels = Path(folder) / "labels.json"
+            board = Board(Store(Path(folder) / "x.sqlite3"), BoardConfig(enabled=True, timezone="UTC", labels_file=labels))
+            claude, codex = ("claude-agent", ("opus", "haiku")), ("codex", ())
+            for agents, models, wanted in (
+                    ([claude], [], (("claude-agent", "opus"), ("claude-agent", "haiku"))),
+                    ([claude, codex], [], (("claude-agent", "opus"), ("codex", None))),
+                    ([claude, codex], ["codex", "haiku"], (("codex", None), ("claude-agent", "haiku"))),
+                    ([claude, codex], ["codex"], (("codex", None), ("claude-agent", "opus"))),
+                    ([claude], ["codex"], (("claude-agent", "opus"), ("claude-agent", "haiku"))),
+                    ([codex], [], (("codex", None), ("codex", None)))):
+                labels.write_text(json.dumps({"labels": {"code": {"models": models}}}))
+                board.agents = lambda: agents
+                self.assertEqual(board._models(), wanted)
 
 
 class CodePairTests(CodeCardTests):

@@ -1747,7 +1747,7 @@ class MainActivity : Activity() {
         lastReply = ""; output.text = "Connected to ${target.name}. Ready for your next instruction."
         rebuildingSelections = true
         setOptions(project, listOf("Choose workspace") + projects.map { it.getString("display_name") })
-        setOptions(provider, listOf("Choose agent") + capabilities.map { if (it.getString("provider") == "scripted") "Scripted demo" else it.getString("provider") })
+        setOptions(provider, listOf("Choose agent") + capabilities.map { agentName(it.getString("provider")) })
         // Remembered choices win; otherwise pick the obvious defaults so speaking works without a settings trip.
         project.setSelection((projects.indexOfFirst { it.getString("project_id") == store.choice("project") }.takeIf { it >= 0 }
             ?: projects.indexOfFirst { it.getString("project_id") == "home" }.takeIf { it >= 0 } ?: (if (projects.isEmpty()) -1 else 0)) + 1)
@@ -2053,6 +2053,9 @@ class MainActivity : Activity() {
     private fun activeAt(chat: JSONObject): Long {
         if (!chat.has("active_at")) { chat.put("active_at", System.currentTimeMillis()); store.conversation = chat }
         return chat.optLong("active_at")
+    }
+    private fun agentName(provider: String) = when (provider) {
+        "claude-agent", "claude" -> "Claude Code"; "codex" -> "Codex"; "scripted" -> "Scripted demo"; else -> provider
     }
     private fun modelsOf(provider: String): List<String> = capabilities.firstOrNull { it.getString("provider") == provider }
         ?.optJSONArray("models")?.let { array -> (0 until array.length()).map { array.getString(it) } }.orEmpty()
@@ -2570,7 +2573,7 @@ class MainActivity : Activity() {
                     val usable = session.optBoolean("available") && handover != "open"
                     val row = column(padding = 14).apply { background = shape(surface, 18); isClickable = usable; isFocusable = usable; alpha = if (usable) 1f else .55f }
                     label(row, session.text("title").ifEmpty { session.getString("session_id").take(8) }, 15f, ink, true).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
-                    label(row, listOf(if (session.getString("provider") == "codex") "Codex" else "Claude Code", "${session.optInt("messages")} messages",
+                    label(row, listOf(agentName(session.getString("provider")), "${session.optInt("messages")} messages",
                         timeAgo(stamp(session.optString("updated_at")))).joinToString(" · "), 12f, muted)
                     if (handover == "ready") label(row, "Handed over: continues this session", 12f, accent)
                     if (handover == "open") label(row, "Still open in a terminal. Exit it there first.", 12f, muted)
@@ -3257,9 +3260,10 @@ class MainActivity : Activity() {
         val projectId = chat?.optString("project_id")?.ifEmpty { null } ?: choice?.first
         val profileName = chat?.optString("execution_profile")?.ifEmpty { null } ?: choice?.third
         if (!connected || projectId == null || profileName == null) { showStatus("Connect a computer and choose a workspace first."); return }
+        val agent = chat?.optString("provider")?.ifEmpty { null } ?: choice?.second.orEmpty()
         val folder = chat?.text("working_directory").orEmpty(); val origin = store; val name = selectedComputer?.name ?: "the computer"
         background("Asking $name which tools it has…") { ticket ->
-            val catalog = api(origin).call("GET", "/api/v1/tools?project_id=${enc(projectId)}&execution_profile=${enc(profileName)}&working_directory=${enc(folder)}")
+            val catalog = api(origin).call("GET", "/api/v1/tools?project_id=${enc(projectId)}&execution_profile=${enc(profileName)}&working_directory=${enc(folder)}&provider=${enc(agent)}")
             ui(ticket) { renderTools(catalog, name) }
         }
     }

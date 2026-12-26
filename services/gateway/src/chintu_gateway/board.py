@@ -281,7 +281,7 @@ class Board:
         self.start_task = None
         self.can_run = lambda profile: False
         self.repositories = lambda: {}   # {choice: folder} an agent may change a copy of
-        self.models = lambda: ()         # the runtime's models, default first
+        self.agents = lambda: []         # [(provider, models)] that may work on code, the main agent first
         self.ataria_board = None   # async () -> today's AtariaBoard; set when this computer runs Ataria
         self.ataria_run = None     # async (run_id, jobs, start) -> (state, summary); set with ataria_board
         self._triggers_due = None
@@ -937,11 +937,21 @@ class Board:
         return (parent.parent if parent.name == "data" else parent) / "board" / card_id
 
     def _models(self):
-        """(who writes, who reviews): the owner's choice, else the runtime's default and the next model."""
-        known = list(self.models())
-        wanted = [m for m in read_owner_labels(self.config.labels_file).get("code", {}).get("models", []) if m in known]
-        order = wanted + [m for m in known if m not in wanted]
-        return (order[0], order[1] if len(order) > 1 else order[0]) if order else (None, None)
+        """((provider, model) that writes, the same that reviews): the owner's choice, else the main agent writes and
+        another company's model reviews, or the main agent's next model when there is no other agent.
+
+        In labels.json a choice is a model's name, or an agent's (`codex`) for that agent's own default model.
+        """
+        found = self.agents()
+        known = {name: (name, models[0] if models else None) for name, models in found}
+        known.update({model: (name, model) for name, models in found for model in models})
+        wanted = [known[m] for m in read_owner_labels(self.config.labels_file).get("code", {}).get("models", []) if m in known]
+        if not found:
+            return (None, None), (None, None)
+        writer = wanted[0] if wanted else known[found[0][0]]
+        rest = [known[name] for name, _ in found if name != writer[0]] + [
+            (name, model) for name, models in found for model in models if (name, model) != writer]
+        return writer, wanted[1] if len(wanted) > 1 else rest[0] if rest else writer
 
     def _code_prompt(self, row):
         """What a coding run reads at its stage."""
@@ -1048,12 +1058,12 @@ class Board:
             shop = coding.Workshop(self.run_folder(row["card_id"]), row["card_id"])
             writer, reviewer = self._models()
             if row["stage"] == "review":
-                return {"project_path": str(shop.folder), "notes_dir": None, "model": reviewer}
+                return {"project_path": str(shop.folder), "notes_dir": None, "model": reviewer[1]}
             source = self.repositories().get(json.loads(row["fields"])["repo"][0])
             if source is None:
                 raise reviews.PreparationError("The repository is no longer in a workspace where an agent may write.")
             await asyncio.to_thread(shop.open, source)
-            return {"project_path": str(shop.work), "notes_dir": None, "model": writer}
+            return {"project_path": str(shop.work), "notes_dir": None, "model": writer[1]}
         return {"web": True} if label.get("web") else {}
 
     def tick(self):
@@ -1113,7 +1123,8 @@ class Board:
         try:
             if label.get("code"):
                 snapshot = self.start_task(key, CODE_STAGES[row["stage"]], self._code_prompt(row), card["title"],
-                                           card["fields"]["repo"][0].split("/", 1)[0])
+                                           card["fields"]["repo"][0].split("/", 1)[0],
+                                           self._models()[row["stage"] == "review"][0])
             else:
                 snapshot = self.start_task(key, label["execution_profile"], self.prompt(card, self._revision(card["card_id"])), card["title"])
         except ApiError as error:

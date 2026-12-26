@@ -2,6 +2,7 @@
 
 import inspect
 import json
+import logging
 import os
 import re
 from contextlib import suppress
@@ -16,6 +17,7 @@ from .app import Settings
 from .auth_env import assert_auth_environment
 from .contract import Contract, DEFAULT_CONTRACT
 
+log = logging.getLogger("chintu")
 
 LOGIN_METHODS = {"subscription", "api_key"}
 CLI_PROVIDERS = {"claude", "codex"}
@@ -47,6 +49,13 @@ def profiles(value, allowed=CLI_PROFILES):
     return tuple(value)
 
 
+def model_names(runtime, models):
+    if models is not None and (not isinstance(models, list) or not 1 <= len(models) <= 20
+                               or len(set(map(str, models))) != len(models)
+                               or not all(isinstance(m, str) and MODEL_NAME.fullmatch(m) for m in models)):
+        raise ValueError(runtime + " models must be 1 to 20 distinct model names")
+
+
 def agent_runtime(runtime):
     """Validate the claude-agent block. The desktop profile must be listed explicitly to exist."""
     object_fields(runtime, ("enabled", "executable", "model", "profiles", "load_user_settings"),
@@ -58,11 +67,7 @@ def agent_runtime(runtime):
         raise ValueError("claude-agent enabled and load_user_settings must be booleans")
     text(runtime["executable"])
     text(runtime["model"], 100)
-    models = runtime.get("models")
-    if models is not None and (not isinstance(models, list) or not 1 <= len(models) <= 20
-                               or len(set(map(str, models))) != len(models)
-                               or not all(isinstance(m, str) and MODEL_NAME.fullmatch(m) for m in models)):
-        raise ValueError("claude-agent models must be 1 to 20 distinct model names")
+    model_names(AGENT_PROVIDER, runtime.get("models"))
     profiles(runtime["profiles"], PROJECT_PROFILES)
     max_turns = runtime.get("max_turns")
     if max_turns is not None and (type(max_turns) is not int or not 1 <= max_turns <= 1000):
@@ -150,8 +155,10 @@ class OperatorConfig:
         record = review_file(value["record"], self.directory)
         evidence = RuntimeEvidence(**{**value, "execution_profiles": tuple(value["execution_profiles"]),
                                        "record": str(record)})
-        cls = ClaudeAdapter if provider == "claude" else CodexAdapter
-        adapter = cls(runtime["executable"], evidence=evidence)
+        extra = {"models": tuple(runtime.get("models") or ())}
+        if provider == "codex":
+            extra["private_paths"] = self.private_paths(runtime)
+        adapter = (ClaudeAdapter if provider == "claude" else CodexAdapter)(runtime["executable"], evidence=evidence, **extra)
         if not adapter.capabilities().available:
             raise ValueError("Selected runtime is unavailable; reviewed auth/protocol/confinement/cancel checks are required")
         settings = Settings(database=self.settings.database, projects=self.settings.projects, notes_dir=self.settings.notes_dir, vault=self.settings.vault,
@@ -161,6 +168,34 @@ class OperatorConfig:
             ataria=self.settings.ataria, board=self.settings.board)
         return settings, adapter
 
+    @staticmethod
+    def check(path):
+        """Raise ValueError when the file at `path` is not a valid configuration."""
+        load_config(path)
+
+    def notes(self):
+        return Path(os.path.realpath(okf.notes_folder(self.settings.notes_dir, self.settings.database, vault=self.settings.vault)))
+
+    def private_paths(self, runtime):
+        """What no agent may read: Chintu's own files and the places the owner named."""
+        named = [*runtime.get("protected_paths", []), *self.runtimes.get(AGENT_PROVIDER, {}).get("protected_paths", [])]
+        return (*own_files(self.directory, self.settings.database, self.notes()), *(Path(p).expanduser() for p in dict.fromkeys(named)))
+
+    def others(self, provider):
+        """Every other enabled runtime as (adapter, login method, evidence). One that cannot run is left out, with
+        the reason logged: a Codex update must not stop the gateway."""
+        found = []
+        for name, runtime in self.runtimes.items():
+            # The two Claude runtimes start the same program; the CLI one adds nothing beside the SDK's.
+            if name == provider or runtime["enabled"] is not True or {name, provider} == {"claude", AGENT_PROVIDER}:
+                continue
+            try:
+                settings, adapter = self.selected(name)
+                found.append((adapter, settings.login_method, settings.runtime_evidence))
+            except (ValueError, OSError) as error:
+                log.warning("agent %s is enabled but cannot be used: %s", name, error if isinstance(error, ValueError) else "unreadable record")
+        return found
+
     def _selected_agent(self, runtime):
         """The SDK provider needs no CLI protocol evidence: an explicit enable and profile list suffice."""
         assert_auth_environment(AGENT_PROVIDER)
@@ -169,10 +204,8 @@ class OperatorConfig:
             extra["models"] = tuple(runtime["models"])
         # Only the notes folder set on this computer is readable from every workspace: one chosen on the
         # phone must not widen what the agent may read.
-        notes = Path(os.path.realpath(okf.notes_folder(self.settings.notes_dir, self.settings.database, vault=self.settings.vault)))
-        extra["private_paths"] = (*own_files(self.directory, self.settings.database, notes),
-                                  *(Path(p).expanduser() for p in runtime.get("protected_paths", [])))
-        extra["read_roots"] = (notes,)
+        extra["private_paths"] = self.private_paths(runtime)
+        extra["read_roots"] = (self.notes(),)
         extra["allowed_domains"] = tuple(runtime.get("allowed_domains", []))
         # The notes folder joins the persona per task (TaskCommand.notes_dir), because the phone can change it.
         if self.settings.board.enabled and "card_sink" in inspect.signature(ClaudeAgentAdapter).parameters:
@@ -252,7 +285,8 @@ def load_config(path, contract_path=DEFAULT_CONTRACT):
         if name == AGENT_PROVIDER:
             agent_runtime(runtime)
             continue
-        object_fields(runtime, ("enabled", "executable", "login_method", "evidence"))
+        object_fields(runtime, ("enabled", "executable", "login_method", "evidence"), ("models",))
+        model_names(name, runtime.get("models"))
         if type(runtime["enabled"]) is not bool:
             raise ValueError("Runtime enabled must be a boolean")
         text(runtime["executable"])

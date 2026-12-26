@@ -31,8 +31,9 @@ def _words(text):
 class Manager:
     """Runs what the store lets it claim, with conservative real-runtime recovery quarantine."""
 
-    def __init__(self, store, contract, adapter, projects, notes_folder=None):
-        self.store, self.contract, self.adapter, self.projects = store, contract, adapter, projects
+    def __init__(self, store, contract, adapters, projects, notes_folder=None):
+        # `adapters` is {provider: adapter}: every agent this computer may run.
+        self.store, self.contract, self.adapters, self.projects = store, contract, adapters, projects
         # Returns the current voice-notes folder; the phone can change it while the gateway runs.
         self.notes_folder = notes_folder
         # async (task_id) -> TaskCommand fields the board sets for a card's run: its own folder, or the web.
@@ -72,8 +73,9 @@ class Manager:
                 self.lock = None
 
     async def cancel(self, attempt_id):
-        if attempt_id is not None and self.adapter is not None:
-            await self.adapter.cancel(attempt_id)
+        if attempt_id is not None:
+            for adapter in self.adapters.values():   # one of them knows this attempt; the others do nothing
+                await adapter.cancel(attempt_id)
 
     async def _schedule(self):
         """Start every task the store allows now, then wait for new work or for a run to end."""
@@ -84,7 +86,7 @@ class Manager:
                 for run in [run for run in runs if run.done()]:
                     runs.discard(run)
                     run.result()   # raises what the run could not record
-                claimed = self.store.claim(self.adapter.capabilities().provider) if self.adapter is not None else None
+                claimed = self.store.claim(tuple(self.adapters)) if self.adapters else None
                 if claimed is None:
                     await self.wakeup.wait()
                     continue
@@ -107,7 +109,8 @@ class Manager:
         try:
             if snapshot["project_id"] not in self.projects:
                 raise ValueError("Project registration removed")
-            caps = self.adapter.capabilities()
+            adapter = self.adapters[snapshot["provider"]]
+            caps = adapter.capabilities()
             assert_auth_environment(caps.provider)
             project = self.projects[snapshot["project_id"]]
             if (not caps.available or snapshot["provider"] != caps.provider
@@ -131,7 +134,7 @@ class Manager:
                      task_id[:8], snapshot["provider"], snapshot["execution_profile"], snapshot["project_id"],
                      (snapshot.get("conversation_id") or "-")[:8], bool(snapshot["provider_session_id"]), _words(instruction))
             log.debug("task %s instruction=%r", task_id[:8], _preview(instruction, 160))
-            iterator = self.adapter.run(command)
+            iterator = adapter.run(command)
             async for event in iterator:
                 if event.kind == "started":
                     log.info("task %s session %s", task_id[:8], (event.provider_session_id or "")[:36])
@@ -164,7 +167,7 @@ class Manager:
                 # An early cancellation can precede adapter registration. Deliver it
                 # again after started, when the fixture can confirm execution stop.
                 if event.kind == "started" and self.store.get(task_id)["state"] == "cancelling":
-                    await self.adapter.cancel(attempt_id)
+                    await self.cancel(attempt_id)
                 if event.kind in TERMINAL:
                     terminal = True
                     break
@@ -181,7 +184,7 @@ class Manager:
             # The local log may name the failure class; the phone-facing result stays generic.
             log.warning("task %s worker failure: %s", task_id[:8], failure.__class__.__name__)
             with suppress(Exception):
-                await self.adapter.cancel(attempt_id)
+                await self.cancel(attempt_id)
             # Never expose exceptions containing prompts, credentials, or host paths.
             self.store.adapter_event(task_id, attempt_id, "interrupted", result(
                 "This task stopped without saying whether it finished.", "worker_lost",

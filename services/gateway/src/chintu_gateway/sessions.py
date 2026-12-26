@@ -5,6 +5,7 @@ original file is only ever read here, never written. Session files can be large,
 up to `MAX_BYTES` and parsed for its first `MAX_LINES` lines.
 """
 
+import fcntl
 import json
 import os
 import re
@@ -188,12 +189,11 @@ def list_sessions(home, folder, unavailable, limit=LIMIT):
 
 
 def availability(capabilities):
-    """`provider -> reason or None` for the gateway's one enabled runtime."""
-    enabled = capabilities.provider if capabilities is not None and capabilities.available else None
-    codex = CODEX_OFF
-    if enabled == "codex":
-        codex = None if capabilities.fork else CODEX_NO_FORK
-    return {"claude-agent": None if enabled == "claude-agent" else CLAUDE_OFF, "codex": codex}
+    """`provider -> reason or None` for the agents this computer runs."""
+    enabled = {found.provider: found for found in capabilities if found.available}
+    codex = enabled.get("codex")
+    return {"claude-agent": None if "claude-agent" in enabled else CLAUDE_OFF,
+            "codex": CODEX_OFF if codex is None else None if codex.fork else CODEX_NO_FORK}
 
 
 def claude_session_file(home, folder, session_id):
@@ -233,6 +233,30 @@ def codex_session_file(home, session_id, max_files=MAX_FILES):
             if seen >= max_files * 10:
                 return None
     return None
+
+
+def codex_locked(home, session_id):
+    """Whether Codex's background service has the session open. It holds a lock on each open session, for a while
+    also after its terminal has ended, and refuses every other writer until then."""
+    if not SESSION_ID.match(session_id):
+        return False
+    try:
+        with open(Path(home) / ".codex" / "thread-writer-locks" / (session_id + ".lock"), "rb") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)   # let go again when the file closes
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def codex_session_folder(home, session_id):
+    """The folder a saved Codex session belongs to, or None if it is not saved."""
+    path = codex_session_file(home, session_id) if SESSION_ID.match(session_id) else None
+    record = _record((_lines(path) or [b""])[0]) if path else None
+    payload = record.get("payload") if record and record.get("type") == "session_meta" else None
+    folder = payload.get("cwd") if isinstance(payload, dict) and payload.get("id") == session_id else None
+    return folder if isinstance(folder, str) else None
 
 
 def session_saved(home, provider, folder, session_id):

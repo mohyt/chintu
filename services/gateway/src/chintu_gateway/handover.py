@@ -32,14 +32,20 @@ def started(pid, table):
     return next((row[2] for row in table if row[0] == pid), None)
 
 
+def background_service(pid, table):
+    """Whether `pid` is Codex's shared service. It runs a terminal's commands and outlives that terminal."""
+    return any(row[0] == pid and "app-server" in row[3].split() for row in table)
+
+
 def in_use(session_id, pid, start, table, own=None):
     """Whether a terminal still holds the session: the process that handed it over, or a later `--resume` of it.
 
     The gateway's own agent also runs `--resume`, as its child, and does not count. An unreadable process
-    list counts as in use: refusing a turn is recoverable, a damaged transcript is not.
+    list counts as in use: refusing a turn is recoverable, a damaged transcript is not. `pid` is None for a
+    session nobody handed over; then only a program that names it counts, and an unreadable list does not.
     """
     if table is None:
-        return True
+        return pid is not None
     if pid is not None and started(pid, table) == start:
         return True
     own = os.getpid() if own is None else own
@@ -49,5 +55,10 @@ def in_use(session_id, pid, start, table, own=None):
                 and os.path.basename(words[0]) in ("claude", "node"):
             return True
         if parent != own and f"--resume={session_id}" in words:
+            return True
+        # Codex's terminal is `codex resume <id>`; the gateway's own runs are `codex exec … resume <id>`, and Codex
+        # starts them through a launcher, so they are not always its direct children.
+        if parent != own and session_id in words and "resume" in words and "exec" not in words \
+                and any(os.path.basename(word) == "codex" for word in words[:2]):
             return True
     return False

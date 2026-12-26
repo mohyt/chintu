@@ -1,13 +1,16 @@
 """/chintu-control: a terminal hands its session over, and the phone waits until that terminal has ended."""
 
+import fcntl
 import json
 import os
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 import isolated  # noqa: F401 - never the owner's own vault
 from chintu_gateway import handover
-from chintu_gateway.sessions import encode_folder
+from chintu_gateway.sessions import codex_locked, codex_session_folder, encode_folder
 
 from test_conversation_sessions import SAVED, AgentLikeAdapter, Harness, uid
 
@@ -27,10 +30,35 @@ class InUseTests(unittest.TestCase):
         self.assertFalse(self.used((31, 1, THEN, f"grep --resume {SAVED}")))
         self.assertFalse(self.used((31, 9, THEN, f"claude --resume {SAVED}")), "the gateway's own agent")
         self.assertTrue(handover.in_use(SAVED, 30, THEN, None))
+        self.assertFalse(handover.in_use(SAVED, None, None, None), "nobody handed it over")
+        self.assertTrue(handover.in_use(SAVED, None, None, [(31, 1, THEN, f"claude --resume {SAVED}")], 9))
+        self.assertTrue(handover.background_service(5, [(5, 1, THEN, "/x/codex app-server --listen unix://")]))
+        self.assertTrue(self.used((31, 1, THEN, f"node /usr/bin/codex resume {SAVED}")))
+        self.assertFalse(self.used((31, 1, THEN, f"/opt/codex exec --json resume {SAVED} -")), "a run the gateway started")
 
     def test_the_real_process_list_is_read(self):
         table = handover.process_table()
         self.assertIsNotNone(handover.started(os.getpid(), table))
+
+
+class CodexFolderTests(unittest.TestCase):
+    def test_the_folder_comes_from_the_saved_session(self):
+        with tempfile.TemporaryDirectory() as home:
+            day = Path(home) / ".codex/sessions/2026/12/26"
+            day.mkdir(parents=True)
+            (day / f"rollout-2026-12-26T10-00-00-{SAVED}.jsonl").write_text(json.dumps(
+                {"type": "session_meta", "payload": {"id": SAVED, "cwd": "/srv/app"}}) + "\n")
+            self.assertEqual(codex_session_folder(home, SAVED), "/srv/app")
+            self.assertIsNone(codex_session_folder(home, SAVED.replace("a", "b")))
+            self.assertIsNone(codex_session_folder(home, "../x"))
+            lock = Path(home) / ".codex/thread-writer-locks" / (SAVED + ".lock")
+            self.assertFalse(codex_locked(home, SAVED))
+            lock.parent.mkdir()
+            with open(lock, "wb") as service:
+                self.assertFalse(codex_locked(home, SAVED))
+                fcntl.flock(service, fcntl.LOCK_EX)
+                self.assertTrue(codex_locked(home, SAVED))
+            self.assertFalse(codex_locked(home, SAVED))
 
 
 class HandoverTests(Harness):
