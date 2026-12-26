@@ -29,7 +29,7 @@ def _words(text):
 
 
 class Manager:
-    """Single serialized worker with conservative real-runtime recovery quarantine."""
+    """Runs what the store lets it claim, with conservative real-runtime recovery quarantine."""
 
     def __init__(self, store, contract, adapter, projects, notes_folder=None):
         self.store, self.contract, self.adapter, self.projects = store, contract, adapter, projects
@@ -76,21 +76,28 @@ class Manager:
             await self.adapter.cancel(attempt_id)
 
     async def _schedule(self):
+        """Start every task the store allows now, then wait for new work or for a run to end."""
+        runs = set()
         try:
             while True:
                 self.wakeup.clear()
-                if self.adapter is None:
-                    await self.wakeup.wait()
-                    continue
-                claimed = self.store.claim(self.adapter.capabilities().provider)
+                for run in [run for run in runs if run.done()]:
+                    runs.discard(run)
+                    run.result()   # raises what the run could not record
+                claimed = self.store.claim(self.adapter.capabilities().provider) if self.adapter is not None else None
                 if claimed is None:
                     await self.wakeup.wait()
                     continue
-                snapshot, instruction = claimed
-                await self._execute(snapshot, instruction)
+                run = asyncio.create_task(self._execute(*claimed))
+                runs.add(run)
+                run.add_done_callback(lambda _: self.wakeup.set())
         except sqlite3.Error:
             # Fail closed on worker storage loss. Operator restart reconciles active work.
             self.faulted = True
+        finally:
+            for run in runs:
+                run.cancel()
+            await asyncio.gather(*runs, return_exceptions=True)
 
     async def _execute(self, snapshot, instruction):
         task_id, attempt_id = snapshot["task_id"], snapshot["attempt_id"]

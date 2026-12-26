@@ -75,6 +75,7 @@ class Store:
         self.session_saved = None
         # `(session_id, pid, started) -> bool`: whether a terminal still holds a handed-over session.
         self.session_in_use = None
+        self.card_runs = 1   # board cards that may run at once; set by the board
         self._local = threading.local()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # umask must also protect WAL/SHM and worker-lock files at runtime.
@@ -458,9 +459,11 @@ class Store:
         self._local.events = True
         db.execute("UPDATE tasks SET snapshot=?,state=? WHERE task_id=?",
                    (encode(snapshot), snapshot["state"], snapshot["task_id"]))
-        # A read-only task changed nothing, so there is nothing to check before the next one.
+        # A read-only task changed nothing, and a card writes only in its own copy, so neither leaves anything
+        # to check in the workspace before the next task.
         if (snapshot["state"] == "interrupted" and snapshot["provider"] != "scripted"
-                and snapshot["execution_profile"] != "inspect"):
+                and snapshot["execution_profile"] != "inspect" and db.execute(
+                    "SELECT 1 FROM tasks WHERE task_id=? AND client_id=?", (snapshot["task_id"], BOARD_CLIENT)).fetchone() is None):
             self._block(db, snapshot)
 
     def _workspace(self, db, task_id, project_id):
@@ -878,10 +881,13 @@ class Store:
 
     def claim(self, provider=None):
         with self.transaction() as db:
-            # V1 globally serializes execution, also preventing workspace collisions.
-            if db.execute("SELECT 1 FROM tasks WHERE state IN ('running','cancelling','waiting_for_input') LIMIT 1").fetchone():
-                return None
-            rows = db.execute("SELECT task_id,instruction,project_id,snapshot FROM tasks WHERE state='queued' ORDER BY rowid").fetchall()
+            # The phone's tasks run one at a time, which prevents workspace collisions. Beside them run up to
+            # `card_runs` board cards: those only read, or write in a folder of their own.
+            running = [row["client_id"] == BOARD_CLIENT for row in db.execute(
+                "SELECT client_id FROM tasks WHERE state IN ('running','cancelling','waiting_for_input')")]
+            free = {True: running.count(True) < self.card_runs, False: not running.count(False)}
+            rows = [row for row in db.execute("SELECT task_id,instruction,project_id,snapshot,client_id FROM tasks "
+                                              "WHERE state='queued' ORDER BY rowid") if free[row["client_id"] == BOARD_CLIENT]]
             row = None
             for candidate in rows:
                 snapshot = json.loads(candidate["snapshot"])

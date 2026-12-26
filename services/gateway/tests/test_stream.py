@@ -34,6 +34,17 @@ def frames(body):
     return parsed
 
 
+class EventHubTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_commit_during_the_work_is_not_missed(self):
+        hub = EventHub()
+        hub.bind(asyncio.get_running_loop())
+        mark = hub.mark()
+        hub.notify()
+        await asyncio.wait_for(hub.wait(30, mark), 1)
+        with self.assertRaises(asyncio.TimeoutError):
+            await asyncio.wait_for(hub.wait(30, hub.mark()), .05)
+
+
 class EventStreamTests(unittest.TestCase):
     def start(self, **overrides):
         self.temp = tempfile.TemporaryDirectory()
