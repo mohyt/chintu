@@ -19,6 +19,8 @@ from pathlib import Path
 
 from . import local
 
+# The variable that moves an agent's settings folder.
+PROFILES = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
 SESSION_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 SKILL = """---
 name: chintu-control
@@ -75,22 +77,22 @@ def processes():
     return {int(row[0]): (int(row[1]), os.path.basename(row[2])) for row in rows if len(row) == 3}
 
 
-def claude_ancestor(pid, table):
-    """The Claude Code process `pid` runs under, or None."""
+def agent_ancestor(pid, table, program="claude"):
+    """The agent's terminal program that `pid` runs under, or None."""
     for _ in range(32):
         if pid not in table:
             return None
         parent, name = table[pid]
-        if name == "claude":
+        if name == program:
             return pid
         pid = parent
     return None
 
 
-def other_profile(environ, home):
-    """The Claude folder this terminal uses when it is not the one Chintu's agent uses."""
-    value = environ.get("CLAUDE_CONFIG_DIR")
-    return value if value and Path(value).expanduser().resolve() != (Path(home) / ".claude").resolve() else None
+def other_profile(environ, home, program="claude"):
+    """The agent's settings folder this terminal uses when it is not the one Chintu's agent uses."""
+    value = environ.get(PROFILES[program])
+    return value if value and Path(value).expanduser().resolve() != (Path(home) / ("." + program)).resolve() else None
 
 
 def _message(error):
@@ -105,21 +107,24 @@ def run(client, environ=None, table=None, pid=None, home=None, out=print, err=No
     """Exit code 0 when the session was handed over."""
     environ = os.environ if environ is None else environ
     err = err or (lambda line: print(line, file=sys.stderr))
-    session = environ.get("CLAUDE_CODE_SESSION_ID", "")
+    codex = "CLAUDE_CODE_SESSION_ID" not in environ and "CODEX_THREAD_ID" in environ
+    name, program = ("Codex", "codex") if codex else ("Claude Code", "claude")
+    session = environ.get("CODEX_THREAD_ID" if codex else "CLAUDE_CODE_SESSION_ID", "")
     if not SESSION_ID.fullmatch(session):
-        err("chintu-desktop: type /chintu-control inside a Claude Code session; there is none here.")
+        err("chintu-desktop: type /chintu-control inside a Claude Code session, or !chintu-desktop control inside "
+            "Codex; there is no session here.")
         return 1
-    other = other_profile(environ, home or Path.home())
+    other = other_profile(environ, home or Path.home(), program)
     if other:
-        err("chintu-desktop: this session belongs to another Claude profile (%s). Chintu's agent uses ~/.claude, "
-            "so it can continue only sessions started there." % other)
+        err("chintu-desktop: this session belongs to another %s profile (%s). Chintu's agent uses ~/.%s, "
+            "so it can continue only sessions started there." % (name, other, program))
         return 1
-    owner = claude_ancestor(os.getpid() if pid is None else pid, processes() if table is None else table)
+    owner = agent_ancestor(os.getpid() if pid is None else pid, processes() if table is None else table, program)
     if owner is None:
-        err("chintu-desktop: could not find the Claude Code process of this session.")
+        err("chintu-desktop: could not find the %s process of this session." % name)
         return 1
     try:
-        value = client.post_json("/local/handover/%s?pid=%d" % (session, owner))
+        value = client.post_json("/local/handover/%s?pid=%d%s" % (session, owner, "&provider=codex" if codex else ""))
     except local.HttpError as error:
         err("chintu-desktop: %s" % _message(error))
         return 1
@@ -127,10 +132,17 @@ def run(client, environ=None, table=None, pid=None, home=None, out=print, err=No
         err("chintu-desktop: %s" % error)
         return 1
     out("Ready for your phone. Now type /exit here: Chintu waits until this session is closed.")
-    out("On the phone: New chat, folder \"%s\" in %s, then Continue a saved session." % (
-        value.get("working_directory") or "workspace root", value.get("project_id")))
-    out("To take it back later: claude --resume %s" % session)
+    if codex:
+        out("Codex's background service may keep the session for a while after /exit, and until then the phone says it is "
+            "still open. Codex started with --no-daemon lets go at once.")
+    out("On the phone: New chat, %sfolder \"%s\" in %s, then Continue a saved session." % (
+        "agent Codex, " if codex else "", value.get("working_directory") or "workspace root", value.get("project_id")))
+    out("To take it back later: %s %s" % ("codex resume" if codex else "claude --resume", session))
     return 0
+
+
+def is_codex(chat):
+    return chat.get("provider") == "codex"
 
 
 def chat_lines(chats, now=None):
@@ -141,7 +153,7 @@ def chat_lines(chats, now=None):
         when = datetime.fromisoformat(chat["updated_at"].replace("Z", "+00:00")).astimezone(now.tzinfo)
         day = "today" if when.date() == now.date() else when.strftime("%d %b")
         lines.append("%3d. %-6s %s  %s  (%s)%s" % (number, day, when.strftime("%H:%M"), plain(chat["title"]) or "Untitled",
-                                                  plain(chat["path"]), "  still working" if chat["state"] == "working" else ""))
+                                                  plain(chat["path"]), ("  Codex" if is_codex(chat) else "") + ("  still working" if chat["state"] == "working" else "")))
     return lines
 
 
@@ -178,7 +190,7 @@ def resume(client, words="", copy=False, in_claude=False, environ=None, home=Non
     try:
         chats = client.get_json("/local/conversations")["conversations"]
         if not chats:
-            out("No Chintu chats to open yet. Only Claude Code chats that have had a reply are listed.")
+            out("No Chintu chats to open yet. A chat is listed once it has had a reply.")
             return failed
         if not words.strip():
             for line in chat_lines(chats):
@@ -198,9 +210,10 @@ def resume(client, words="", copy=False, in_claude=False, environ=None, home=Non
         if launch is None:
             if not (sys.stdin.isatty() and sys.stdout.isatty()):
                 raise ValueError("open a chat from a terminal; Claude Code needs one")
-            if shutil.which("claude") is None:
-                raise ValueError("the claude command is not on your PATH")
-            launch = start_claude
+            program = "codex" if is_codex(chat) else "claude"
+            if shutil.which(program) is None:
+                raise ValueError("the %s command is not on your PATH" % program)
+            launch = start_agent
         folder, session = chat["path"], chat["session_id"]
         if not copy:
             # exec keeps the process number, so the gateway sees when Claude Code itself has ended.
@@ -208,7 +221,9 @@ def resume(client, words="", copy=False, in_claude=False, environ=None, home=Non
             folder, session = value["path"], value["session_id"]
         out("Opening \"%s\" in %s. %s" % (plain(chat["title"]), plain(folder), "This is a copy; the phone's chat stays as it is." if copy
                                         else "Your phone can use this chat again after /exit."))
-        launch(folder, ["claude", "--resume", session] + (["--fork-session"] if copy else []))
+        # Without its background service, Codex lets go of the session as soon as the terminal ends.
+        launch(folder, ["codex", "--no-daemon", "fork" if copy else "resume", session] if is_codex(chat) else
+               ["claude", "--resume", session] + (["--fork-session"] if copy else []))
         return 0
     except (EOFError, KeyboardInterrupt):
         return 1
@@ -223,11 +238,11 @@ def _resume_path(chat, pid):
 
 def _resume_in_claude(client, chat, words, environ, home, out, table, pid, cwd):
     here = os.path.realpath(cwd or os.getcwd())
-    if other_profile(environ, home or Path.home()) or here != os.path.realpath(chat["path"]):
-        out("\"%s\" belongs to another folder or Claude profile, so it can't open in this session." % plain(chat["title"]))
+    if is_codex(chat) or other_profile(environ, home or Path.home()) or here != os.path.realpath(chat["path"]):
+        out("\"%s\" belongs to another folder, profile or agent, so it can't open in this session." % plain(chat["title"]))
         out("Type /exit, then run: chintu-desktop resume %s" % shlex.quote(words))
         return 0
-    owner = claude_ancestor(os.getpid() if pid is None else pid, processes() if table is None else table)
+    owner = agent_ancestor(os.getpid() if pid is None else pid, processes() if table is None else table)
     if owner is None:
         raise ValueError("could not find the Claude Code process of this session")
     value = client.post_json(_resume_path(chat, owner))
@@ -236,9 +251,9 @@ def _resume_in_claude(client, chat, words, environ, home, out, table, pid, cwd):
     return 0
 
 
-def start_claude(folder, arguments):
-    """Become Claude Code in `folder`, with the profile Chintu's agent uses (~/.claude)."""
+def start_agent(folder, arguments):
+    """Become the agent's terminal program in `folder`, with the profile Chintu's agent uses (~/.claude or ~/.codex)."""
     os.chdir(folder)
-    environ = {key: value for key, value in os.environ.items() if key != "CLAUDE_CONFIG_DIR"}
+    environ = {key: value for key, value in os.environ.items() if key not in PROFILES.values()}
     sys.stdout.flush()
     os.execvpe(arguments[0], arguments, {**environ, "PWD": str(folder)})

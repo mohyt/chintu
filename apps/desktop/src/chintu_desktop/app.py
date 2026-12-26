@@ -717,6 +717,11 @@ def build_parser():
     resume.add_argument("--copy", action="store_true", help="open a copy, so the phone can go on with its own chat")
     resume.add_argument("--in-claude", action="store_true", help=argparse.SUPPRESS)
     _shared_options(resume, {})
+    codex = commands.add_parser("codex", help="let Chintu use Codex beside Claude, after checking on this computer "
+                                              "that Codex keeps to its limits")
+    codex.add_argument("action", choices=("on", "off", "status"))
+    codex.add_argument("--models", default="", help="models a chat may choose, separated by commas, the default first")
+    _shared_options(codex, {})
     switch = commands.add_parser("full-access", help="allow or forbid Full access (the desktop profile) on this "
                                                      "computer, or print whether it is allowed")
     switch.add_argument("action", choices=("on", "off", "status"))
@@ -929,6 +934,10 @@ def main(argv=None):
                 return 1
             return 0
         return control.run(local.LocalClient(args.layout, args.port, timeout=10))
+    if command == "codex":
+        done = subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), "codex", args.action,
+                               "--models", args.models])
+        return done.returncode
     if command == "resume":
         from . import control
         return control.resume(local.LocalClient(args.layout, args.port, timeout=10), " ".join(args.chat),

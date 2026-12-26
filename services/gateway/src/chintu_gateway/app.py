@@ -135,7 +135,44 @@ class BodyLimit:
         return await self.app(scope, bounded_receive, send)
 
 
-def create_app(settings: Settings, adapter=None, systems_discovery=None):
+# Agents with a terminal program of their own: its name, and where it keeps a session's folder.
+TERMINALS = {"claude-agent": ("Claude Code", saved_sessions.claude_session_folder),
+             "codex": ("Codex", saved_sessions.codex_session_folder)}
+
+
+def check_agent(adapter, login_method, evidence, settings, contract):
+    """Refuse an agent whose configuration, sign-in or measured limits are not in order."""
+    caps = adapter.capabilities()
+    contract.validate("ProviderCapabilities", {**asdict(caps), "execution_profiles": list(caps.execution_profiles),
+                                              "models": list(caps.models)})
+    if caps.provider == "claude-agent":
+        # The SDK provider is enabled by explicit configuration; it carries no CLI protocol evidence.
+        assert_auth_environment(caps.provider)
+        if not caps.available or not settings.projects:
+            raise ValueError("The claude-agent runtime must be available with at least one registered workspace")
+        for config in settings.projects.values():
+            if not Path(config["path"]).is_absolute() or not Path(config["path"]).is_dir():
+                raise ValueError("A real provider requires existing, absolute registered workspace directories")
+    elif caps.provider != "scripted":
+        assert_auth_environment(caps.provider)
+        if (caps.provider not in {"claude", "codex"} or not caps.available or evidence is None
+                or getattr(adapter, "evidence", None) != evidence
+                or login_method not in {"subscription", "api_key"}
+                or not evidence.auth_verified or not evidence.protocol_verified
+                or not evidence.confinement_verified or not evidence.cancellation_verified
+                or not evidence.record.strip()):
+            raise ValueError("Explicit account method and reviewed, available runtime evidence are required")
+        record = Path(evidence.record)
+        if not record.is_file() or record.stat().st_size > 65536 or not record.read_bytes().strip():
+            raise ValueError("Runtime evidence must reference an existing, nonempty local review record")
+        for config in settings.projects.values():
+            if not Path(config["path"]).is_absolute() or not Path(config["path"]).is_dir():
+                raise ValueError("A real provider requires existing, absolute registered workspace directories")
+        if not settings.projects:
+            raise ValueError("A real provider requires at least one registered workspace")
+
+
+def create_app(settings: Settings, adapter=None, systems_discovery=None, others=()):
     # Protect SQLite side files. Ubuntu runs one private owner process.
     os.umask(0o077)
     contract = Contract(settings.contract_path)
@@ -144,48 +181,26 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         projects.append(contract.validate("Project", {"project_id": project_id,
             "display_name": config["display_name"], "execution_profiles": config["execution_profiles"]}))
     contract.validate("Projects", {"projects": projects})
-    if adapter is not None:
-        caps = adapter.capabilities()
-        contract.validate("ProviderCapabilities", {**asdict(caps), "execution_profiles": list(caps.execution_profiles),
-                                                  "models": list(caps.models)})
-        if caps.provider == "claude-agent":
-            # The SDK provider is enabled by explicit configuration; it carries no CLI protocol evidence.
-            assert_auth_environment(caps.provider)
-            if not caps.available or not settings.projects:
-                raise ValueError("The claude-agent runtime must be available with at least one registered workspace")
-            for config in settings.projects.values():
-                if not Path(config["path"]).is_absolute() or not Path(config["path"]).is_dir():
-                    raise ValueError("A real provider requires existing, absolute registered workspace directories")
-        elif caps.provider != "scripted":
-            assert_auth_environment(caps.provider)
-            evidence = settings.runtime_evidence
-            if (caps.provider not in {"claude", "codex"} or not caps.available or evidence is None
-                    or getattr(adapter, "evidence", None) != evidence
-                    or settings.login_method not in {"subscription", "api_key"}
-                    or not evidence.auth_verified or not evidence.protocol_verified
-                    or not evidence.confinement_verified or not evidence.cancellation_verified
-                    or not evidence.record.strip()):
-                raise ValueError("Explicit account method and reviewed, available runtime evidence are required")
-            record = Path(evidence.record)
-            if not record.is_file() or record.stat().st_size > 65536 or not record.read_bytes().strip():
-                raise ValueError("Runtime evidence must reference an existing, nonempty local review record")
-            for config in settings.projects.values():
-                if not Path(config["path"]).is_absolute() or not Path(config["path"]).is_dir():
-                    raise ValueError("A real provider requires existing, absolute registered workspace directories")
-            if not settings.projects:
-                raise ValueError("A real provider requires at least one registered workspace")
+    # Every agent this computer may run: the main one first, then the others the owner turned on.
+    adapters = {}
+    for one, login_method, evidence in ([(adapter, settings.login_method, settings.runtime_evidence)] if adapter is not None else []) + list(others):
+        check_agent(one, login_method, evidence, settings, contract)
+        if one.capabilities().provider in adapters:
+            raise ValueError("An agent may be registered once")
+        adapters[one.capabilities().provider] = one
     store = Store(settings.database, settings.queue_limit,
                   project_paths={key: value["path"] for key, value in settings.projects.items()},
                   token_ttl_days=settings.token_ttl_days)
     owner_home = Path(os.path.realpath(settings.home or Path.home()))
     store.session_saved = lambda provider, folder, session_id: saved_sessions.session_saved(
         owner_home, provider, folder, session_id)
-    store.session_in_use = lambda session_id, pid, started: handover.in_use(session_id, pid, started, handover.process_table())
+    store.session_in_use = lambda session_id, pid, started: saved_sessions.codex_locked(owner_home, session_id) or \
+        handover.in_use(session_id, pid, started, handover.process_table())
     local_secret = write_local_secret(settings)
     hub, streams = EventHub(), StreamRegistry()
     store.listeners.append(hub.notify)
     pair_limiter = RateLimiter()
-    manager = Manager(store, contract, adapter, settings.projects)
+    manager = Manager(store, contract, adapters, settings.projects)
     discovery = systems_discovery if systems_discovery is not None else TailscaleDiscovery()
     board = boards.Board(store, settings.board) if settings.board.enabled else None
     board_hub = EventHub()
@@ -193,6 +208,12 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         board.wakeup = board_hub
         store.listeners.append(board_hub.notify)   # a task event may end a card's run
         settings.board.sink.target = board.from_agent
+
+    def capability_of(provider=None):
+        """What one agent can do; the main one's without a name. An agent that is not here can do nothing."""
+        found = adapters.get(provider, adapter if provider is None else None)
+        return found.capabilities() if found is not None else AdapterCapabilities(
+            provider or "scripted", False, (), False, False, False, False, False, "Provider is not enabled.")
 
     def board_project(profile):
         """Where a card runs: the configured project, else the first registered one allowing the profile."""
@@ -216,13 +237,13 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
 
     repositories_at = {}
 
-    def board_start(key, profile, prompt, title, project=None):
+    def board_start(key, profile, prompt, title, project=None, provider=None):
         """Run a card as an ordinary task, owned by the board; the key makes a resubmission a replay."""
         project = project or board_project(profile)
         if adapter is None or project is None:
             raise unavailable()
         value = contract.request("SubmitTask", {
-            "submission_key": key, "project_id": project, "provider": adapter.capabilities().provider,
+            "submission_key": key, "project_id": project, "provider": provider or adapter.capabilities().provider,
             "instruction": prompt, "execution_profile": profile, "title": " ".join(title.split())[:120]})
         snapshot, _ = store.submit(boards.BOARD_CLIENT, value, validate_capability)
         manager.wakeup.set()
@@ -232,7 +253,8 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         board.start_task, board.can_run = board_start, board_can_run
         manager.prepare = board.prepare_run
         board.repositories = board_repositories
-        board.models = lambda: adapter.capabilities().models if adapter is not None else ()
+        board.agents = lambda: [(name, caps.models) for name, caps in ((n, a.capabilities()) for n, a in adapters.items())
+                                if caps.available and set(boards.CODE_STAGES.values()) <= set(caps.execution_profiles)]
 
     @asynccontextmanager
     async def lifespan(app):
@@ -318,26 +340,23 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
             raise ApiError(422, "invalid_request", "Invalid numeric query parameter.") from None
 
     def providers():
-        available = asdict(adapter.capabilities()) if adapter is not None else None
-        if available is not None:
-            available["execution_profiles"] = list(available["execution_profiles"])
-            available["models"] = list(available["models"])
-        return [{"provider": name, "available": False, "execution_profiles": [],
+        found = {name: asdict(one.capabilities()) for name, one in adapters.items()}
+        for value in found.values():
+            value.update(execution_profiles=list(value["execution_profiles"]), models=list(value["models"]))
+        return [found.get(name) or {"provider": name, "available": False, "execution_profiles": [],
                  "continuation": False, "cancellation": False, "approvals": False,
                  "active_steering": False, "session_recovery": False,
                  "reason": "Provider is not enabled in this phase.", "models": [], "fork": False}
-                if available is None or name != available["provider"] else available
-                for name in ("claude", "codex", "claude-agent", "scripted")]
+                # The main agent first: a phone without a remembered choice takes the first one that is available.
+                for name in dict.fromkeys((*adapters, "claude", "codex", "claude-agent", "scripted"))]
 
     def validate_capability(value):
         if manager.faulted:
             raise ApiError(503, "storage_unavailable", "Worker storage needs operator recovery.", retryable=True)
         if value["project_id"] not in settings.projects:
             raise ApiError(404, "not_found", "Registered project not found.")
-        if adapter is None:
-            raise unavailable()
-        capability = adapter.capabilities()
-        if (not capability.available or value["provider"] != capability.provider
+        capability = capability_of(value["provider"])
+        if (not capability.available
                 or value["execution_profile"] not in capability.execution_profiles
                 or value["execution_profile"] not in settings.projects[value["project_id"]]["execution_profiles"]):
             raise unavailable()
@@ -431,20 +450,25 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
 
     @app.post("/local/handover/{session_id}", include_in_schema=False)
     async def local_handover(request: Request, session_id: str):
-        # `/chintu-control` in a terminal: the phone may continue this Claude Code session once `pid` ends.
+        # `/chintu-control` in a terminal: the phone may continue this session once `pid` ends.
         if not local_only(request):
             raise refuse_local()
         pid = integer(request.query_params.get("pid", ""), 2, 2 ** 31)
-        capability = adapter.capabilities() if adapter is not None else None
-        if capability is None or not capability.available or capability.provider != "claude-agent":
-            raise ApiError(409, "invalid_state", "Claude Code isn't enabled for Chintu on this computer.")
+        provider = request.query_params.get("provider", "claude-agent")
+        if provider not in TERMINALS:
+            raise ApiError(422, "invalid_request", "Unknown agent.")
+        name, folder_of = TERMINALS[provider]
+        if not capability_of(provider).available:
+            raise ApiError(409, "invalid_state", "%s isn't enabled for Chintu on this computer." % name)
         table = await asyncio.to_thread(handover.process_table)
         begun = handover.started(pid, table or [])
         if begun is None:
             raise ApiError(422, "invalid_request", "That terminal session is not running.")
-        folder = await asyncio.to_thread(saved_sessions.claude_session_folder, owner_home, session_id)
+        if handover.background_service(pid, table):
+            pid, begun = 0, "service"   # it outlives the terminal; Codex's own lock tells when the session is free
+        folder = await asyncio.to_thread(folder_of, owner_home, session_id)
         if folder is None:
-            raise ApiError(404, "not_found", "Claude Code has not saved this session yet. Send it a message first.")
+            raise ApiError(404, "not_found", "%s has not saved this session yet. Send it a message first." % name)
         folder = os.path.realpath(folder)
         found = [(name, root) for name, root in store.project_paths.items()
                  if not root.startswith("project:") and workspaces.inside(root, folder)]
@@ -461,7 +485,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         # `chintu-desktop resume`: the chats a terminal on this computer can open.
         if not local_only(request):
             raise refuse_local()
-        return {"conversations": store.resumable("claude-agent")}
+        return {"conversations": store.resumable(tuple(TERMINALS))}
 
     @app.post("/local/conversations/{conversation_id}/resume", include_in_schema=False)
     async def local_resume(request: Request, conversation_id: str):
@@ -472,7 +496,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         begun = handover.started(pid, await asyncio.to_thread(handover.process_table) or [])
         if begun is None:
             raise ApiError(422, "invalid_request", "That terminal is not running.")
-        return store.open_in_terminal(identifier(conversation_id), "claude-agent", pid, begun)
+        return store.open_in_terminal(identifier(conversation_id), tuple(TERMINALS), pid, begun)
 
     @app.post("/local/pairing-code", include_in_schema=False)
     async def local_pairing_code(request: Request):
@@ -699,7 +723,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
     async def create_conversation(request: Request):
         value = await body(request, "ConversationCreate")
         validate_capability(value)
-        capability = adapter.capabilities()
+        capability = capability_of(value["provider"])
         if value.get("model") is None and capability.models:
             # The conversation keeps the default of the day it started, whatever the config says later.
             value["model"] = capability.models[0]
@@ -759,7 +783,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         if source["provider"] != value["provider"] or not capability.fork:
             raise ApiError(422, "invalid_request", "That session belongs to an agent this conversation does not use.")
         _, path = workspaces.resolve(registered_root(value["project_id"]), value.get("working_directory", ""))
-        found = saved_sessions.list_sessions(owner_home, path, saved_sessions.availability(capability), limit=200)
+        found = saved_sessions.list_sessions(owner_home, path, saved_sessions.availability([capability]), limit=200)
         for item in found:
             if (item["provider"], item["session_id"]) == (source["provider"], source["session_id"]):
                 if not item["available"]:
@@ -780,15 +804,16 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
     async def list_saved_sessions(request: Request):
         project_id = request.query_params.get("project_id")
         relative, path = workspaces.resolve(registered_root(project_id), request.query_params.get("working_directory", ""))
-        capability = adapter.capabilities() if adapter is not None else None
-        found = saved_sessions.list_sessions(owner_home, path, saved_sessions.availability(capability))
+        found = saved_sessions.list_sessions(owner_home, path, saved_sessions.availability(
+            [one.capabilities() for one in adapters.values()]))
         given = store.handovers(os.path.realpath(path))
         if given:
             table = await asyncio.to_thread(handover.process_table)
             for item in found:
-                held = given.get(item["session_id"]) if item["provider"] == "claude-agent" else None
+                held = given.get(item["session_id"])
                 if held:
-                    item["handover"] = "open" if handover.in_use(item["session_id"], held["pid"], held["started"], table) else "ready"
+                    item["handover"] = "open" if saved_sessions.codex_locked(owner_home, item["session_id"]) or handover.in_use(
+                        item["session_id"], held["pid"], held["started"], table) else "ready"
         return contract.validate("SavedSessions", {"project_id": project_id, "working_directory": relative,
                                                    "sessions": found})
 
@@ -803,15 +828,14 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
     async def tools(request: Request):
         project_id, profile = request.query_params.get("project_id"), request.query_params.get("execution_profile")
         root = registered_root(project_id)
-        if adapter is None:
-            raise unavailable()
-        capability = adapter.capabilities()
+        provider = request.query_params.get("provider")
+        capability, chosen = capability_of(provider), adapters.get(provider, adapter)
         if (not capability.available or profile not in capability.execution_profiles
                 or profile not in settings.projects[project_id]["execution_profiles"]):
             raise unavailable()
         _, path = workspaces.resolve(root, request.query_params.get("working_directory", ""))
-        if hasattr(adapter, "tools"):
-            catalog = await adapter.tools(str(path), profile)
+        if hasattr(chosen, "tools"):
+            catalog = await chosen.tools(str(path), profile)
         else:
             catalog = tool_catalog("static", reason="This agent does not report its tools.")
         return contract.validate("ToolCatalog", {"provider": capability.provider, "project_id": project_id,
@@ -885,8 +909,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         task_id = identifier(task_id)
         value = await body(request, schema)
         # Idempotency lookup must precede current capability and stale-version checks.
-        capability = adapter.capabilities() if adapter is not None else AdapterCapabilities(
-            "scripted", False, (), False, False, False, False, False, "Provider is not enabled.")
+        capability = capability_of(store.provider_of(task_id))
         snapshot, replayed, signal = store.mutate(request.state.client_id, task_id, operation,
                                                  value, capability)
         manager.wakeup.set()
@@ -994,8 +1017,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
 
         False when the cancel was refused (for example, the agent runtime is unavailable), so the task goes on.
         """
-        capability = adapter.capabilities() if adapter is not None else AdapterCapabilities(
-            "scripted", False, (), False, False, False, False, False, "Provider is not enabled.")
+        capability = capability_of(store.provider_of(task_id))
         try:
             _, _, signal = store.mutate(boards.BOARD_CLIENT, task_id, "cancel", {"message_id": str(uuid4())}, capability)
         except Exception as error:

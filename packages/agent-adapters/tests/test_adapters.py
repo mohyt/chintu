@@ -128,6 +128,31 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         fixed = await self.collect(adapter, self.command("x", model="claude-haiku-5-5"))
         self.assertEqual(fixed[-1].payload["error"]["code"], "unsupported_capability")
 
+    async def test_codex_runs_with_explicit_limits_and_no_connected_accounts(self):
+        adapter = self.adapter(CodexAdapter, private_paths=(self.root / "own", self.root / "own" / "inner"), home=self.root, models=("gpt-a", "gpt-b"))
+        self.assertEqual(adapter.capabilities().models, ("gpt-a", "gpt-b"))
+        for profile, access in (("inspect", "read"), ("develop", "write")):
+            events = await self.collect(adapter, self.command("hi", execution_profile=profile, model="gpt-b"))
+            args = json.loads(next(e.payload["text"] for e in events if e.kind == "output"))["argv"]
+            files = next(a for a in args if a.startswith("permissions.chintu.filesystem="))
+            self.assertIn('":workspace_roots"={"."="%s"}' % access, files)
+            for place in ("own", ".ssh", ".codex"):
+                self.assertIn('"%s"="deny"' % (self.root.resolve() / place), files)
+            for nested in ("own/inner", ".codex/auth.json"):   # Codex refuses a closed place inside a closed place
+                self.assertNotIn(nested, files)
+            self.assertEqual(args[args.index("--model") + 1], "gpt-b")
+            self.assertTrue({"permissions.chintu.network.enabled=false", "--disable=apps", "--disable=plugins", "--ignore-user-config"} <= set(args))
+
+    async def test_help_that_arrives_in_pieces_is_read_to_the_end(self):
+        slow = self.root / "slow"
+        slow.write_text('#!/bin/bash\necho first\nsleep .2\necho last\n')
+        slow.chmod(0o700)
+        self.assertEqual(await CodexAdapter(str(slow), evidence=EVIDENCE)._capture_probe("--help"), "first\nlast\n")
+
+    async def test_an_updated_runtime_says_what_to_do(self):
+        adapter = CodexAdapter(str(self.runtime), evidence=replace(EVIDENCE, version="9.9.9"))
+        self.assertIn("chintu-desktop codex on", (await self.collect(adapter, self.command()))[-1].payload["summary"])
+
     async def test_reject_unsupported_profile_before_probe(self):
         adapter = self.adapter()
         events = await self.collect(adapter, self.command(execution_profile="extended"))
