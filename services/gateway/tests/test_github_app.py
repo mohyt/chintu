@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import isolated  # noqa: F401 - never the owner's own vault
 from chintu_gateway import coding, github_setup
-from chintu_gateway.github_app import PERMISSIONS, GitHubApp
+from chintu_gateway.github_app import PERMISSIONS, GhLogin, GitHubApp
 from chintu_gateway.reviews import PreparationError
 
 import test_board
@@ -136,8 +136,31 @@ class SetupTests(Keyed):
                                  app=lambda i, k: GitHubApp(i, k, github or GitHub()), **arguments)
         return code, "\n".join(said), json.loads(path.read_text())["board"]
 
+    def test_gh_is_used_unless_an_app_is_asked_for(self):
+        program = self.root / "gh"
+        program.write_text("#!/bin/sh\necho gho_secret\n")
+        program.chmod(0o700)
+        github = GitHub(**{"GET /user": {"login": "sam"}, "GET /repos/example/app": {"default_branch": "main", "permissions": {"push": True}}})
+        with unittest.mock.patch("shutil.which", return_value=str(program)):
+            code, said, board = self.run_it(login=lambda p: GhLogin(p, github))
+        self.assertEqual((code, board["github"]), (0, {"gh": str(program)}))
+        self.assertIn("as sam", said)
+        login = GhLogin(str(program), github)
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(["git", "-C", str(self.root), "config", "remote.origin.url", "git@github.com:example/app.git"], check=True)
+        self.assertEqual(login.repository(self.root), "example/app")
+        sent = []
+        shop = SimpleNamespace(branch="chintu/0a1b2c3d", start=lambda: "c" * 40, push=lambda *a: sent.append(a))
+        self.assertTrue(login.open_pull("example/app", shop, "x", "y").endswith("/pull/5"))
+        self.assertEqual(sent, [("https://github.com/example/app.git", "gho_secret")])
+        github.answers["GET /repos/example/app"] = {"permissions": {"push": False}}
+        self.assertIsNone(login.repository(self.root), "a repository the owner may only read")
+        program.write_text("#!/bin/sh\nexit 1\n")
+        with self.assertRaisesRegex(PreparationError, "gh auth login"):
+            login.about()
+
     def test_steps_then_on_then_off(self):
-        code, said, board = self.run_it()
+        code, said, board = self.run_it(own_app=True)
         self.assertIn("contents=write&pull_requests=write", said)
         self.assertNotIn("github", board)
         code, said, board = self.run_it(app_id="12", key=str(self.pem))

@@ -268,10 +268,15 @@ def parse_config(value, folder):
     if tokens is not None and (type(tokens) is not int or tokens < 1):
         raise ValueError("board tokens_per_day must be a whole number above 0")
     github = value.get("github")
-    if github is not None and (not isinstance(github, dict) or set(github) != {"app_id"} or not isinstance(github["app_id"], str)
-                               or not re.fullmatch(r"[0-9]{1,20}", github["app_id"])):
-        raise ValueError("board github must be {\"app_id\": \"number\"}; use chintu-desktop github on")
-    pulls = github_app.GitHubApp(github["app_id"], Path(folder) / github_app.KEY) if github else None
+    pulls = None
+    if github is not None:
+        kind, given = next(iter(github.items())) if isinstance(github, dict) and len(github) == 1 else (None, None)
+        if kind == "app_id" and isinstance(given, str) and re.fullmatch(r"[0-9]{1,20}", given):
+            pulls = github_app.GitHubApp(given, Path(folder) / github_app.KEY)
+        elif kind == "gh" and isinstance(given, str) and Path(given).is_absolute():
+            pulls = github_app.GhLogin(given)
+        else:
+            raise ValueError("board github is not valid; use chintu-desktop github on")
     return BoardConfig(enabled=enabled, timezone=zone, project_id=project, parallel=parallel, runs_per_day=runs,
                        tokens_per_day=tokens, pulls=pulls, helpers=helpers.load(folder) if enabled else {},
                        labels_file=Path(folder) / "config" / "labels.json")

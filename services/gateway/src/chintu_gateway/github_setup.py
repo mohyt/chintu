@@ -1,14 +1,17 @@
-"""`chintu-gateway github on|off|status`: let accepted code cards open draft pull requests through the owner's GitHub App."""
+"""`chintu-gateway github on|off|status`: let accepted code cards open draft pull requests.
+
+`on` uses the `gh` sign-in of this computer. `on --app` uses a GitHub App of the owner's own instead."""
 
 import json
 import os
 import secrets
+import shutil
 import tempfile
 from pathlib import Path
 from urllib.parse import urlencode
 
 from .codex_setup import _write
-from .github_app import KEY, PERMISSIONS, GitHubApp
+from .github_app import KEY, PERMISSIONS, GhLogin, GitHubApp
 from .reviews import PreparationError
 
 
@@ -33,20 +36,39 @@ def _store(source, target):
     return Path(temporary)
 
 
-def main(action, config, path, app_id=None, key=None, say=print, app=GitHubApp):
+def main(action, config, path, app_id=None, key=None, own_app=False, say=print, app=GitHubApp, login=GhLogin):
     path = Path(path).resolve()
     value = json.loads(path.read_text())
     board = value.get("board") or {}
     target = config.directory / KEY
     if action == "status":
-        say("Pull requests are on, as GitHub App %s." % board["github"]["app_id"] if board.get("github") else "Pull requests are off.")
+        github = board.get("github") or {}
+        say("Pull requests are off." if not github else "Pull requests are on, with this computer's gh sign-in." if "gh" in github
+            else "Pull requests are on, as GitHub App %s." % github["app_id"])
         return 0
     if action == "off":
         board.pop("github", None)
         if "board" in value:
             _write(path, value)
         target.unlink(missing_ok=True)
-        say("Pull requests are off and the key is removed here. Restart Chintu. To remove the App itself, delete it on GitHub.")
+        say("Pull requests are off. Restart Chintu to apply it. Your gh sign-in is not touched; a GitHub App stays on GitHub until you delete it.")
+        return 0
+    if not (own_app or app_id or key):
+        program = shutil.which("gh")
+        if program is None:
+            say("gh was not found. Install GitHub's `gh`, run `gh auth login`, then run this again.")
+            return 1
+        try:
+            about = login(program).about()
+        except PreparationError as error:
+            say("Nothing was changed. %s" % error)
+            return 1
+        value["board"] = {**board, "github": {"gh": program}}
+        _write(path, value)
+        target.unlink(missing_ok=True)
+        say("Pull requests are on, as %s. Restart Chintu to apply it." % ((about or {}).get("login") or "your GitHub account"))
+        if not board.get("enabled"):
+            say("The board is still off on this computer, so no card can use it yet.")
         return 0
     if not app_id or not key:
         for line in steps():
