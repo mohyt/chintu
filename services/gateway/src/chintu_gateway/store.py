@@ -554,11 +554,7 @@ class Store:
                 session, path, model = conversation["provider_session_id"], conversation["path"], conversation["model"]
                 restart = body.get("restart")
                 if restart is None:
-                    held = self._handover(db, session)
-                    if held is not None and self.session_in_use is not None and self.session_in_use(
-                            session, held["pid"], held["started"]):
-                        raise ApiError(409, "session_in_use", "This session is still open in a terminal. "
-                                       "Exit it there, then send your message again.")
+                    self._refuse_open_session(db, session)
                     reason = self._session_problem(db, conversation)
                     if reason is not None:
                         raise ApiError(409, "session_unavailable", SESSION_REASONS[reason], details={"reason": reason})
@@ -614,6 +610,7 @@ class Store:
                 path = self._workspace(db, task_id, snapshot["project_id"])
                 if not self._within_project(path, snapshot["project_id"]):
                     raise ApiError(409, "invalid_state", "Registered workspace changed after task acceptance.")
+                self._refuse_open_session(db, snapshot["provider_session_id"])
                 self._workspace_check(db, path, client_id)
                 self._queue_check(db)
                 snapshot.update(state="queued", result=None, pending_input=None, attempt_id=None)
@@ -748,6 +745,51 @@ class Store:
         """Let the phone continue this very session, kept under `path`, once process `pid` has ended."""
         with self.transaction() as db:
             db.execute("INSERT OR REPLACE INTO handovers VALUES (?,?,?,?,?)", (session_id, path, pid, started, now()))
+
+    def _held(self, db, session_id):
+        """The handover row of a session a terminal has open now, or None."""
+        held = self._handover(db, session_id)
+        if held is None or self.session_in_use is None or not self.session_in_use(session_id, held["pid"], held["started"]):
+            return None
+        return held
+
+    def _refuse_open_session(self, db, session_id):
+        if self._held(db, session_id) is not None:
+            raise ApiError(409, "session_in_use", "This session is still open in a terminal. "
+                           "Exit it there, then send your message again.")
+
+    def resumable(self, provider, limit=20):
+        """The newest chats of every phone whose own agent session a terminal could open."""
+        with self.connection() as db:
+            rows = db.execute("SELECT * FROM conversations WHERE provider=? AND archived=0 AND fork_pending=0 "
+                              "AND provider_session_id IS NOT NULL ORDER BY updated_at DESC, conversation_id DESC LIMIT ?",
+                              (provider, limit)).fetchall()
+            return [{**{key: row[key] for key in ("conversation_id", "title", "project_id", "path", "updated_at")},
+                     "session_id": row["provider_session_id"], "state": self._conversation_view(db, row)["state"]}
+                    for row in rows]
+
+    def open_in_terminal(self, conversation_id, provider, pid, started):
+        """Give a chat's session to process `pid`; the phone's turns are refused until that process has ended."""
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM conversations WHERE conversation_id=?", (conversation_id,)).fetchone()
+            if row is None or row["archived"] or row["provider"] != provider:
+                raise ApiError(404, "not_found", "Chat not found.")
+            session = row["provider_session_id"]
+            if not session or row["fork_pending"]:
+                raise ApiError(409, "invalid_state", "This chat has no session of its own yet.")
+            # Two chats can share one session, so every unfinished turn on the session counts.
+            if db.execute("SELECT 1 FROM tasks JOIN conversations USING (conversation_id) WHERE provider_session_id=? AND "
+                          "state NOT IN ('succeeded','failed','cancelled','interrupted') LIMIT 1", (session,)).fetchone():
+                raise ApiError(409, "invalid_state", "Chintu is still working in this chat. Wait for its reply, or stop it.")
+            if not Path(row["path"]).is_dir() or (self.session_saved is not None and not self.session_saved(
+                    provider, row["path"], session)):
+                raise ApiError(409, "session_unavailable", "This chat's folder or saved session is gone.")
+            held = self._handover(db, session)
+            if (held is None or (held["pid"], held["started"]) != (pid, started)) and self._held(db, session) is not None:
+                raise ApiError(409, "session_in_use", "This chat is already open in another terminal.")
+            db.execute("INSERT OR REPLACE INTO handovers VALUES (?,?,?,?,?)",
+                       (session, os.path.realpath(row["path"]), pid, started, now()))
+            return {"session_id": session, "path": row["path"], "title": row["title"]}
 
     def handovers(self, path):
         """`session_id -> row` of the sessions handed over in one folder."""

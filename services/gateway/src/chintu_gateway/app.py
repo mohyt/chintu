@@ -456,6 +456,24 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
         relative = os.path.relpath(folder, root)
         return {"session_id": session_id, "project_id": name, "working_directory": "" if relative == "." else relative}
 
+    @app.get("/local/conversations", include_in_schema=False)
+    async def local_conversations(request: Request):
+        # `chintu-desktop resume`: the chats a terminal on this computer can open.
+        if not local_only(request):
+            raise refuse_local()
+        return {"conversations": store.resumable("claude-agent")}
+
+    @app.post("/local/conversations/{conversation_id}/resume", include_in_schema=False)
+    async def local_resume(request: Request, conversation_id: str):
+        # The terminal process `pid` takes a chat's session; the phone waits until it ends (D47).
+        if not local_only(request):
+            raise refuse_local()
+        pid = integer(request.query_params.get("pid", ""), 2, 2 ** 31)
+        begun = handover.started(pid, await asyncio.to_thread(handover.process_table) or [])
+        if begun is None:
+            raise ApiError(422, "invalid_request", "That terminal is not running.")
+        return store.open_in_terminal(identifier(conversation_id), "claude-agent", pid, begun)
+
     @app.post("/local/pairing-code", include_in_schema=False)
     async def local_pairing_code(request: Request):
         # Operator-only: the desktop companion renders this payload as a QR in its own window.

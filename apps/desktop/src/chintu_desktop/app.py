@@ -709,9 +709,14 @@ def build_parser():
     listing.add_argument("--json", action="store_true", help="print the records as JSON")
     _shared_options(listing, {})
     control = commands.add_parser("control", help="hand the Claude Code session this runs in to the phone; "
-                                                   "--install adds the /chintu-control command to Claude Code")
-    control.add_argument("--install", action="store_true", help="write ~/.claude/skills/chintu-control/SKILL.md")
+                                                   "--install adds /chintu-control and /chintu-resume to Claude Code")
+    control.add_argument("--install", action="store_true", help="write the two skills to ~/.claude/skills")
     _shared_options(control, {})
+    resume = commands.add_parser("resume", help="list the phone's chats and open one in this terminal")
+    resume.add_argument("chat", nargs="*", help="its number in the list, or part of its title")
+    resume.add_argument("--copy", action="store_true", help="open a copy, so the phone can go on with its own chat")
+    resume.add_argument("--in-claude", action="store_true", help=argparse.SUPPRESS)
+    _shared_options(resume, {})
     switch = commands.add_parser("full-access", help="allow or forbid Full access (the desktop profile) on this "
                                                      "computer, or print whether it is allowed")
     switch.add_argument("action", choices=("on", "off", "status"))
@@ -916,13 +921,18 @@ def main(argv=None):
         from . import control
         if args.install:
             try:
-                print("Installed %s\nType /chintu-control in a Claude Code session to continue it on the phone."
-                      % control.install(control.own_command()))
+                print("Installed %s\nIn Claude Code, /chintu-control continues a session on the phone and "
+                      "/chintu-resume opens a phone chat."
+                      % " and ".join(map(str, control.install(control.own_command()))))
             except (OSError, ValueError) as error:
                 print("chintu-desktop: %s" % error, file=sys.stderr)
                 return 1
             return 0
         return control.run(local.LocalClient(args.layout, args.port, timeout=10))
+    if command == "resume":
+        from . import control
+        return control.resume(local.LocalClient(args.layout, args.port, timeout=10), " ".join(args.chat),
+                              args.copy, args.in_claude)
     if command == "pairing-code":
         try:
             value = local.LocalClient(args.layout, args.port).post_json("/local/pairing-code")
