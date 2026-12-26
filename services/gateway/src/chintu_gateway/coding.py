@@ -6,6 +6,7 @@ any ``.git``. The coding agent can write only in ``work``, so nothing it leaves 
 then the result is added to it as one new branch. Nothing is pushed, merged or checked out.
 """
 
+import base64
 import os
 import re
 import shutil
@@ -26,10 +27,13 @@ SAFE = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "p
         "-c", "user.name=Chintu", "-c", "user.email=chintu@localhost", "-c", "commit.gpgsign=false")
 
 
-def git(*arguments, cwd=None):
+def git(*arguments, cwd=None, settings=None):
     """Run git without the owner's hooks or prompts. Raises PreparationError, never with git's own output."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_TERMINAL_PROMPT="0", GIT_LFS_SKIP_SMUDGE="1")
+    # Settings that hold a secret go through the environment: other programs can read a command line.
+    for number, (name, value) in enumerate((settings or {}).items()):
+        env.update({"GIT_CONFIG_COUNT": str(number + 1), "GIT_CONFIG_KEY_%d" % number: name, "GIT_CONFIG_VALUE_%d" % number: value})
     try:
         done = subprocess.run(["git", *SAFE, *map(str, arguments)], cwd=cwd, env=env, capture_output=True, text=True,
                               errors="replace", timeout=SECONDS, stdin=subprocess.DEVNULL)
@@ -136,6 +140,17 @@ class Workshop:
         git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", self.repo, "refs/heads/%s:refs/heads/%s" % (self.branch, self.branch),
             cwd=Path(source))
         return self.branch
+
+    def start(self):
+        """The commit of the owner's repository the change starts from."""
+        return self._git("rev-parse", "--verify", "refs/heads/base").strip()
+
+    def push(self, address, token):
+        """Send only this card's branch, without force, with a token no other program sees."""
+        basic = base64.b64encode(("x-access-token:" + token).encode()).decode()
+        git("--git-dir=%s" % self.repo, "-c", "credential.helper=", "push", "--quiet", "--no-verify", address,
+            "refs/heads/%s:refs/heads/%s" % (self.branch, self.branch), cwd=self.folder,
+            settings={"http.https://github.com/.extraHeader": "Authorization: Basic " + basic})
 
 
 def verdict(text):

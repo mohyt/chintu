@@ -62,7 +62,9 @@ A `code` card names one repository and what to change. Two agents work on it in 
 3. **Correct, once.** The first agent corrects, and the reviewer looks again.
 4. **Decide.** The owner sees the answer, the files, the review and the start of the diff, also when the reviewer still objects. Accepting needs an unlocked phone. **Ask for changes** starts again from the same copy.
 
-An accepted change becomes one new branch, `chintu/<card>`, in the owner's repository. The owner's files, index and current branch stay as they are, and nothing is pushed or merged.
+An accepted change becomes one new branch, `chintu/<card>`, in the owner's repository. The owner's files, index and current branch stay as they are, and nothing is merged. Nothing is pushed either, unless pull requests are on.
+
+**Draft pull requests.** Run `chintu-desktop github on` and follow its four steps: they make a GitHub App of your own, which you install on the repositories you choose. From then on the question on the phone says that accepting also opens a draft pull request, and in which repository. It holds the card's title and the agent's answer, so anyone who can see that repository can read them. A change is sent only when it starts from a commit that is already in the default branch on GitHub; otherwise your own unpushed commits would go with it. If GitHub refuses, the branch is still in your repository and the card says why. A change accepted by trust stays a local branch. `chintu-desktop github off` removes the key.
 
 - `repo` offers the git repositories found up to three folders deep in the workspaces that allow both read-only and read-and-write work. `choices` in `labels.json` can narrow the list, and `"models": ["writer", "reviewer"]` chooses who works: a model's name, or `codex` for Codex's own default. Without a choice the main agent writes, and Codex reviews when it is on; otherwise the main agent's next model does.
 - **Only the gateway runs git.** The agent gets plain files without `.git`, commands run in the same sandbox as any read-and-write task, and there is no internet. A `.git` the agent leaves behind is removed unread, and the owner's git hooks do not run.
