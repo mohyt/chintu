@@ -99,6 +99,7 @@ A cellular handover disconnects the phone. The desktop continues accepted jobs. 
 | FR-43 | Run Ataria's jobs from a card or a recurring card | V1 (flag) | An `ataria` card runs the named jobs in the engine with their own confinement; the same card never starts them twice; it waits while the schedule runs and fails, without repeating, after a restart |
 | FR-44 | Change code from a card, with a second agent's review and the owner's decision | V1 (flag) | The writer has only a copy without git, no network; the reviewer is read-only and uses another model when there is one; an accepted change becomes a new branch and nothing is pushed; the owner's files, hooks and current branch are untouched |
 | FR-45 | Tell the owner on the phone when a card ends or a rule makes cards | V1 (flag) | Chintu's own notifications, no other channel; the lock screen shows no detail; a newly paired phone gets no old news |
+| FR-46 | Open a phone chat's own session in a terminal on that computer | V1 | `chintu-desktop resume` lists the chats and opens one; `/chintu-resume` does the same inside Claude Code, where the owner types the `/resume` line it gives; refused while a turn is unfinished or another terminal has it; the phone's turns are refused until the terminal ends; `--copy` leaves the phone's chat free |
 
 ## Quality requirements
 
