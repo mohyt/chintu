@@ -43,8 +43,12 @@ class EventHub:
         current, self._event = self._event, asyncio.Event()
         current.set()
 
-    async def wait(self, timeout):
-        event = self._event
+    def mark(self):
+        """Take this before reading; ``wait`` then also ends for a commit that came after it, during the work."""
+        return self._event
+
+    async def wait(self, timeout, mark=None):
+        event = mark or self._event
         try:
             await asyncio.wait_for(event.wait(), max(0.0, timeout))
         except asyncio.TimeoutError:

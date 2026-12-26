@@ -860,6 +860,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
                         except ApiError:
                             break
                         last_auth = now
+                    mark = hub.mark()
                     page = store.events_page(cursor, 100, task_id, client_id)
                     for event in page["events"]:
                         yield frame(event=event["kind"], data=event, event_id=event["event_id"])
@@ -873,7 +874,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None):
                         last_frame = now
                     # Commits in this process wake the stream at once; the timeout catches other writers.
                     await hub.wait(min(settings.stream_check_seconds, heartbeat - (now - last_frame),
-                                       lifetime - (now - started)))
+                                       lifetime - (now - started)), mark)
             finally:
                 streams.close(ticket)
 

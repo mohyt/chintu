@@ -122,7 +122,7 @@ Task provider and project remain fixed for an attempt. Explicit provider handoff
 
 ## Concurrency and recovery
 
-The scheduler serializes writes to the same registered workspace. V1 has one running task by default, which reduces repository conflicts and simplifies desktop resource use. Future parallel coding tasks require separate worktrees and per-workspace locks, with merges treated as separate operations.
+The scheduler serializes writes to the same registered workspace. V1 runs one task from the phone at a time, which reduces repository conflicts and simplifies desktop resource use. Board cards run beside it, because they only read or write in a folder of their own (D44, FR-47). Future parallel coding tasks require separate worktrees and per-workspace locks, with merges treated as separate operations.
 
 Task claim uses a transaction and a worker lease. Leases indicate liveness; lease expiry alone never proves a side-effecting worker has stopped. At startup, the supervisor reconciles recorded worker identity, process start information, and provider session state before dispatching new work into the same workspace. A PID by itself is insufficient because it can be reused.
 

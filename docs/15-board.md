@@ -1,6 +1,6 @@
 # The board: cards, labels, templates and decisions
 
-Design v0.1 · 21 December 2026 · Decision D44 · Status: phase 1 built; drafts, triggers, bills, Ataria jobs and phone notices of phase 2 built; the coding pair of phase 3 built; off by default
+Design v0.1 · 21 December 2026 · Decision D44 · Status: phase 1 built; several cards at once; drafts, triggers, bills, Ataria jobs and phone notices of phase 2 built; the coding pair of phase 3 built; off by default
 
 Chintu answers questions in conversations, and Ataria writes a daily board of what it found. Neither gives agents work that runs on its own and comes back for a decision. The board does: every piece of agent work outside a conversation is a **card**. The owner can see each card, assign it and stop it, and decides what leaves their hands.
 
@@ -67,7 +67,8 @@ An accepted change becomes one new branch, `chintu/<card>`, in the owner's repos
 - `repo` offers the git repositories found up to three folders deep in the workspaces that allow both read-only and read-and-write work. `choices` in `labels.json` can narrow the list, and `"models": ["writer", "reviewer"]` chooses the models.
 - **Only the gateway runs git.** The agent gets plain files without `.git`, commands run in the same sandbox as any read-and-write task, and there is no internet. A `.git` the agent leaves behind is removed unread, and the owner's git hooks do not run.
 - The copy has no installed dependencies, so some tests cannot run there.
-- One agent works at a time. Several cards at once, squads across computers, a bot that opens pull requests, budgets and the trust ladder are not built.
+- Within a card one agent works at a time; several cards run at once (see [Behaviour](#behaviour-worth-knowing)). Two cards on one repository each start from its last commit, so their branches may conflict when you merge them.
+- Squads across computers, a bot that opens pull requests, budgets and the trust ladder are not built.
 
 ## Triggers
 
@@ -119,10 +120,10 @@ The gateway claims a ticked card and runs it as an ordinary task, through the sa
 The board is a block in the gateway's configuration (`config/chintu.json`):
 
 ```json
-"board": {"enabled": true, "timezone": "Area/City", "project_id": "<a registered project>"}
+"board": {"enabled": true, "timezone": "Area/City", "project_id": "<a registered project>", "parallel": 2}
 ```
 
-Every key is optional. The board is off by default. Without `timezone` it uses the computer's timezone, and without `project_id` it uses the first project that allows the label's profile. With the board on, the gateway also gives the chat agent its `create_card` tool.
+Every key is optional. The board is off by default. Without `timezone` it uses the computer's timezone, and without `project_id` it uses the first project that allows the label's profile. `parallel` is how many cards agents work on at once, 1 to 4; without it, 2. With the board on, the gateway also gives the chat agent its `create_card` tool.
 
 The owner's values for the labels live in `config/labels.json` in the Chintu folder. The gateway reads the file each time it needs it, so an edit needs no restart. A missing or broken file means no choices and no extra instructions.
 
@@ -132,7 +133,9 @@ The owner's values for the labels live in `config/labels.json` in the Chintu fol
 
 ## Behaviour worth knowing
 
-- **One card runs at a time** in phase 1, so the board never fills the queue the phone uses. When the queue is full, a claimed card waits and is tried again.
+- **Cards run beside your chats.** Up to `parallel` cards run at once, and a chat never waits for them. That is safe because a card's agent only reads, or writes in a folder of its own. Tasks from the phone still run one at a time. Each running card is a whole agent and uses your plan accordingly.
+- **An interrupted card does not block your workspace**, because it wrote nothing there. An interrupted chat task still does, and new cards then wait until you have checked it.
+- When the queue is full, a claimed card waits and is tried again. A card you move back while it runs starts again only after its last run has stopped.
 - **Card runs are tasks owned by the board.** They stay out of the phone's task list, but any paired phone can open or cancel one by its ID. Moving a claimed or running card to the backlog or to done stops its run. A card's column cannot change while a decision on it is pending (`409 decision_pending`).
 - **Restarts.** A claimed card submits again with the same key, so its task is never run twice. A card that was running is marked failed, because its task was interrupted. Cards in the backlog or waiting, and pending decisions, stay as they were.
 - **Decisions.**

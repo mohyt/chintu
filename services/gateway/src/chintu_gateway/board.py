@@ -36,8 +36,8 @@ HISTORY_LIMIT = 200
 MAX_TEMPLATES = 100
 # A runaway agent must not flood the board: proposals per task through the create_card tool.
 MAX_CARDS_PER_TASK = 20
-# Cards an agent works on at once. Execution is serialized by the gateway anyway; one leaves the queue to the phone.
-CONCURRENCY = 1
+# Cards agents may work on at once, beside the phone's own task. Each is a whole agent, with its use of the plan.
+MAX_PARALLEL = 4
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 FIELD_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 LABELS_FILE_LIMIT = 64 * 1024
@@ -194,16 +194,18 @@ class BoardConfig:
     timezone: str | None = None        # IANA name; None means the computer's own
     labels_file: Path | None = None    # CHINTU_HOME/config/labels.json
     project_id: str | None = None      # where agent cards run; None means the first project allowing the profile
+    parallel: int = 2                  # cards agents work on at once
     tick_seconds: float = 60
     clock: Callable | None = field(default=None, compare=False)   # () -> aware datetime; tests inject one
     sink: CardSink = field(default_factory=CardSink, compare=False)
 
 
 def parse_config(value, folder):
-    """The optional ``board`` block of chintu.json: {"enabled": bool, "timezone": "Area/City", "project_id": id}."""
+    """The optional ``board`` block of chintu.json: {"enabled": bool, "timezone": "Area/City", "project_id": id,
+    "parallel": 1 to 4}."""
     if value is None:
         return BoardConfig(labels_file=Path(folder) / "config" / "labels.json")
-    if not isinstance(value, dict) or set(value) - {"enabled", "timezone", "project_id"}:
+    if not isinstance(value, dict) or set(value) - {"enabled", "timezone", "project_id", "parallel"}:
         raise ValueError("board has unknown fields")
     enabled = value.get("enabled", False)
     if type(enabled) is not bool:
@@ -219,7 +221,10 @@ def parse_config(value, folder):
     project = value.get("project_id")
     if project is not None and (not isinstance(project, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", project)):
         raise ValueError("board project_id must be a registered project ID")
-    return BoardConfig(enabled=enabled, timezone=zone, project_id=project,
+    parallel = value.get("parallel", BoardConfig.parallel)
+    if type(parallel) is not int or not 1 <= parallel <= MAX_PARALLEL:
+        raise ValueError("board parallel must be a whole number from 1 to %d" % MAX_PARALLEL)
+    return BoardConfig(enabled=enabled, timezone=zone, project_id=project, parallel=parallel,
                        labels_file=Path(folder) / "config" / "labels.json")
 
 
@@ -268,6 +273,7 @@ def read_owner_labels(path):
 class Board:
     def __init__(self, store, config, clock=None):
         self.store, self.config = store, config
+        store.card_runs = config.parallel
         self.clock = clock or config.clock or (lambda: datetime.now(timezone.utc))
         self.zone = ZoneInfo(config.timezone) if config.timezone else system_timezone()
         # Set by the app: start_task(key, profile, prompt, title) -> task snapshot (raises ApiError when it can't),
@@ -1051,7 +1057,7 @@ class Board:
         return {"web": True} if label.get("web") else {}
 
     def tick(self):
-        """One pass: due templates, finished runs, claimed cards that have not started, then the next claim."""
+        """One pass: due templates, finished runs, claimed cards that have not started, then the next claims."""
         self.make_due_cards()
         self.finish_runs()
         if self.start_task is None:
@@ -1061,9 +1067,9 @@ class Board:
         for row in claimed:
             if not LABELS.get(row["label"], {}).get("engine"):
                 self._start(row)
-        row = self.claim()
-        if row is not None and not LABELS[row["label"]].get("engine"):
-            self._start(row)
+        while (row := self.claim()) is not None:
+            if not LABELS[row["label"]].get("engine"):
+                self._start(row)
 
     def claim(self):
         """Claim the next ticked backlog card an agent can run; one claim per card (backlog -> claimed)."""
@@ -1071,15 +1077,18 @@ class Board:
             if db.execute("SELECT 1 FROM cards WHERE status='backlog' AND assign_to_agent=1 LIMIT 1").fetchone() is None:
                 return None
         with self.store.transaction() as db:
-            # Ataria's jobs do not use the gateway's queue, so they and the agent's cards wait only for their own kind.
+            # Ataria's jobs do not use the gateway's queue, so they and the agents' cards wait only for their own kind.
             active = [bool(LABELS.get(r["label"], {}).get("engine")) for r in
                       db.execute("SELECT label FROM cards WHERE status IN ('claimed','running')")]
             for row in db.execute("SELECT * FROM cards WHERE status='backlog' AND assign_to_agent=1 "
                                   "ORDER BY due IS NULL, due, created_at, card_id").fetchall():
                 label = LABELS.get(row["label"])
                 engine = bool((label or {}).get("engine"))
-                if label is None or label["assignee"] == "person" or active.count(engine) >= CONCURRENCY:
+                if label is None or label["assignee"] == "person" or active.count(engine) >= (1 if engine else self.config.parallel):
                     continue
+                if row["task_id"] is not None and db.execute("SELECT 1 FROM tasks WHERE task_id=? AND state NOT IN "
+                        "('succeeded','failed','cancelled','interrupted')", (row["task_id"],)).fetchone():
+                    continue   # its last run is still stopping, in the same folder
                 if self.ataria_run is None if engine else not self.can_run(label["execution_profile"]):
                     continue
                 changed = db.execute("UPDATE cards SET status='claimed', run=run+1, wait_reason=NULL, stage=?, work=NULL, "
@@ -1172,6 +1181,7 @@ class Board:
     async def run(self):
         """The board's loop: a pass at start, then on every wake-up (task events, board changes) or each tick."""
         while True:
+            mark = self.wakeup.mark()   # a run may end while this pass is still working
             try:
                 await self.check_triggers()
                 self.tick()
@@ -1181,7 +1191,7 @@ class Board:
                 log.warning("board pass failed: storage unavailable")
             except Exception as error:
                 log.warning("board pass failed: %s", error.__class__.__name__)
-            await self.wakeup.wait(self.config.tick_seconds)
+            await self.wakeup.wait(self.config.tick_seconds, mark)
 
     # --- cards an agent proposes (the create_card tool) ---
     def from_agent(self, task_id, request):

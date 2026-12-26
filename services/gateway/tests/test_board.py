@@ -432,6 +432,79 @@ class BoardRunnerTests(BoardApiTests):
         self.assertEqual(self.call("GET", "/cards/" + card["card_id"])["status"], "running")
 
 
+class ParallelCardTests(BoardApiTests):
+    def cancel_all(self, cards):
+        for card in cards:
+            now = self.call("GET", "/cards/" + card["card_id"])
+            self.call("PATCH", "/cards/" + card["card_id"], {"expected_version": now["version"], "status": "done"})
+
+    def say(self, text):
+        return self.call("POST", "/tasks", {"submission_key": uid(), "project_id": "fixture", "provider": "scripted",
+                                            "execution_profile": "inspect", "instruction": text}, 202)["task"]["task_id"]
+
+    def wait_task(self, task_id, state):
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            found = self.call("GET", "/tasks/" + task_id)["state"]
+            if found == state:
+                return
+            time.sleep(.02)
+        self.fail("Expected %s, got %s" % (state, found))
+
+    def test_two_cards_run_beside_the_phone_and_the_third_waits(self):
+        cards = [self.card(title="[wait] %d" % n, assign_to_agent=True) for n in range(3)]
+        for card in cards[:2]:
+            task_id = self.wait_card(card["card_id"], "running")["task_id"]
+            self.wait_task(task_id, "running")
+        self.wait_task(self.say("hello"), "succeeded")   # the phone does not wait for the cards
+        waiting = self.say("[wait]")
+        self.wait_task(waiting, "running")
+        second = self.say("hello again")                 # its own tasks still run one at a time
+        time.sleep(.3)
+        self.assertEqual(self.call("GET", "/tasks/" + second)["state"], "queued")
+        self.assertEqual(self.call("GET", "/cards/" + cards[2]["card_id"])["status"], "backlog")
+        self.cancel_all(cards[:1])
+        self.wait_card(cards[2]["card_id"], "running")
+        self.call("POST", "/tasks/%s/cancel" % waiting, {"message_id": uid()})
+        self.wait_task(second, "succeeded")
+        self.cancel_all(cards[1:])
+
+    def test_a_card_does_not_run_again_while_its_last_run_is_stopping(self):
+        self.stop()
+        self.start(worker=False)
+        board, store = self.app.state.board, self.app.state.store
+        card = self.card(title="Tidy up", assign_to_agent=True)
+        board.tick()
+        store.claim("scripted")
+        now = self.call("GET", "/cards/" + card["card_id"])
+        self.call("PATCH", "/cards/" + card["card_id"], {"expected_version": now["version"], "status": "backlog"})
+        self.assertEqual(store.get(now["task_id"])["state"], "cancelling")
+        self.assertIsNone(board.claim())
+        with store.transaction() as db:
+            db.execute("UPDATE tasks SET state='cancelled'")
+        self.assertEqual(board.claim()["card_id"], card["card_id"])
+
+    def test_an_interrupted_card_leaves_the_workspace_free(self):
+        store = self.app.state.store
+        for client, blocked in ((BOARD_CLIENT, 0), ("phone", 1)):
+            task_id = uid()
+            snapshot = {"task_id": task_id, "project_id": "fixture", "provider": "claude-agent", "execution_profile": "develop",
+                        "attempt_id": uid(), "task_version": 0, "state": "interrupted", "updated_at": None}
+            with store.transaction() as db:
+                db.execute("INSERT INTO tasks(task_id,snapshot,state,project_id,instruction,client_id) VALUES (?,?,?,?,?,?)",
+                           (task_id, "{}", "running", "fixture", "x", client))
+                store._event(db, snapshot, "interrupted", {})
+                found = db.execute("SELECT count(*) FROM workspace_blocks WHERE task_id=?", (task_id,)).fetchone()[0]
+            self.assertEqual(found, blocked)
+
+    def test_parallel_setting(self):
+        self.assertEqual(parse_config({}, self.root).parallel, 2)
+        self.assertEqual(parse_config({"parallel": 1}, self.root).parallel, 1)
+        for bad in (0, 5, True, "2"):
+            with self.assertRaises(ValueError):
+                parse_config({"parallel": bad}, self.root)
+
+
 class BoardRestartTests(BoardApiTests):
     def board_tasks(self):
         with self.app.state.store.connection() as db:
