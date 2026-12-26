@@ -131,7 +131,8 @@ def own_files(directory, database, notes):
     if database.parent == directory / "data":                                                # the Chintu folder itself
         names += ["data", "logs", "ataria", "signing"]
     found = [directory / name for name in names]
-    found += [database.with_name(database.name + end) for end in ("", "-wal", "-shm")] + [database.parent / "local.secret"]
+    found += [database.with_name(database.name + end) for end in ("", "-wal", "-shm")] + [database.parent / "local.secret",
+                                                                                                directory / "secrets" / "github-app.pem"]
     return tuple(path for path in found if not workspace.overlaps(str(path), str(notes)))
 
 

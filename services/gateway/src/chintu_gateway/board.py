@@ -24,7 +24,7 @@ from typing import Callable
 from uuid import NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import coding, reviews, triggers
+from . import coding, github_app, reviews, triggers
 from .errors import ApiError
 from .store import BOARD_CLIENT, TERMINAL, digest, encode
 
@@ -219,6 +219,7 @@ class BoardConfig:
     parallel: int = 2                  # cards agents work on at once
     runs_per_day: int = 40             # agent runs for cards in one day; the phone's own tasks never count
     tokens_per_day: int | None = None  # the same for tokens, as far as the agents report them
+    pulls: object = field(default=None, compare=False)   # a GitHubApp when accepted changes open pull requests
     tick_seconds: float = 60
     clock: Callable | None = field(default=None, compare=False)   # () -> aware datetime; tests inject one
     sink: CardSink = field(default_factory=CardSink, compare=False)
@@ -229,7 +230,7 @@ def parse_config(value, folder):
     "parallel": 1 to 4, "runs_per_day": 1 to 1000, "tokens_per_day": number}."""
     if value is None:
         return BoardConfig(labels_file=Path(folder) / "config" / "labels.json")
-    if not isinstance(value, dict) or set(value) - {"enabled", "timezone", "project_id", "parallel", "runs_per_day", "tokens_per_day"}:
+    if not isinstance(value, dict) or set(value) - {"enabled", "timezone", "project_id", "parallel", "runs_per_day", "tokens_per_day", "github"}:
         raise ValueError("board has unknown fields")
     enabled = value.get("enabled", False)
     if type(enabled) is not bool:
@@ -253,8 +254,13 @@ def parse_config(value, folder):
         raise ValueError("board runs_per_day must be a whole number from 1 to 1000")
     if tokens is not None and (type(tokens) is not int or tokens < 1):
         raise ValueError("board tokens_per_day must be a whole number above 0")
+    github = value.get("github")
+    if github is not None and (not isinstance(github, dict) or set(github) != {"app_id"} or not isinstance(github["app_id"], str)
+                               or not re.fullmatch(r"[0-9]{1,20}", github["app_id"])):
+        raise ValueError("board github must be {\"app_id\": \"number\"}; use chintu-desktop github on")
+    pulls = github_app.GitHubApp(github["app_id"], Path(folder) / github_app.KEY) if github else None
     return BoardConfig(enabled=enabled, timezone=zone, project_id=project, parallel=parallel, runs_per_day=runs,
-                       tokens_per_day=tokens,
+                       tokens_per_day=tokens, pulls=pulls,
                        labels_file=Path(folder) / "config" / "labels.json")
 
 
@@ -1133,7 +1139,8 @@ class Board:
                     if source is None:
                         raise reviews.PreparationError("The repository is no longer in a workspace where an agent may write.")
                     branch = await asyncio.to_thread(shop.deliver, source)
-                    self._end_code(row, "done", "The change is in the branch %s of your repository. Nothing was pushed." % branch)
+                    self._end_code(row, "done", "The change is in the branch %s of your repository. %s" % (
+                        branch, await self._open_pull(row, shop, work)))
                     continue
                 snapshot = json.loads(row["snapshot"]) if row["snapshot"] else None
                 if snapshot is not None and snapshot["state"] not in TERMINAL:
@@ -1149,13 +1156,13 @@ class Board:
             if row["stage"] != "review":
                 work["answer"], work["agent"] = summary, snapshot["provider"]
                 if not diff.strip():
-                    self._offer_code(row, work, "", "No files were changed.")
+                    await self._offer_code(row, work, "", "No files were changed.", None)
                 else:
                     self._next_stage(row, "review", work, "Written; a second agent reviews it")
                 continue
             work["review"], work["rounds"] = summary, work.get("rounds", 0) + 1
             if coding.verdict(summary) or work["rounds"] >= 2:
-                self._offer_code(row, work, diff, stat)
+                await self._offer_code(row, work, diff, stat, source)
             else:
                 self._next_stage(row, "fix", work, "The reviewer asked for changes")
 
@@ -1169,11 +1176,32 @@ class Board:
                 self._change(db, row["card_id"], status="claimed", stage=stage, run=row["run"] + 1, work=encode(work), wait_reason=None)
                 self._history(db, row["card_id"], "board", note)
 
-    def _offer_code(self, row, work, diff, stat):
+    async def _open_pull(self, row, shop, work):
+        """Open the draft pull request the owner was told about when accepting. The branch is already safe locally."""
+        if not work.get("pull") or self.config.pulls is None:
+            return "Nothing was pushed."
+        body = work.get("answer", "") + "\n\nWritten by one agent, reviewed by another and accepted by the owner, with Chintu."
+        try:
+            return "Draft pull request: " + await asyncio.to_thread(self.config.pulls.open_pull, work["pull"], shop, row["title"], body)
+        except reviews.PreparationError as error:
+            return "The pull request was not opened: %s" % error
+        except Exception as error:   # an answer nobody expected must not make the board deliver again and again
+            log.warning("pull request for card %s failed: %s", row["card_id"][:8], error.__class__.__name__)
+            return "The pull request was not opened: GitHub gave an unexpected answer."
+
+    async def _offer_code(self, row, work, diff, stat, source):
         """The change waits for the owner: what was done, the files, the review, then as much of the diff as fits."""
         review = work.get("review", "")
         passed = "The reviewer approved it." if coding.verdict(review) else "The reviewer still had objections." if review else ""
-        detail = "\n\n".join(p for p in (work.get("answer", ""), stat, passed, review) if p)
+        work.pop("pull", None)
+        if diff and source is not None and self.config.pulls is not None:
+            try:
+                work["pull"] = await asyncio.to_thread(self.config.pulls.repository, source)
+            except reviews.PreparationError as error:
+                log.warning("no pull request for card %s: %s", row["card_id"][:8], error)
+        sends = "Accepting also sends this change, its title and the text below to GitHub, as a draft pull request in %s." % work["pull"] \
+            if work.get("pull") else ""
+        detail = "\n\n".join(p for p in (sends, work.get("answer", ""), stat, passed, review) if p)
         with self.store.transaction() as db:
             if self._still(db, row) is None:
                 return
@@ -1182,7 +1210,8 @@ class Board:
             self._history(db, row["card_id"], "board", "Change ready for review. " + passed)
             agent = work.get("agent")
             if coding.verdict(review) and not coding.guarded(diff) and self.trusted(db, "code", agent):
-                self._change(db, row["card_id"], status="running", stage="deliver")
+                work.pop("pull", None)   # trust covers a local branch; sending a change out always takes the owner's yes
+                self._change(db, row["card_id"], status="running", stage="deliver", work=encode(work))
                 self._history(db, row["card_id"], "board", "Accepted without asking: you trust %s with this" % agent)
                 return
             self._decide(db, row["card_id"], "accept_result", "Accept change: %s" % row["title"], detail, needs_unlock=True,

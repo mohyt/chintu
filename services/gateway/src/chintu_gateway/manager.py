@@ -104,7 +104,7 @@ class Manager:
     async def _execute(self, snapshot, instruction):
         task_id, attempt_id = snapshot["task_id"], snapshot["attempt_id"]
         output_bytes, output_events = 0, 0
-        terminal, used, session = False, None, None
+        terminal, counted = False, False
         iterator = None
         try:
             if snapshot["project_id"] not in self.projects:
@@ -159,11 +159,14 @@ class Manager:
                         raise ValueError("Adapter output budget exceeded")
                 elif event.kind in TERMINAL:
                     self.contract.validate("TaskResult", event.payload)
-                    payload, used, session = event.payload, event.usage, event.provider_session_id
+                    payload = event.payload
                 else:
                     raise ValueError("Unsupported adapter control event")
                 if len(encode(payload).encode()) > 16 * 1024:
                     raise ValueError("Adapter event budget exceeded")
+                if event.kind in TERMINAL:   # before the task counts as finished, so the statistics are never behind it
+                    self.store.run_ended(task_id, event.usage, event.provider_session_id, bool(snapshot["provider_session_id"]))
+                    counted = True
                 self.store.adapter_event(task_id, attempt_id, event.kind, payload, event.provider_session_id)
                 # An early cancellation can precede adapter registration. Deliver it
                 # again after started, when the fixture can confirm execution stop.
@@ -191,8 +194,9 @@ class Manager:
                 "This task stopped without saying whether it finished.", "worker_lost",
                 partial_effects=snapshot["provider"] != "scripted"))
         finally:
-            with suppress(sqlite3.Error):   # a missing number must not undo a finished task
-                self.store.run_ended(task_id, used, session, bool(snapshot["provider_session_id"]))
+            if not counted:
+                with suppress(sqlite3.Error):
+                    self.store.run_ended(task_id)
             if iterator is not None and hasattr(iterator, "aclose"):
                 with suppress(Exception):
                     await iterator.aclose()

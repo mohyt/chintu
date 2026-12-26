@@ -79,6 +79,10 @@ def main():
                        help="Explicitly select one enabled real provider (claude-agent uses the Claude Agent SDK)")
     check = subparsers.add_parser("check-config", help="Validate config without provider probes, login checks or inference")
     check.add_argument("--contract", type=Path, default=DEFAULT_CONTRACT)
+    github = subparsers.add_parser("github", help="Let accepted code cards open draft pull requests through your own GitHub App")
+    github.add_argument("action", choices=("on", "off", "status"))
+    github.add_argument("--app-id", help="the App ID GitHub shows; without it, `on` explains how to make the App")
+    github.add_argument("--key", help="the private key file GitHub gave you")
     codex = subparsers.add_parser("codex", help="Let Chintu use Codex beside Claude, after checking its limits on this computer")
     codex.add_argument("action", choices=("on", "off", "status"))
     codex.add_argument("--models", default="", help="models a chat may choose, separated by commas, the default first")
@@ -105,6 +109,11 @@ def main():
                 "projects": list(settings.projects), "provider_selected": False,
                 "runtime_verified": False, "inference_performed": False}))
             return
+        if args.command == "github":
+            if config is None:
+                raise ValueError("github requires --config")
+            from . import github_setup
+            sys.exit(github_setup.main(args.action, config, args.config, args.app_id, args.key))
         if args.command == "codex":
             if config is None:
                 raise ValueError("codex requires --config")
