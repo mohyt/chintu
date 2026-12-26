@@ -104,7 +104,7 @@ class Manager:
     async def _execute(self, snapshot, instruction):
         task_id, attempt_id = snapshot["task_id"], snapshot["attempt_id"]
         output_bytes, output_events = 0, 0
-        terminal = False
+        terminal, used, session = False, None, None
         iterator = None
         try:
             if snapshot["project_id"] not in self.projects:
@@ -134,6 +134,7 @@ class Manager:
                      task_id[:8], snapshot["provider"], snapshot["execution_profile"], snapshot["project_id"],
                      (snapshot.get("conversation_id") or "-")[:8], bool(snapshot["provider_session_id"]), _words(instruction))
             log.debug("task %s instruction=%r", task_id[:8], _preview(instruction, 160))
+            self.store.run_started(task_id, snapshot["provider"], command.model)
             iterator = adapter.run(command)
             async for event in iterator:
                 if event.kind == "started":
@@ -158,7 +159,7 @@ class Manager:
                         raise ValueError("Adapter output budget exceeded")
                 elif event.kind in TERMINAL:
                     self.contract.validate("TaskResult", event.payload)
-                    payload = event.payload
+                    payload, used, session = event.payload, event.usage, event.provider_session_id
                 else:
                     raise ValueError("Unsupported adapter control event")
                 if len(encode(payload).encode()) > 16 * 1024:
@@ -190,6 +191,8 @@ class Manager:
                 "This task stopped without saying whether it finished.", "worker_lost",
                 partial_effects=snapshot["provider"] != "scripted"))
         finally:
+            with suppress(sqlite3.Error):   # a missing number must not undo a finished task
+                self.store.run_ended(task_id, used, session, bool(snapshot["provider_session_id"]))
             if iterator is not None and hasattr(iterator, "aclose"):
                 with suppress(Exception):
                     await iterator.aclose()

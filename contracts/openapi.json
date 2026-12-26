@@ -6500,6 +6500,157 @@
           }
         }
       }
+    },
+    "/api/v1/agents": {
+      "get": {
+        "operationId": "getAgentStatistics",
+        "summary": "What each agent did and used, the cards' limits, and trust. Since 1.4.0",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Chintu-Protocol",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Protocol version. Unsupported/missing versions return 426."
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 365,
+              "default": 30
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Statistics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentStatistics"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Protocol mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/trust": {
+      "post": {
+        "operationId": "setAgentTrust",
+        "summary": "Take an agent's trust for one label back. Since 1.4.0",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Chintu-Protocol",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Protocol version. Unsupported/missing versions return 426."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Statistics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentStatistics"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown resource, or the board is turned off on this computer (code board_disabled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Protocol mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentTrust"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -10324,7 +10475,8 @@
             "type": "string",
             "enum": [
               "add_card",
-              "accept_result"
+              "accept_result",
+              "trust_label"
             ]
           },
           "title": {
@@ -10509,6 +10661,264 @@
         "required": [
           "notices",
           "last_seq"
+        ]
+      },
+      "AgentUse": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "What one agent did and used. null means it was not reported, never zero.",
+        "properties": {
+          "agent": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "runs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "succeeded": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stopped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "average_seconds": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Without what came from the provider's cache."
+          },
+          "cached_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent's own estimate at API prices. It is not a bill, and on a subscription nothing is charged per run."
+          },
+          "unreported": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Finished runs that reported no tokens; the sums leave them out."
+          },
+          "accepted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sent_back": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "agent",
+          "runs",
+          "succeeded",
+          "failed",
+          "stopped",
+          "average_seconds",
+          "input_tokens",
+          "cached_tokens",
+          "output_tokens",
+          "cost_usd",
+          "unreported",
+          "accepted",
+          "sent_back"
+        ]
+      },
+      "CardLimits": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "What cards may use in one day. When it is reached, no new card starts until tomorrow; the owner's own tasks are not affected.",
+        "properties": {
+          "runs_today": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "runs_per_day": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tokens_today": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tokens_per_day": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reached": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "runs_today",
+          "runs_per_day",
+          "tokens_today",
+          "tokens_per_day",
+          "reached"
+        ]
+      },
+      "LabelTrust": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Whether results of one kind by one agent still wait for the owner.",
+        "properties": {
+          "label": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "agent": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "trusted": {
+            "type": "boolean"
+          },
+          "accepted_in_a_row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "needed": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "label",
+          "title",
+          "agent",
+          "trusted",
+          "accepted_in_a_row",
+          "needed"
+        ]
+      },
+      "AgentStatistics": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Every agent's runs over the last days; limits is null and trust empty while the board is off.",
+        "properties": {
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365
+          },
+          "agents": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/AgentUse"
+            }
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CardLimits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trust": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/LabelTrust"
+            }
+          }
+        },
+        "required": [
+          "days",
+          "agents",
+          "limits",
+          "trust"
+        ]
+      },
+      "AgentTrust": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Take trust back. true is refused: trust is given only by answering a trust_label decision.",
+        "properties": {
+          "label": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+          },
+          "agent": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "trusted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "label",
+          "agent",
+          "trusted"
         ]
       }
     }

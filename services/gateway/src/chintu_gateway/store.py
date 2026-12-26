@@ -101,6 +101,11 @@ class Store:
                 CREATE TABLE IF NOT EXISTS events(
                     event_id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, envelope TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS event_task ON events(task_id, event_id);
+                CREATE TABLE IF NOT EXISTS runs(
+                    task_id TEXT PRIMARY KEY, provider TEXT NOT NULL, model TEXT, started REAL NOT NULL, seconds REAL,
+                    input_tokens INTEGER, cached_tokens INTEGER, output_tokens INTEGER, cost_usd REAL,
+                    session_id TEXT, totals TEXT);
+                CREATE INDEX IF NOT EXISTS run_started ON runs(started);
                 CREATE TABLE IF NOT EXISTS task_workspaces(task_id TEXT PRIMARY KEY, path TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS workspace_blocks(
                     task_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, path TEXT NOT NULL,
@@ -923,6 +928,52 @@ class Store:
                     snapshot["provider_session_id"] = found["provider_session_id"]
             self._event(db, snapshot, "started", {"state": "running"})
             return snapshot, row["instruction"]
+
+    # --- what the agents used ---
+    def run_started(self, task_id, provider, model):
+        with self.transaction() as db:
+            db.execute("INSERT OR REPLACE INTO runs(task_id, provider, model, started) VALUES (?,?,?,?)",
+                       (task_id, provider, model, time.time()))
+
+    def run_ended(self, task_id, used=None, session_id=None, resumed=False):
+        """`used` is an adapter's report, where None means "not reported"; that is kept, never turned into zero.
+
+        With `session_total` the numbers are the whole session's. What its last run reported is taken off; a session
+        that began elsewhere has no such run, so its first turn here stays unknown.
+        """
+        keys = ("input_tokens", "cached_tokens", "output_tokens", "cost_usd")
+        used, totals = dict(used or {}), None
+        with self.transaction() as db:
+            if used.pop("session_total", False):
+                totals = encode({k: used.get(k) for k in keys})
+                last = db.execute("SELECT totals FROM runs WHERE session_id=? AND totals IS NOT NULL ORDER BY started DESC, rowid DESC "
+                                  "LIMIT 1", (session_id,)).fetchone()
+                if last is not None or resumed:
+                    before = json.loads(last["totals"]) if last is not None else {}
+                    used = {k: used[k] - before[k] if None not in (used.get(k), before.get(k)) and used[k] >= before[k] else None
+                            for k in keys}
+            db.execute("UPDATE runs SET seconds=max(0, ?-started), input_tokens=?, cached_tokens=?, output_tokens=?, cost_usd=?, "
+                       "session_id=?, totals=? WHERE task_id=?", (time.time(), *(used.get(k) for k in keys), session_id, totals, task_id))
+
+    def card_use(self, since):
+        """(runs, tokens) of the board's cards since a moment. Runs that reported no tokens add none."""
+        with self.connection() as db:
+            row = db.execute("SELECT count(*) AS n, coalesce(sum(coalesce(input_tokens,0)+coalesce(output_tokens,0)),0) AS tokens "
+                             "FROM runs JOIN tasks USING (task_id) WHERE client_id=? AND started>=?", (BOARD_CLIENT, since)).fetchone()
+        return row["n"], row["tokens"]
+
+    def agent_runs(self, since):
+        """{provider: counts} of every run since a moment."""
+        with self.connection() as db:
+            rows = db.execute("SELECT provider, count(*) AS runs, sum(state='succeeded') AS succeeded, "
+                              "sum(state IN ('failed','interrupted')) AS failed, sum(state='cancelled') AS stopped, "
+                              "avg(CASE WHEN state='succeeded' THEN seconds END) AS average_seconds, "
+                              "sum(input_tokens) AS input_tokens, sum(cached_tokens) AS cached_tokens, "
+                              "sum(output_tokens) AS output_tokens, sum(cost_usd) AS cost_usd, "
+                              "sum(seconds IS NOT NULL AND output_tokens IS NULL) AS unreported "
+                              "FROM runs JOIN tasks USING (task_id) WHERE started>=? GROUP BY provider ORDER BY runs DESC, provider",
+                              (since,)).fetchall()
+        return {row["provider"]: {k: row[k] for k in row.keys() if k != "provider"} for row in rows}
 
     def turn_fork(self, snapshot):
         """Whether a claimed turn must fork its session: the conversation started from a saved one

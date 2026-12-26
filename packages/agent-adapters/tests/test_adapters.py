@@ -143,6 +143,10 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(args[args.index("--model") + 1], "gpt-b")
             self.assertTrue({"permissions.chintu.network.enabled=false", "--disable=apps", "--disable=plugins", "--ignore-user-config"} <= set(args))
 
+    async def test_codex_reports_the_sessions_tokens_without_the_cached_ones(self):
+        used = (await self.collect(self.adapter(CodexAdapter), self.command("hi")))[-1].usage
+        self.assertEqual((used["input_tokens"], used["cached_tokens"], used["output_tokens"], used["session_total"]), (6, 4, 2, True))
+
     async def test_help_that_arrives_in_pieces_is_read_to_the_end(self):
         slow = self.root / "slow"
         slow.write_text('#!/bin/bash\necho first\nsleep .2\necho last\n')

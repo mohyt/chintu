@@ -19,6 +19,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
+from time import monotonic
 from typing import Callable
 from uuid import NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -40,15 +41,20 @@ MAX_CARDS_PER_TASK = 20
 MAX_PARALLEL = 4
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 FIELD_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
+WRITE_TOOL = re.compile(r"mcp__[A-Za-z0-9_-]{1,190}")
 LABELS_FILE_LIMIT = 64 * 1024
 PROMPT_LIMIT = 8000
+
+# What the owner may pick for one card, on the labels marked `picks`. The choices are what Claude Code reports.
+PICKS = [{"name": "skills", "title": "Skills it may use", "type": "list", "required": False},
+         {"name": "connectors", "title": "Connectors it may read", "type": "list", "required": False}]
 
 # Phase-1 labels. Choices, skills and extra instructions come from the owner's labels.json, never from here.
 LABELS = {
     "task": {
         "title": "Task",
         "description": "Anything to do: the owner's own to-do, or work for an agent when ticked.",
-        "assignee": "either", "execution_profile": "inspect", "review": False, "unlock": False,
+        "assignee": "either", "execution_profile": "inspect", "review": False, "unlock": False, "picks": True,
         "fields": [{"name": "details", "title": "Details", "type": "text", "required": False}],
         "instruction": ("Do the task described on this card. You may read and look things up but not change "
                         "files. Finish with a short answer the owner can read on a phone: what you did, what you "
@@ -84,7 +90,7 @@ LABELS = {
     "reply": {
         "title": "Draft a reply",
         "description": "An agent drafts an answer to a message you paste. The draft waits in Review; you send it yourself.",
-        "assignee": "agent", "execution_profile": "inspect", "review": True, "unlock": False,
+        "assignee": "agent", "execution_profile": "inspect", "review": True, "unlock": False, "picks": True,
         "fields": [{"name": "message", "title": "Message to answer", "type": "text", "required": True},
                    {"name": "points", "title": "What to say", "type": "text", "required": False},
                    {"name": "tone", "title": "Tone", "type": "text", "required": False}],
@@ -97,7 +103,7 @@ LABELS = {
     "post": {
         "title": "Draft a post",
         "description": "An agent drafts a post from your notes. The draft waits in Review; you publish it yourself.",
-        "assignee": "agent", "execution_profile": "inspect", "review": True, "unlock": False,
+        "assignee": "agent", "execution_profile": "inspect", "review": True, "unlock": False, "picks": True,
         "fields": [{"name": "about", "title": "What it is about", "type": "text", "required": True},
                    {"name": "place", "title": "Where it will go", "type": "text", "required": False}],
         "instruction": ("Draft a post from this card, in the owner's voice and at the length usual where it will go. "
@@ -142,6 +148,9 @@ LABELS = {
         "instruction": "",
     },
 }
+for _label in LABELS.values():
+    if _label.get("picks"):
+        _label["fields"] = _label["fields"] + PICKS
 # How much of an earlier draft goes back to the agent with the owner's note.
 REVISION_LIMIT = 3000
 # The provider keeps at most 2,000 characters of an answer.
@@ -149,6 +158,11 @@ ANSWER_LIMIT = "Keep your whole answer under 1,800 characters."
 # Coding runs of one card: write, review, correct, review.
 CODE_STAGES = {"write": "develop", "review": "inspect", "fix": "develop"}
 NOTICES_KEPT = 500
+LIMIT_TITLE = "Today's limit for cards is reached"
+# How long a list of skills and connectors is good for.
+CATALOG_SECONDS = 600
+# Results of one kind in a row, by one agent, that the owner accepted before the board offers to stop asking.
+TRUST_AFTER = 10
 # How often the rules look at Ataria's board.
 TRIGGER_SECONDS = 300
 
@@ -176,6 +190,14 @@ def system_timezone():
     return datetime.now().astimezone().tzinfo
 
 
+def agent_statistics(runs, days, results=None):
+    """The contract's AgentStatistics from the store's counts; `results` is {agent: (accepted, sent back)}."""
+    results = results or {}
+    return {"days": days, "agents": [
+        {"agent": name, **counts, "accepted": results.get(name, (0, 0))[0], "sent_back": results.get(name, (0, 0))[1]}
+        for name, counts in runs.items()], "limits": None, "trust": []}
+
+
 class CardSink:
     """The ``card_sink`` handed to the agent adapter before the app exists; the app points it at its board."""
 
@@ -195,6 +217,8 @@ class BoardConfig:
     labels_file: Path | None = None    # CHINTU_HOME/config/labels.json
     project_id: str | None = None      # where agent cards run; None means the first project allowing the profile
     parallel: int = 2                  # cards agents work on at once
+    runs_per_day: int = 40             # agent runs for cards in one day; the phone's own tasks never count
+    tokens_per_day: int | None = None  # the same for tokens, as far as the agents report them
     tick_seconds: float = 60
     clock: Callable | None = field(default=None, compare=False)   # () -> aware datetime; tests inject one
     sink: CardSink = field(default_factory=CardSink, compare=False)
@@ -202,10 +226,10 @@ class BoardConfig:
 
 def parse_config(value, folder):
     """The optional ``board`` block of chintu.json: {"enabled": bool, "timezone": "Area/City", "project_id": id,
-    "parallel": 1 to 4}."""
+    "parallel": 1 to 4, "runs_per_day": 1 to 1000, "tokens_per_day": number}."""
     if value is None:
         return BoardConfig(labels_file=Path(folder) / "config" / "labels.json")
-    if not isinstance(value, dict) or set(value) - {"enabled", "timezone", "project_id", "parallel"}:
+    if not isinstance(value, dict) or set(value) - {"enabled", "timezone", "project_id", "parallel", "runs_per_day", "tokens_per_day"}:
         raise ValueError("board has unknown fields")
     enabled = value.get("enabled", False)
     if type(enabled) is not bool:
@@ -224,7 +248,13 @@ def parse_config(value, folder):
     parallel = value.get("parallel", BoardConfig.parallel)
     if type(parallel) is not int or not 1 <= parallel <= MAX_PARALLEL:
         raise ValueError("board parallel must be a whole number from 1 to %d" % MAX_PARALLEL)
-    return BoardConfig(enabled=enabled, timezone=zone, project_id=project, parallel=parallel,
+    runs, tokens = value.get("runs_per_day", BoardConfig.runs_per_day), value.get("tokens_per_day")
+    if type(runs) is not int or not 1 <= runs <= 1000:
+        raise ValueError("board runs_per_day must be a whole number from 1 to 1000")
+    if tokens is not None and (type(tokens) is not int or tokens < 1):
+        raise ValueError("board tokens_per_day must be a whole number above 0")
+    return BoardConfig(enabled=enabled, timezone=zone, project_id=project, parallel=parallel, runs_per_day=runs,
+                       tokens_per_day=tokens,
                        labels_file=Path(folder) / "config" / "labels.json")
 
 
@@ -263,7 +293,11 @@ def read_owner_labels(path):
             models = entry.get("models", [])
             if not isinstance(models, list) or len(models) > 2 or not all(isinstance(m, str) and 0 < len(m) <= 100 for m in models):
                 raise ValueError("labels.json entry for %s is malformed" % name)
-            out[name] = {"choices": choices, "skills": skills, "instructions": instructions.strip(), "models": models}
+            writes = entry.get("write_tools", [])
+            if not isinstance(writes, list) or len(writes) > 100 or not all(isinstance(w, str) and WRITE_TOOL.fullmatch(w) for w in writes):
+                raise ValueError("labels.json entry for %s is malformed" % name)
+            out[name] = {"choices": choices, "skills": skills, "instructions": instructions.strip(), "models": models,
+                         "write_tools": writes}
         return out
     except (OSError, ValueError) as error:
         log.warning("ignoring the owner's labels file: %s", error if isinstance(error, ValueError) else "unreadable")
@@ -282,6 +316,8 @@ class Board:
         self.can_run = lambda profile: False
         self.repositories = lambda: {}   # {choice: folder} an agent may change a copy of
         self.agents = lambda: []         # [(provider, models)] that may work on code, the main agent first
+        self.picks = None                # async () -> the skills and connectors a card may be given (adapter.picks)
+        self._catalog, self._catalog_at, self._catalog_lock = None, 0.0, asyncio.Lock()
         self.ataria_board = None   # async () -> today's AtariaBoard; set when this computer runs Ataria
         self.ataria_run = None     # async (run_id, jobs, start) -> (state, summary); set with ataria_board
         self._triggers_due = None
@@ -317,6 +353,11 @@ class Board:
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, card_id TEXT, title TEXT NOT NULL,
                     text TEXT NOT NULL, created_at TEXT NOT NULL);
             """)
+            db.execute("CREATE TABLE IF NOT EXISTS trust(label TEXT NOT NULL, agent TEXT NOT NULL, since TEXT NOT NULL, "
+                       "PRIMARY KEY(label, agent))")
+            if "agent" not in {r["name"] for r in db.execute("PRAGMA table_info(decisions)")}:
+                db.execute("ALTER TABLE decisions ADD COLUMN agent TEXT")   # whose work an accept_result is about
+                db.execute("ALTER TABLE decisions ADD COLUMN label TEXT")
             if "stage" not in {r["name"] for r in db.execute("PRAGMA table_info(cards)")}:
                 db.execute("ALTER TABLE cards ADD COLUMN stage TEXT")
                 db.execute("ALTER TABLE cards ADD COLUMN work TEXT")
@@ -342,12 +383,54 @@ class Board:
             out.append({"label": name, "title": label["title"], "description": label["description"],
                         "assignee": label["assignee"], "execution_profile": label["execution_profile"],
                         "review": label["review"],
-                        "fields": [{**{k: v for k, v in f.items() if k != "single"}, "choices": list(choices.get(f["name"], []))} for f in label["fields"]]})
+                        "fields": [{**{k: v for k, v in f.items() if k != "single"}, "choices": list(choices.get(f["name"], []))} for f in label["fields"]
+                                   if f not in PICKS or choices.get(f["name"])]})
         return {"labels": out}
+
+    # --- skills and connectors for one card ---
+    async def catalog(self, max_age=CATALOG_SECONDS):
+        """What Claude Code offers now, asked at most every few minutes; None when it cannot say."""
+        if self.picks is None:
+            return None
+        async with self._catalog_lock:
+            if self._catalog is None or monotonic() - self._catalog_at > max_age:
+                self._catalog_at = monotonic()
+                try:
+                    self._catalog = await self.picks()
+                except Exception as error:   # an old list must not grant what may be gone
+                    log.warning("could not list skills and connectors: %s", error.__class__.__name__)
+                    self._catalog = None
+            return self._catalog
+
+    async def granted(self, row):
+        """The run's skills and exact connector tools: the card's, and the skills the owner gave the label. A tool that
+        may change something is given only when the owner named it for this label in labels.json."""
+        owner = read_owner_labels(self.config.labels_file).get(row["label"], {})
+        fields = json.loads(row["fields"])
+        if not (fields.get("skills") or fields.get("connectors") or owner.get("skills")):
+            return {}
+        found = await self.catalog()
+        if found is None and (fields.get("skills") or fields.get("connectors")):
+            raise reviews.PreparationError("Claude Code could not list its skills and connectors just now. Try the card again.")
+        found = found or {"skills": [], "connectors": {}}
+        missing = [n for n in fields.get("skills", []) if n not in found["skills"]] + [
+            n for n in fields.get("connectors", []) if n not in found["connectors"]]
+        if missing:
+            raise reviews.PreparationError("Not available on this computer now: %s." % ", ".join(missing)[:300])
+        skills = [n for n in dict.fromkeys((*fields.get("skills", []), *owner.get("skills", []))) if n in found["skills"]]
+        grants = []
+        for name in fields.get("connectors", []):
+            tools = found["connectors"][name]
+            grants += tools["read"] + [tool for tool in tools["write"] if tool in owner.get("write_tools", [])]
+        return {"skills": tuple(skills), "grants": tuple(dict.fromkeys(grants))}
 
     def choices(self, name, owner):
         """A label's choices: the owner's, and for code the repositories found, narrowed by the owner's list."""
         choices = dict(owner.get(name, {}).get("choices", {}))
+        if LABELS[name].get("picks") and self._catalog:
+            choices["skills"] = self._catalog["skills"][:200]
+            choices["connectors"] = [n for n, tools in self._catalog["connectors"].items()
+                                     if tools["read"] or set(tools["write"]) & set(owner.get(name, {}).get("write_tools", []))][:200]
         if LABELS[name].get("code"):
             found = list(self.repositories())
             choices["repo"] = [r for r in found if r in choices["repo"]] if choices.get("repo") else found
@@ -579,6 +662,9 @@ class Board:
                 if row["status"] in ("claimed", "running"):
                     cancel = row["task_id"] if row["status"] == "running" else self._submitted(db, row)
                 changes["status"] = value["status"]
+                if row["status"] == "done" and value["status"] == "backlog" and row["agent"] and self._distrust(
+                        db, row["label"], json.loads(row["work"] or "{}").get("agent") or row["agent"]):
+                    notes.append("The board asks again about results of this kind")
                 stopped = "; Ataria finishes the jobs on its own" if LABELS[row["label"]].get("engine") else "; its run was stopped"
                 notes.append(("Moved to the backlog" if value["status"] == "backlog" else "Marked done")
                              + (stopped if row["status"] in ("claimed", "running") else ""))
@@ -608,10 +694,70 @@ class Board:
         return found["task_id"] if found else None
 
     # --- decisions ---
-    def _decide(self, db, card_id, kind, title, detail, needs_unlock=False, expires_at=None):
+    def _decide(self, db, card_id, kind, title, detail, needs_unlock=False, expires_at=None, agent=None, label=None):
         db.execute("INSERT INTO decisions(decision_id, card_id, kind, title, detail, state, expires_at, needs_unlock, "
-                   "single_use, created_at) VALUES (?,?,?,?,?,'pending',?,?,1,?)",
-                   (str(uuid4()), card_id, kind, title[:300], detail[:4000], expires_at, int(needs_unlock), self.stamp()))
+                   "single_use, created_at, agent, label) VALUES (?,?,?,?,?,'pending',?,?,1,?,?,?)",
+                   (str(uuid4()), card_id, kind, title[:300], detail[:4000], expires_at, int(needs_unlock), self.stamp(), agent, label))
+
+    # --- trust: an agent earns finishing one kind of card without asking, and loses it with one bad result ---
+    def accepted_in_a_row(self, db, label, agent):
+        count = 0
+        for row in db.execute("SELECT kind, state FROM decisions WHERE label=? AND agent=? AND state IN ('approved','denied') "
+                              "ORDER BY decided_at DESC, seq DESC LIMIT 200", (label, agent)):
+            if row["kind"] != "accept_result" or row["state"] != "approved":
+                break   # a result sent back, or an earlier answer about trust: count from there
+            count += 1
+        return count
+
+    def trusted(self, db, label, agent):
+        return db.execute("SELECT 1 FROM trust WHERE label=? AND agent=?", (label, agent)).fetchone() is not None
+
+    def _earn(self, db, label, agent):
+        """After an accepted result: offer trust once the row is long enough."""
+        if (agent is None or self.trusted(db, label, agent) or self.accepted_in_a_row(db, label, agent) < TRUST_AFTER
+                or db.execute("SELECT 1 FROM decisions WHERE kind='trust_label' AND label=? AND agent=? AND state='pending'",
+                              (label, agent)).fetchone()):
+            return
+        effect = ("When the reviewer approves a change, it becomes a branch without asking you. Changes to build, release or "
+                  "permission files are still shown to you." if label == "code"
+                  else "Results go straight to Done and you get a notification.")
+        self._decide(db, None, "trust_label", "Stop asking about %s by %s?" % (LABELS[label]["title"], agent),
+                     "You accepted the last %d in a row. %s Sending one back, or a failed one, brings the question back."
+                     % (TRUST_AFTER, effect), needs_unlock=True, agent=agent, label=label)
+
+    def _distrust(self, db, label, agent):
+        if db.execute("DELETE FROM trust WHERE label=? AND agent=?", (label, agent)).rowcount != 1:
+            return False
+        at = self.stamp()   # an answered question, so the row of accepted results starts again from here
+        db.execute("INSERT INTO decisions(decision_id, kind, title, detail, state, needs_unlock, single_use, created_at, "
+                   "decided_at, decided_by, agent, label) VALUES (?,'trust_label',?,'','denied',1,1,?,?,'board',?,?)",
+                   (str(uuid4()), "Asking again about %s by %s" % (LABELS[label]["title"], agent), at, at, agent, label))
+        return True
+
+    def set_trust(self, label, agent, trusted):
+        """The owner takes trust back. It can only be given by answering the board's question."""
+        self.label(label)
+        if trusted:
+            raise ApiError(422, "invalid_request", "Trust is earned: answer the question when it comes.")
+        with self.store.transaction() as db:
+            self._distrust(db, label, agent)
+        return self.statistics()
+
+    def statistics(self, days=30):
+        since = self.now() - timedelta(days=days)
+        agents = self.store.agent_runs(since.timestamp())
+        with self.store.connection() as db:
+            answered = db.execute("SELECT agent, sum(state='approved') AS accepted, sum(state='denied') AS sent_back FROM decisions "
+                                  "WHERE kind='accept_result' AND agent IS NOT NULL AND state IN ('approved','denied') AND decided_at>=? "
+                                  "GROUP BY agent", (stamp(since),)).fetchall()
+            pairs = db.execute("SELECT DISTINCT label, agent FROM decisions WHERE kind='accept_result' AND agent IS NOT NULL "
+                               "AND label IS NOT NULL ORDER BY label, agent").fetchall()
+            trust = [{"label": p["label"], "title": LABELS[p["label"]]["title"], "agent": p["agent"],
+                      "trusted": self.trusted(db, p["label"], p["agent"]),
+                      "accepted_in_a_row": self.accepted_in_a_row(db, p["label"], p["agent"]), "needed": TRUST_AFTER}
+                     for p in pairs if p["label"] in LABELS]
+        results = {row["agent"]: (row["accepted"], row["sent_back"]) for row in answered}
+        return {**agent_statistics(agents, days, results), "limits": self.limits(), "trust": trust[:100]}
 
     def _pending(self, db, card_id):
         self._expire(db)
@@ -659,6 +805,13 @@ class Board:
             card = db.execute("SELECT * FROM cards WHERE card_id=?", (row["card_id"],)).fetchone() if row["card_id"] else None
             if card is not None:
                 self._apply(db, row["kind"], card, approve, note, by)
+            if row["kind"] == "trust_label" and approve:
+                db.execute("INSERT OR IGNORE INTO trust(label, agent, since) VALUES (?,?,?)", (row["label"], row["agent"], self.stamp()))
+            elif row["kind"] == "accept_result" and row["agent"] is not None:
+                if approve:
+                    self._earn(db, row["label"], row["agent"])
+                else:
+                    self._distrust(db, row["label"], row["agent"])
             result = self._decision_view(db.execute("SELECT * FROM decisions WHERE decision_id=?", (decision_id,)).fetchone())
         self.wake()
         return result
@@ -994,7 +1147,7 @@ class Board:
                 self._end_code(row, "failed", str(error))
                 continue
             if row["stage"] != "review":
-                work["answer"] = summary
+                work["answer"], work["agent"] = summary, snapshot["provider"]
                 if not diff.strip():
                     self._offer_code(row, work, "", "No files were changed.")
                 else:
@@ -1027,13 +1180,21 @@ class Board:
             self._change(db, row["card_id"], status="review", stage="offered", work=encode(work),
                          result=(detail + ("\n\n" + diff if diff else ""))[:20000])
             self._history(db, row["card_id"], "board", "Change ready for review. " + passed)
-            self._decide(db, row["card_id"], "accept_result", "Accept change: %s" % row["title"], detail, needs_unlock=True)
+            agent = work.get("agent")
+            if coding.verdict(review) and not coding.guarded(diff) and self.trusted(db, "code", agent):
+                self._change(db, row["card_id"], status="running", stage="deliver")
+                self._history(db, row["card_id"], "board", "Accepted without asking: you trust %s with this" % agent)
+                return
+            self._decide(db, row["card_id"], "accept_result", "Accept change: %s" % row["title"], detail, needs_unlock=True,
+                         agent=agent, label="code")
 
     def _end_code(self, row, status, text):
         with self.store.transaction() as db:
             if self._still(db, row) is None:
                 return
             self._change(db, row["card_id"], status=status, stage=None)
+            if status == "failed" and row["stage"] != "deliver" and row["agent"]:
+                self._distrust(db, "code", json.loads(row["work"] or "{}").get("agent") or row["agent"])
             self._history(db, row["card_id"], "board", text if status == "done" else "Failed: " + text)
             self._notice(db, status, row["title"], text, row["card_id"])
         if row["stage"] != "deliver" or status == "done":      # an accepted change that could not be added is kept
@@ -1064,7 +1225,9 @@ class Board:
                 raise reviews.PreparationError("The repository is no longer in a workspace where an agent may write.")
             await asyncio.to_thread(shop.open, source)
             return {"project_path": str(shop.work), "notes_dir": None, "model": writer[1]}
-        return {"web": True} if label.get("web") else {}
+        if label.get("web"):
+            return {"web": True}
+        return await self.granted(row) if label.get("picks") else {}
 
     def tick(self):
         """One pass: due templates, finished runs, claimed cards that have not started, then the next claims."""
@@ -1081,6 +1244,26 @@ class Board:
             if not LABELS[row["label"]].get("engine"):
                 self._start(row)
 
+    def day_start(self):
+        local = self.now().astimezone(self.zone)
+        return datetime.combine(local.date(), time(0), self.zone)
+
+    def limits(self):
+        """Today's use by cards against the owner's limits. A card that has started may still finish its reviews."""
+        runs, tokens = self.store.card_use(self.day_start().timestamp())
+        reached = runs >= self.config.runs_per_day or (self.config.tokens_per_day is not None and tokens >= self.config.tokens_per_day)
+        return {"runs_today": runs, "runs_per_day": self.config.runs_per_day, "tokens_today": tokens,
+                "tokens_per_day": self.config.tokens_per_day, "reached": reached}
+
+    def _over_limit(self, db):
+        """Whether agents may start no more cards today; the owner hears it once a day."""
+        limits = self.limits()
+        if limits["reached"] and db.execute("SELECT 1 FROM notices WHERE title=? AND created_at>=?",
+                                            (LIMIT_TITLE, stamp(self.day_start()))).fetchone() is None:
+            self._notice(db, "failed", LIMIT_TITLE, "Agents ran %d times for your cards today (%s tokens reported). The other "
+                         "cards wait until tomorrow. Your own chats are not affected." % (limits["runs_today"], format(limits["tokens_today"], ",")))
+        return limits["reached"]
+
     def claim(self):
         """Claim the next ticked backlog card an agent can run; one claim per card (backlog -> claimed)."""
         with self.store.connection() as db:
@@ -1090,6 +1273,7 @@ class Board:
             # Ataria's jobs do not use the gateway's queue, so they and the agents' cards wait only for their own kind.
             active = [bool(LABELS.get(r["label"], {}).get("engine")) for r in
                       db.execute("SELECT label FROM cards WHERE status IN ('claimed','running')")]
+            full = None
             for row in db.execute("SELECT * FROM cards WHERE status='backlog' AND assign_to_agent=1 "
                                   "ORDER BY due IS NULL, due, created_at, card_id").fetchall():
                 label = LABELS.get(row["label"])
@@ -1101,6 +1285,10 @@ class Board:
                     continue   # its last run is still stopping, in the same folder
                 if self.ataria_run is None if engine else not self.can_run(label["execution_profile"]):
                     continue
+                if not engine:
+                    full = self._over_limit(db) if full is None else full
+                    if full:
+                        continue
                 changed = db.execute("UPDATE cards SET status='claimed', run=run+1, wait_reason=NULL, stage=?, work=NULL, "
                                      "version=version+1, updated_at=? WHERE card_id=? AND status='backlog'",
                                      ("write" if label.get("code") else None, self.stamp(), row["card_id"])).rowcount
@@ -1171,12 +1359,12 @@ class Board:
                 agent = card["agent"] or "agent"
                 if state == "succeeded":
                     label = LABELS[card["label"]]
-                    if label["review"]:
+                    if label["review"] and not self.trusted(db, card["label"], agent):
                         self._change(db, card["card_id"], status="review", result=summary[:20000])
                         self._history(db, card["card_id"], agent, "Result ready for review")
                         self._decide(db, card["card_id"], "accept_result", "Accept result: %s" % card["title"],
                                      summary or "The agent finished without a written answer.",
-                                     needs_unlock=label["unlock"])
+                                     needs_unlock=label["unlock"], agent=agent, label=card["label"])
                     else:
                         self._change(db, card["card_id"], status="done", result=summary[:20000])
                         self._history(db, card["card_id"], agent, "Done")
@@ -1184,6 +1372,8 @@ class Board:
                 else:
                     reason = summary or "The task record is missing."
                     self._change(db, card["card_id"], status="failed")
+                    if state != "cancelled":
+                        self._distrust(db, card["label"], agent)
                     self._history(db, card["card_id"], agent, "Failed (%s): %s" % (state, reason))
                     self._notice(db, "failed", card["title"], reason, card["card_id"])
                 shutil.rmtree(self.run_folder(card["card_id"]), ignore_errors=True)
@@ -1231,6 +1421,8 @@ class Board:
             due = request.get("due")
             if due is not None and (not isinstance(due, str) or not DATE.fullmatch(due)):
                 raise ApiError(422, "invalid_request", "due must be a date, YYYY-MM-DD.")
+            if set(fields) & {f["name"] for f in PICKS}:
+                raise ApiError(422, "invalid_request", "Only the owner picks a card's skills and connectors.")
             self.check_fields(label, fields)
             self.check_assignment(label, assign)
             self.check_due(due)

@@ -253,6 +253,11 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None, others=
         board.start_task, board.can_run = board_start, board_can_run
         manager.prepare = board.prepare_run
         board.repositories = board_repositories
+        if hasattr(adapter, "picks"):
+            async def board_picks():
+                project = board_project("inspect")
+                return await adapter.picks(settings.projects[project]["path"]) if project else None
+            board.picks = board_picks
         board.agents = lambda: [(name, caps.models) for name, caps in ((n, a.capabilities()) for n, a in adapters.items())
                                 if caps.available and set(boards.CODE_STAGES.values()) <= set(caps.execution_profiles)]
 
@@ -841,6 +846,18 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None, others=
         return contract.validate("ToolCatalog", {"provider": capability.provider, "project_id": project_id,
                                                  "execution_profile": profile, **catalog})
 
+    @api.get("/agents")
+    async def agents(request: Request):
+        days = integer(request.query_params.get("days", "30"), 1, 365)
+        value = board.statistics(days) if board is not None else boards.agent_statistics(
+            store.agent_runs(time.time() - days * 86400), days)
+        return contract.validate("AgentStatistics", value)
+
+    @api.post("/agents/trust")
+    async def agent_trust(request: Request):
+        found, value = board_on(), await body(request, "AgentTrust")
+        return contract.validate("AgentStatistics", found.set_trust(value["label"], value["agent"], value["trusted"]))
+
     @api.get("/events")
     async def events(request: Request):
         after = integer(request.query_params.get("after", "0"))
@@ -969,7 +986,9 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None, others=
 
     @api.get("/labels")
     async def list_labels():
-        return contract.validate("Labels", board_on().labels())
+        found = board_on()
+        await found.catalog()
+        return contract.validate("Labels", found.labels())
 
     @api.get("/cards")
     async def list_cards(request: Request):

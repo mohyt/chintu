@@ -16,7 +16,7 @@ from typing import AsyncIterator
 import uuid
 
 from .confinement import SECRET_PLACES
-from .types import MAX_INSTRUCTION, AdapterCapabilities, AdapterEvent, TaskCommand, bounded_text, result
+from .types import MAX_INSTRUCTION, AdapterCapabilities, AdapterEvent, TaskCommand, bounded_text, result, usage
 
 
 @dataclass(frozen=True)
@@ -273,7 +273,7 @@ class LocalAdapter:
                 yield AdapterEvent("interrupted", result("Provider process ended without a confirmed outcome.", error="process_lost", partial_effects=True), session)
             else:
                 payload = terminal.payload or result(summary or "Provider finished.")
-                yield AdapterEvent(terminal.kind, payload, session)
+                yield AdapterEvent(terminal.kind, payload, session, terminal.usage)
         except VersionChanged:
             yield AdapterEvent("failed", result("%s was updated on this computer, so Chintu must check its limits again. "
                                                 "Run there: chintu-desktop %s on" % (self.provider.capitalize(), self.provider),
@@ -362,7 +362,12 @@ class CodexAdapter(LocalAdapter):
             if item.get("type") != "reasoning":
                 return [AdapterEvent("progress", {"text": "Provider completed an operation."})], None
         if kind == "turn.completed":
-            return [AdapterEvent("succeeded", {})], None
+            used = record.get("usage") if isinstance(record.get("usage"), dict) else {}
+            whole, cached = used.get("input_tokens"), used.get("cached_input_tokens")
+            fresh = max(0, whole - cached) if type(whole) is int and type(cached) is int else whole
+            # Codex counts the whole session so far, not this turn; the gateway takes off what it already knows.
+            return [AdapterEvent("succeeded", {}, usage={
+                **usage(fresh, cached, used.get("output_tokens")), "session_total": True})], None
         if kind == "turn.failed":
             return [AdapterEvent("failed", result("Provider reported task failure.", error="provider_failure", partial_effects=True))], None
         if kind == "error":

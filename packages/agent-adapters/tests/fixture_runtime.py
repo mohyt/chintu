@@ -66,6 +66,6 @@ if claude:
           "session_id": SESSION, "permission_denials": [{"tool_name": "Bash"}] if text == "[permission]" else []})
 else:
     emit({"type": "item.completed", "item": {"type": "agent_message", "text": reply}})
-    emit({"type": "turn.failed", "error": {"message": "SECRET"}} if text == "[fail]" else {"type": "turn.completed", "usage": {}})
+    emit({"type": "turn.failed", "error": {"message": "SECRET"}} if text == "[fail]" else {"type": "turn.completed", "usage": {"input_tokens": 10, "cached_input_tokens": 4, "output_tokens": 2}})
 if text == "[exit-after-success]":
     sys.exit(7)

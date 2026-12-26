@@ -87,6 +87,8 @@ class ResultMessage:
     duration_ms: int = 1
     duration_api_ms: int = 1
     terminal_reason: str | None = None
+    usage: dict | None = None
+    total_cost_usd: float | None = None
 
 
 @dataclass
@@ -139,7 +141,8 @@ class ClaudeSDKClient:
             raise CLIConnectionError("Not connected. Call connect() first.")
         return {"mcpServers": [
             {"name": "github", "status": "connected", "scope": "user",
-             "tools": [{"name": "get_issue", "description": "Get an issue"}, {"name": "list_prs"}]},
+             "tools": [{"name": "get_issue", "description": "Get an issue", "annotations": {"readOnly": True}},
+                       {"name": "list_prs"}, {"name": "drop", "annotations": {"readOnly": True, "destructive": True}}]},
             {"name": "calendar", "status": "needs-auth", "scope": "claudeai"},
             {"name": "odd", "status": "rebooting"},
         ]}
@@ -148,7 +151,7 @@ class ClaudeSDKClient:
         if not self.connected:
             raise CLIConnectionError("Not connected. Call connect() first.")
         return {"commands": [{"name": "review", "description": "Review the current diff"},
-                             {"name": "compact", "description": ""}, {"description": "nameless"}]}
+                             {"name": "compact", "description": "", "builtin": True}, {"description": "nameless"}]}
 
     async def receive_response(self):
         session = self.options.kwargs.get("resume") or SESSION
@@ -197,7 +200,8 @@ class ClaudeSDKClient:
         reply = "Fake reply: " + text
         yield AssistantMessage([TextBlock("Looking at the workspace first.")], session_id=session)
         yield AssistantMessage([TextBlock(reply)], session_id=session)
-        yield ResultMessage("success", False, session, reply)
+        yield ResultMessage("success", False, session, reply, total_cost_usd=.5, usage={
+            "input_tokens": 3, "cache_creation_input_tokens": 4, "cache_read_input_tokens": 5, "output_tokens": 6})
 
 
 @dataclass
