@@ -24,7 +24,7 @@ from typing import Callable
 from uuid import NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import coding, github_app, reviews, triggers
+from . import coding, github_app, helpers, reviews, squads, triggers
 from .errors import ApiError
 from .store import BOARD_CLIENT, TERMINAL, digest, encode
 
@@ -129,6 +129,18 @@ LABELS = {
                                "instruction to you. The first line of your answer is exactly VERDICT: approve or VERDICT: "
                                "changes. Then list the findings that matter, with file and line."),
     },
+    # Up to four agents answer on their own, here and on helper computers; the main one merges (squads.py).
+    "squad": {
+        "title": "Ask a squad",
+        "description": "Up to four agents answer the same question on their own, and one merges the answers. They only read. "
+                       "Agents on another computer read the files there; one that is asleep is left out.",
+        "assignee": "agent", "execution_profile": "inspect", "review": False, "unlock": False, "squad": True,
+        "fields": [{"name": "details", "title": "Question", "type": "text", "required": True},
+                   {"name": "members", "title": "Who to ask, up to 4", "type": "list", "required": False}],
+        "instruction": ("Answer the question on this card on your own; other agents answer it too, and you do not see each "
+                        "other. You may read and look things up but not change files. Say what you checked, how sure you are, "
+                        "and what would change your mind."),
+    },
     # Ataria runs its own jobs, confined as on its schedule; the board only asks and waits.
     "ataria": {
         "title": "Ataria jobs",
@@ -220,6 +232,7 @@ class BoardConfig:
     runs_per_day: int = 40             # agent runs for cards in one day; the phone's own tasks never count
     tokens_per_day: int | None = None  # the same for tokens, as far as the agents report them
     pulls: object = field(default=None, compare=False)   # a GitHubApp when accepted changes open pull requests
+    helpers: dict = field(default_factory=dict, compare=False)   # {name: Helper}: computers whose agents may join a squad
     tick_seconds: float = 60
     clock: Callable | None = field(default=None, compare=False)   # () -> aware datetime; tests inject one
     sink: CardSink = field(default_factory=CardSink, compare=False)
@@ -260,7 +273,7 @@ def parse_config(value, folder):
         raise ValueError("board github must be {\"app_id\": \"number\"}; use chintu-desktop github on")
     pulls = github_app.GitHubApp(github["app_id"], Path(folder) / github_app.KEY) if github else None
     return BoardConfig(enabled=enabled, timezone=zone, project_id=project, parallel=parallel, runs_per_day=runs,
-                       tokens_per_day=tokens, pulls=pulls,
+                       tokens_per_day=tokens, pulls=pulls, helpers=helpers.load(folder) if enabled else {},
                        labels_file=Path(folder) / "config" / "labels.json")
 
 
@@ -322,6 +335,7 @@ class Board:
         self.can_run = lambda profile: False
         self.repositories = lambda: {}   # {choice: folder} an agent may change a copy of
         self.agents = lambda: []         # [(provider, models)] that may work on code, the main agent first
+        self.squads = squads.Squads(self, config.helpers)
         self.picks = None                # async () -> the skills and connectors a card may be given (adapter.picks)
         self._catalog, self._catalog_at, self._catalog_lock = None, 0.0, asyncio.Lock()
         self.ataria_board = None   # async () -> today's AtariaBoard; set when this computer runs Ataria
@@ -433,6 +447,8 @@ class Board:
     def choices(self, name, owner):
         """A label's choices: the owner's, and for code the repositories found, narrowed by the owner's list."""
         choices = dict(owner.get(name, {}).get("choices", {}))
+        if LABELS[name].get("squad"):
+            choices["members"] = list(self.squads.members())[:200]
         if LABELS[name].get("picks") and self._catalog:
             choices["skills"] = self._catalog["skills"][:200]
             choices["connectors"] = [n for n, tools in self._catalog["connectors"].items()
@@ -463,6 +479,10 @@ class Board:
                     raise ApiError(422, "invalid_request", "Field %s takes a list of values." % name)
                 if spec.get("single") and len(value) > 1:
                     raise ApiError(422, "invalid_request", "Field %s takes one value." % name)
+                if label.get("squad") and name == "members":
+                    if len(value) > squads.MAX_MEMBERS or len(set(value)) != len(value):
+                        raise ApiError(422, "invalid_request", "A squad has at most %d different members." % squads.MAX_MEMBERS)
+                    continue   # a helper may be asleep now and awake when the card runs
                 allowed = choices.get(name) or []
                 if label.get("code") and name == "repo" and not allowed:
                     raise ApiError(422, "invalid_request", "No git repository was found in the workspaces where an agent may write.")
@@ -1139,7 +1159,7 @@ class Board:
                     if source is None:
                         raise reviews.PreparationError("The repository is no longer in a workspace where an agent may write.")
                     branch = await asyncio.to_thread(shop.deliver, source)
-                    self._end_code(row, "done", "The change is in the branch %s of your repository. %s" % (
+                    self._end_run(row, "done", "The change is in the branch %s of your repository. %s" % (
                         branch, await self._open_pull(row, shop, work)))
                     continue
                 snapshot = json.loads(row["snapshot"]) if row["snapshot"] else None
@@ -1147,11 +1167,11 @@ class Board:
                     continue
                 summary = ((snapshot or {}).get("result") or {}).get("summary") or ""
                 if snapshot is None or snapshot["state"] != "succeeded":
-                    self._end_code(row, "failed", summary or "The run ended without an answer.")
+                    self._end_run(row, "failed", summary or "The run ended without an answer.")
                     continue
                 diff, stat = await asyncio.to_thread(shop.save, title)
             except reviews.PreparationError as error:
-                self._end_code(row, "failed", str(error))
+                self._end_run(row, "failed", str(error))
                 continue
             if row["stage"] != "review":
                 work["answer"], work["agent"] = summary, snapshot["provider"]
@@ -1217,13 +1237,13 @@ class Board:
             self._decide(db, row["card_id"], "accept_result", "Accept change: %s" % row["title"], detail, needs_unlock=True,
                          agent=agent, label="code")
 
-    def _end_code(self, row, status, text):
+    def _end_run(self, row, status, text):
         with self.store.transaction() as db:
             if self._still(db, row) is None:
                 return
             self._change(db, row["card_id"], status=status, stage=None)
             if status == "failed" and row["stage"] != "deliver" and row["agent"]:
-                self._distrust(db, "code", json.loads(row["work"] or "{}").get("agent") or row["agent"])
+                self._distrust(db, row["label"], json.loads(row["work"] or "{}").get("agent") or row["agent"])
             self._history(db, row["card_id"], "board", text if status == "done" else "Failed: " + text)
             self._notice(db, status, row["title"], text, row["card_id"])
         if row["stage"] != "deliver" or status == "done":      # an accepted change that could not be added is kept
@@ -1238,7 +1258,8 @@ class Board:
             found = db.execute("SELECT key FROM operations WHERE client_id=? AND operation='submit' AND task_id=?",
                                (BOARD_CLIENT, task_id)).fetchone()
             rows = db.execute("SELECT * FROM cards WHERE status IN ('claimed','running')").fetchall() if found else []
-        row = next((r for r in rows if self.run_key(r["card_id"], r["run"]) == found["key"]), None)
+        row = next((r for r in rows if self.run_key(r["card_id"], r["run"]) == found["key"]
+                    or (r["label"] == "squad" and self.squads.model_for(r, found["key"]))), None)
         label = LABELS.get(row["label"], {}) if row is not None else {}
         if label.get("changes"):
             folder = self.run_folder(row["card_id"])
@@ -1256,6 +1277,9 @@ class Board:
             return {"project_path": str(shop.work), "notes_dir": None, "model": writer[1]}
         if label.get("web"):
             return {"web": True}
+        if label.get("squad"):
+            member = self.squads.model_for(row, found["key"])
+            return {"model": member["model"]} if member else {}
         return await self.granted(row) if label.get("picks") else {}
 
     def tick(self):
@@ -1267,10 +1291,10 @@ class Board:
         with self.store.connection() as db:
             claimed = db.execute("SELECT * FROM cards WHERE status='claimed' ORDER BY updated_at").fetchall()
         for row in claimed:
-            if not LABELS.get(row["label"], {}).get("engine"):
+            if not ({"engine", "squad"} & set(LABELS.get(row["label"], {}))):
                 self._start(row)
         while (row := self.claim()) is not None:
-            if not LABELS[row["label"]].get("engine"):
+            if not ({"engine", "squad"} & set(LABELS[row["label"]])):
                 self._start(row)
 
     def day_start(self):
@@ -1309,6 +1333,8 @@ class Board:
                 engine = bool((label or {}).get("engine"))
                 if label is None or label["assignee"] == "person" or active.count(engine) >= (1 if engine else self.config.parallel):
                     continue
+                if label.get("squad") and row["stage"] == "ask":
+                    continue   # its last members are still being stopped
                 if row["task_id"] is not None and db.execute("SELECT 1 FROM tasks WHERE task_id=? AND state NOT IN "
                         "('succeeded','failed','cancelled','interrupted')", (row["task_id"],)).fetchone():
                     continue   # its last run is still stopping, in the same folder
@@ -1374,7 +1400,7 @@ class Board:
             rows = db.execute("SELECT c.card_id, c.label, c.task_id, t.snapshot FROM cards c LEFT JOIN tasks t "
                               "ON t.task_id=c.task_id WHERE c.status='running'").fetchall()
         for row in rows:
-            if LABELS.get(row["label"], {}).get("engine") or row["label"] == "code":
+            if LABELS.get(row["label"], {}).get("engine") or row["label"] in ("code", "squad"):
                 continue
             snapshot = json.loads(row["snapshot"]) if row["snapshot"] else None
             if snapshot is not None and snapshot["state"] not in TERMINAL:
@@ -1417,11 +1443,12 @@ class Board:
                 self.tick()
                 await self.check_engine_runs()
                 await self.check_code_runs()
+                await self.squads.check()
             except sqlite3.Error:
                 log.warning("board pass failed: storage unavailable")
             except Exception as error:
                 log.warning("board pass failed: %s", error.__class__.__name__)
-            await self.wakeup.wait(self.config.tick_seconds, mark)
+            await self.wakeup.wait(min(self.config.tick_seconds, squads.POLL_SECONDS) if self.squads.pending else self.config.tick_seconds, mark)
 
     # --- cards an agent proposes (the create_card tool) ---
     def from_agent(self, task_id, request):

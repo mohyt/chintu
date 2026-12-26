@@ -117,6 +117,21 @@ An `ataria` card names one or more of Ataria's jobs in `jobs`, such as `news`. A
 
 The gateway claims a ticked card and runs it as an ordinary task, through the same queue, adapters, confinement and limits as a phone request. Its prompt is built from the label's instruction, the owner's extra instructions and the card's title and fields. When the task finishes, the card moves to Review with an `accept_result` decision, or straight to Done for labels without review. If the task fails, is cancelled or is interrupted, the card moves to Failed. A card in flight survives a restart and is never run twice.
 
+## Squads
+
+An **Ask a squad** card puts one question to up to four agents. They answer separately and only read; then the main agent merges the answers and says where they differ. The card keeps what each one said. Without a choice, each agent on each computer is asked once, then further models up to four.
+
+To let the agents of another computer join:
+
+1. On that computer: `chintu-desktop pairing-code`.
+2. On the board's computer: `chintu-desktop helper add Mac`, and paste the code. Restart Chintu.
+
+- A helper that is asleep is left out, and the card says so. One that falls asleep while working is given up after ten minutes. One answer is enough.
+- A helper's agents read the first workspace that computer offers for reading, so they see **its** files, not the board computer's.
+- There the question runs like one from a phone: that computer's own chat waits until it is done.
+- The pairing lets the board's computer do there what a paired phone can. `chintu-desktop helper remove Mac` ends it on both sides, `helper list` shows who answers now.
+- A squad uses one run per member and one for the merge; those on a helper do not count towards the board's daily limit.
+
 ## Limits, trust and picks
 
 - **Limits.** Cards may start 40 agent runs a day; `"runs_per_day"` and `"tokens_per_day"` in the `board` block of `chintu.json` change that. A coding card takes two to four runs. When the limit is reached, no new card starts until tomorrow and the phone says so once. A card already started finishes, so a day can end a little above the limit. The owner's own chats never count and never wait. There is no limit in money: on a subscription a run has no price, and an agent reports its cost only afterwards.

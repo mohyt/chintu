@@ -258,6 +258,9 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None, others=
                 project = board_project("inspect")
                 return await adapter.picks(settings.projects[project]["path"]) if project else None
             board.picks = board_picks
+        board.squads.readers = lambda: [(name, caps.models) for name, caps in ((n, a.capabilities()) for n, a in adapters.items())
+                                        if caps.available and "inspect" in caps.execution_profiles]
+        board.squads.stop = lambda task_id: stop_board_task(task_id)
         board.agents = lambda: [(name, caps.models) for name, caps in ((n, a.capabilities()) for n, a in adapters.items())
                                 if caps.available and set(boards.CODE_STAGES.values()) <= set(caps.execution_profiles)]
 
@@ -987,7 +990,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None, others=
     @api.get("/labels")
     async def list_labels():
         found = board_on()
-        await found.catalog()
+        await asyncio.gather(found.catalog(), found.squads.look())
         return contract.validate("Labels", found.labels())
 
     @api.get("/cards")

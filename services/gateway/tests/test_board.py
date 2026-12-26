@@ -149,7 +149,7 @@ class BoardCardTests(BoardApiTests):
         self.app.state.contract.validate("Info", info)
         self.assertEqual(info["features"], ["board"])
         labels = {item["label"]: item for item in self.call("GET", "/labels", schema="Labels")["labels"]}
-        self.assertEqual(set(labels), {"task", "code-review", "invest", "reply", "post", "bill", "ataria", "code"})
+        self.assertEqual(set(labels), {"task", "code-review", "invest", "reply", "post", "bill", "ataria", "code", "squad"})
         self.assertEqual(labels["code-review"]["fields"][0]["choices"], ["example-org/api", "example-org/web"])
         self.assertEqual(labels["invest"]["fields"][0]["choices"], [])
         self.assertTrue(labels["invest"]["review"])
