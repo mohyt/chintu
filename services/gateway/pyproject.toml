@@ -17,3 +17,7 @@ chintu-gateway = "chintu_gateway.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+# The web app at /app/.
+chintu_gateway = ["web/*"]

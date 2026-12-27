@@ -9,7 +9,7 @@ Chintu (Conversational Hands-free Interface to Networked Terminals & Utilities) 
 | `apps/android/` | Kotlin app (API 31+): speech, audio routing, pairing, activity and note modes; `tools/android.py` provisions a workspace-local SDK and Gradle |
 | `apps/desktop/` | Python tray app for macOS and GNOME: phone presence, QR pairing, gateway supervision, Tailscale Serve, revocation |
 | `services/ataria/` | Ataria engine (D25, `docs/13-ataria.md`): profile schema and loader, template renderer, leak check, bundled prompt templates in `src/chintu_ataria/defaults/`. Personal values come only from the owner's local `ataria.json`; `examples/profile.sam.json` is fictional |
-| `services/gateway/` | FastAPI gateway on loopback with SQLite task store, pairing, local-proof endpoints and voice notes |
+| `services/gateway/` | FastAPI gateway on loopback with SQLite task store, pairing, local-proof endpoints and voice notes; `src/chintu_gateway/web/` is the web app for iPhone, iPad and browsers (`docs/16-iphone-and-ipad.md`), plain JavaScript without libraries |
 | `packages/agent-adapters/` | Claude Agent SDK adapter, execution-profile confinement and the scripted fixture |
 | `contracts/` | OpenAPI 3.1 contract, adapter protocol and wire examples; `scripts/check_contract.py` validates them |
 | `tests/` | Integration tests across gateway and adapters |

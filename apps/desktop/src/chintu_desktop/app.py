@@ -691,11 +691,14 @@ def build_parser():
                                      "then print the config path (no tray)"),
                             ("setup", "ask for the Chintu folder, vault, notes, agent folders and permissions, "
                                       "then write them (no tray)"),
-                            ("pair", "print a one-time QR code that pairs a phone, in the terminal (no window)"),
                             ("uninstall-service", "stop and remove the background service (Linux)"),
                             ("install-autostart", "install the login item for this user"),
                             ("uninstall-autostart", "remove the login item for this user")):
         _shared_options(commands.add_parser(name, help=help_text), {})
+    command = commands.add_parser("pair", help="print a one-time QR code that pairs a phone, in the terminal (no window)")
+    _shared_options(command, {})
+    command.add_argument("--web", action="store_true",
+                         help="for the web app on an iPhone, an iPad or in any browser: scan it with the camera")
     for name, help_text in (("background", "run the gateway and the Ataria engine without the tray, for a computer "
                                            "nobody logs in to; stops on SIGTERM"),
                             ("install-service", "run `background` as a systemd user service now and at every boot (Linux)")):
@@ -974,7 +977,7 @@ def main(argv=None):
     if command in ("background", "install-service", "uninstall-service", "pair"):
         from . import background
         if command == "pair":
-            return background.pair(args.port, args.layout)
+            return background.pair(args.port, args.layout, web=args.web)
         if command == "uninstall-service":
             return background.uninstall_service()
         if not args.layout.owns_config:

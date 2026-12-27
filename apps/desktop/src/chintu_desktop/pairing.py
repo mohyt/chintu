@@ -28,6 +28,7 @@ MUTED = "#9691AE"
 ACCENT = "#C7A9FF"
 BORDER = "#48306D"
 
+HINT = "In Chintu on your phone: Add a computer → Scan the QR code"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
@@ -60,6 +61,11 @@ def parse_pairing_code(body):
         raise PairingError("gateway response has an invalid expiry") from error
     return PairingCode(payload=payload, url=str(data.get("url") or ""), name=str(data.get("name") or "This computer"),
                        expires_in=max(0, expires_in))
+
+
+def web_link(code):
+    """What an iPhone's or iPad's own camera opens. The secret is after the #, which is never sent to a server."""
+    return "%s/app/#pair=%s" % (code.url, json.loads(code.payload)["secret"])
 
 
 def _error_message(raw, fallback):
@@ -127,7 +133,7 @@ def show_window(port=DEFAULT_PORT, layout=None, request=request_pairing_code, re
     base = tkfont.nametofont("TkDefaultFont").actual()["family"]
     wordmark = tk.Label(root, text="C H I N T U", fg=ACCENT, bg=BACKGROUND, font=(base, 12))
     heading = tk.Label(root, text="Pair this computer", fg=TEXT, bg=BACKGROUND, font=(base, 20, "bold"))
-    hint = tk.Label(root, text="In Chintu on your phone: Add a computer → Scan the QR code", fg=MUTED,
+    hint = tk.Label(root, text=HINT, fg=MUTED,
                     bg=BACKGROUND, font=(base, 12), wraplength=420, justify="center")
     panel = tk.Frame(root, bg=PANEL, highlightbackground=BORDER, highlightthickness=1, padx=18, pady=18)
     picture = tk.Label(panel, bg=PANEL)
@@ -136,6 +142,16 @@ def show_window(port=DEFAULT_PORT, layout=None, request=request_pairing_code, re
     address = tk.Label(root, text="", fg=TEXT, bg=BACKGROUND, font=(base, 11), wraplength=440)
     status = tk.Label(root, text="", fg=ACCENT, bg=BACKGROUND, font=(base, 11), wraplength=440, justify="center")
     buttons = tk.Frame(root, bg=BACKGROUND)
+    state = {"deadline": None, "image": None, "timer": None, "web": False}
+
+    def switch():
+        state["web"] = not state["web"]
+        other.configure(text="Android phone" if state["web"] else "iPhone, iPad or browser")
+        hint.configure(text="Scan this with the device's camera and open the link" if state["web"] else HINT)
+        load()
+
+    other = tk.Button(buttons, text="iPhone, iPad or browser", command=switch, highlightbackground=BACKGROUND)
+    other.pack(side="left", padx=6)
     refresh = tk.Button(buttons, text="Refresh", command=lambda: load(), highlightbackground=BACKGROUND)
     close = tk.Button(buttons, text="Close", command=root.destroy, highlightbackground=BACKGROUND)
     refresh.pack(side="left", padx=6)
@@ -144,8 +160,6 @@ def show_window(port=DEFAULT_PORT, layout=None, request=request_pairing_code, re
     for widget, pady in ((wordmark, (22, 2)), (heading, (0, 10)), (hint, (0, 14)), (panel, (0, 14)),
                          (expiry, (0, 2)), (address, (0, 6)), (status, (0, 6)), (buttons, (0, 20))):
         widget.pack(pady=pady, padx=28)
-
-    state = {"deadline": None, "image": None, "timer": None}
 
     def tick():
         if state["deadline"] is not None:
@@ -157,7 +171,7 @@ def show_window(port=DEFAULT_PORT, layout=None, request=request_pairing_code, re
         root.update_idletasks()
         try:
             code = request(port, layout)
-            png = render(code.payload)
+            png = render(web_link(code) if state["web"] else code.payload)
         except PairingError as error:
             state["deadline"] = None
             picture.configure(image="", text="No code", fg=MUTED, width=24, height=8)

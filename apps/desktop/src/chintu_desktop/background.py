@@ -228,8 +228,9 @@ def uninstall_service(home=None, runner=subprocess.run, out=print):
 
 # --- pairing in a terminal ---------------------------------------------------------------
 
-def pair(port, layout, out=None, request=pairing.request_pairing_code):
-    """Print a one-time pairing QR code for the phone, made the same way as the tray's window."""
+def pair(port, layout, out=None, request=pairing.request_pairing_code, web=False):
+    """Print a one-time pairing QR code, made the same way as the tray's window: for the Android app, or for
+    the web app on an iPhone, an iPad or in any browser."""
     out = out or sys.stdout
     try:
         code = request(port, layout)
@@ -238,9 +239,12 @@ def pair(port, layout, out=None, request=pairing.request_pairing_code):
         return 1
     import segno
 
-    out.write("Scan this with Chintu on your phone (%s, one use, %s):\n\n"
-              % (code.name, pairing.countdown_text(code.expires_in).lower()))
-    segno.make(code.payload, error="m").terminal(out=out, compact=True, border=2)
-    out.write("\nThe phone needs Tailscale on, on the same tailnet as this computer.\n")
+    out.write("Scan this with %s (%s, one use, %s):\n\n"
+              % ("the device's camera and open the link" if web else "Chintu on your phone",
+                 code.name, pairing.countdown_text(code.expires_in).lower()))
+    segno.make(pairing.web_link(code) if web else code.payload, error="m").terminal(out=out, compact=True, border=2)
+    if web:
+        out.write("\nOr open this link there:\n%s\n" % pairing.web_link(code))
+    out.write("\nThe %s needs Tailscale on, on the same tailnet as this computer.\n" % ("device" if web else "phone"))
     out.flush()
     return 0
