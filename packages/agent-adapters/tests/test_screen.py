@@ -2,7 +2,7 @@ import asyncio
 import copy
 import unittest
 
-from chintu_adapters import screen, screen_gate as gate, screen_linux, screen_mac
+from chintu_adapters import screen, screen_gate as gate, screen_instant, screen_linux, screen_mac
 from chintu_adapters.agent_sdk import ClaudeAgentAdapter
 from chintu_adapters.types import TaskCommand
 
@@ -28,6 +28,11 @@ class GateTest(unittest.TestCase):
         self.verdicts("allow", "none", ("", "To", "Delete reason"), "text")
         self.verdicts("allow", "none", ("Read the whole story",), "link")
         self.verdicts("allow", "none", ("Keep a copy",), "check box")
+
+    def test_a_calculator_works_without_questions(self):
+        for place in ({"app": "gnome-calculator"}, {"app": "Calculator", "program": "com.apple.calculator"}):
+            self.verdicts("allow", "none", ("7", "×", "="), place=place)
+        self.verdicts("ask", "unclear", ("7", "="))
 
     def test_risky_actions_ask(self):
         self.verdicts("ask", "send", ("Send", "Send now", "SUBMIT", "Post", "Publish", "Share…", "Reply", "Call Ana"))
@@ -198,7 +203,7 @@ class FakeDesktop:
         return {"done": True}
 
 
-class SessionTest(unittest.IsolatedAsyncioTestCase):
+class Owner(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.desktop, self.asked, self.answer = FakeDesktop(), [], True
 
@@ -216,6 +221,8 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
             await call
         self.assertIn(part, str(caught.exception))
 
+
+class SessionTest(Owner):
     async def test_a_blocked_window_is_never_read_or_named(self):
         text = await self.session().look()
         self.assertNotIn("Bitwarden", text)
@@ -323,6 +330,28 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         await self.refused(self.session().open("Friendly"), "Terminals")
 
 
+class InstantTest(Owner):
+    def test_only_short_commands_match(self):
+        for words, steps in (("Scroll down", ("keys", "page down", 1)), ("please scroll up two pages.", ("keys", "page up", 2)),
+                             ("Next tab", ("keys", "next tab", 1)), ("open Calculator", ("open", "Calculator")), ("Press Next page", ("press", "Next page")),
+                             ("press escape", ("keys", "escape", 1)), ("click the Reply button", ("press", "Reply"))):
+            self.assertEqual(screen_instant.plan(words), steps, words)
+        for words in ("open the mail and reply to Ana", "scroll down until you see the price", "what is on my screen?", "write hello", "", "press Send, then close it"):
+            self.assertIsNone(screen_instant.plan(words), words)
+
+    async def test_what_would_ask_is_left_to_the_agent(self):
+        session = self.session()
+        self.assertEqual(await screen_instant.run(session, ("press", "next page")), "I pressed next page.")
+        self.assertIsNone(await screen_instant.run(session, ("press", "Nowhere")))
+        for steps in (("press", "Send"), ("keys", "return", 1), ("open", "Terminal")):
+            with self.assertRaises(screen.ScreenError):
+                await screen_instant.run(session, steps)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.desktop.done, [("click", "Next page", None)])
+        await session.click(4)   # the owner is asked again afterwards
+        self.assertEqual(len(self.asked), 1)
+
+
 class AdapterTest(unittest.IsolatedAsyncioTestCase):
     def adapter(self, config=screen.ScreenConfig()):
         return ClaudeAgentAdapter("/bin/true", profiles=("inspect",), screen_config=config, desktop=FakeDesktop)
@@ -333,6 +362,13 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("screen", on.execution_profiles)
         self.assertTrue(on.approvals)
         self.assertFalse(ClaudeAgentAdapter("/bin/true", profiles=("inspect", "screen")).capabilities().available)
+
+    async def test_a_short_command_needs_no_model(self):
+        adapter = self.adapter()
+        events = [e async for e in adapter.run(TaskCommand("t", "a", "/tmp", "Scroll down", "screen"))]
+        self.assertEqual([e.kind for e in events], ["succeeded"])
+        self.assertEqual(events[-1].payload["summary"], "I scrolled down.")
+        self.assertEqual(adapter._screens, {})
 
     async def test_a_run_holds_nothing_but_the_screen_tools(self):
         adapter = self.adapter()

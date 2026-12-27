@@ -687,6 +687,8 @@ class Store:
         if last["state"] == "interrupted" and not row["fork_pending"]:
             return "interrupted"
         if not row["provider_session_id"]:
+            if row["execution_profile"] == "screen":   # short commands there are done without the agent, so there is nothing to lose
+                return None
             # Only context the owner had is worth asking about: with no successful turn there is none.
             had = db.execute("SELECT 1 FROM tasks WHERE conversation_id=? AND state='succeeded' LIMIT 1",
                              (row["conversation_id"],)).fetchone()

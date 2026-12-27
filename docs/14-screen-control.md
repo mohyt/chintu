@@ -1,6 +1,6 @@
 # Screen control from the phone
 
-Plan v0.3 · 27 December 2026 · Decisions D34, D54 · Requirement FR-55 · Issue [#50](https://github.com/mohyt/chintu/issues/50) · Status: first version for Ubuntu built, off by default; the Mac is not built
+Plan v0.4 · 27 December 2026 · Decisions D34, D54, D55 · Requirement FR-55 · Issue [#50](https://github.com/mohyt/chintu/issues/50) · Status: built for Ubuntu and the Mac, off by default
 
 The owner wants Chintu to control a whole remote computer by voice: the phone says what to do, and the paired Mac or Ubuntu machine sees its own screen, clicks and types. This plan records what comparable products do, the proposed design and the questions still open.
 
@@ -10,21 +10,26 @@ The owner wants Chintu to control a whole remote computer by voice: the phone sa
 
 | Part | First version |
 |---|---|
-| Sees | The window's controls and words from the accessibility tree (AT-SPI), on Wayland and X11. No pictures |
-| Acts | Presses, fills and opens through the same tree. It moves no mouse, presses no keys and needs no permission dialog |
-| Decides | Claude, with four tools: `screen_look`, `screen_click`, `screen_type`, `screen_open`. No files, commands, web, connectors or settings of the owner |
+| Sees | The window's controls and words from the accessibility tree: AT-SPI on Ubuntu, Accessibility on the Mac. Pictures only after `screen on --pictures`: one window on the Mac, the whole screen on Ubuntu |
+| Acts | Through the same tree first. Then keys from a fixed list (moving, editing, find, tabs, Return and so on; no quitting, closing or system-wide shortcuts), and with pictures a press at a place |
+| Permission | The Mac asks for Accessibility, and Screen Recording for pictures. Ubuntu asks once for keys and pictures through the desktop's own dialog; without it everything but those works |
+| Decides | Claude, with `screen_look`, `screen_click`, `screen_type`, `screen_key`, `screen_open` and, with pictures, `screen_picture` and `screen_press`. No files, commands, web, connectors or settings of the owner |
+| Short commands | "scroll down", "next tab", "open Calculator", "press Next page" and the like run without a model when the rules allow them without a question; otherwise the agent takes over |
+| Stops | Stop in the chat, and on Ubuntu GNOME's own stop button in the top bar while keys or pictures are in use |
 | Safety gate | `screen_gate.py`: the fixed rules below, each with a test. There is no decision model, so whatever the rules do not recognise asks |
 | Approvals | One exact action with the window's fields as shown, once, within 60 seconds, from an unlocked device; the control is read again before acting, and any change voids the yes |
-| Runs in | The gateway starts a helper with the system's Python for each task, over its standard input and output. No port, so no secret is needed |
+| Runs in | The gateway starts a helper for each task, over its standard input and output: `screen_linux.py` with the system's Python, `screen_mac.py` as part of Chintu.app, which holds the Mac's permission. No port, so no secret is needed |
 
 Differences from the plan below, and why:
 
-- **Ubuntu came first.** It could be tried on a private desktop on the development computer; the Mac could not.
+- **The way it sees and acts follows [Freefall](https://github.com/walidboulanouar/freefall)** (MIT; read for its approach, no code copied): numbered controls before pictures, Accessibility before events, events sent to one application so that the owner's pointer stays put, the desktop portal on Wayland, a check that nothing changed right before acting, and short commands without a model.
+- **A place in a picture always asks when the computer cannot name what is there**, and the question says that only Claude's words describe it. On the Mac the control under the place is usually known, and the ordinary rules apply to it. On Ubuntu a place is refused while a terminal or code editor is open, since it could lie under it.
+- **No picture is taken while a window Chintu may not see is open.** On Ubuntu this covers the windows that offer accessibility; one that does not, and a notification, can appear in a picture.
 - **A web address always asks**, because an address can carry private text away.
 - **Clicking in a terminal is refused too**, because its menus can paste a command.
 - **What an approval showed is removed from the database** once it is answered, expired or stopped. The agent's own transcript stays with Claude Code, like any chat.
 
-What it cannot do yet: scroll, press keys, use applications without accessibility support, tick a GTK 4 check box, show a live view, or run instant commands without a model. Words for risky buttons are known in English only; in another language buttons and short links ask. A recipient that a program shows outside a text field is not on the approval card.
+What it cannot do yet: drag, right-click, show a live view, act while you are still speaking as Freefall does, or stop with a key at the Mac. On Ubuntu keys and pictures need the window in front, and a GTK 4 check box can be ticked only with keys or pictures. An update of the Mac app can make macOS ask for its permission again, because the app is not signed with an Apple developer identity. Words for risky buttons are known in English only; in another language buttons and short links ask. A recipient that a program shows outside a text field is not on the approval card.
 
 ### Trial
 

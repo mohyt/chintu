@@ -120,6 +120,8 @@ def click(control, place, rules=ScreenRules()):
             if words.search(label):
                 return Verdict(ASK, kind, {"pay": "This may pay, buy or agree to something.", "send": "This may send or publish something.",
                                            "delete": "This may delete or lose something.", "system": "This may change the computer."}[kind])
+    if role in BUTTONS and _is(place, ("calculator",)):
+        return Verdict(ALLOW, "none", "Works something out.")
     if role in MOVES or HARMLESS.fullmatch(label):
         return Verdict(ALLOW, "none", "Moves around or shows something.")
     if role in SWITCHES:

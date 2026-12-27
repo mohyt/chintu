@@ -30,7 +30,7 @@ import sys
 from typing import AsyncIterator, Callable
 import uuid
 
-from . import screen
+from . import screen, screen_instant
 from .app_actions import APP_DESCRIPTION, APP_HINT, APP_SCHEMA, APP_TOOL_NAME, app_action_handler
 from .confinement import (APP_TOOL, CARD_TOOL, PROFILE_TOOLS, WEB_TOOLS, guard_for, sandbox_available, sandbox_settings, web_hook,
                           workspace_hook)
@@ -650,6 +650,19 @@ class ClaudeAgentAdapter:
             if command.execution_profile == "desktop":
                 log.warning("task %s runs the desktop profile: bypassPermissions, no workspace confinement",
                             command.task_id[:8])
+            steps = screen_instant.plan(command.instruction) if command.execution_profile == screen.PROFILE else None
+            if steps:
+                said = None
+                with suppress(screen.ScreenError):   # then the agent does it, or says why not
+                    said = await within(screen_instant.run(self._screens[command.attempt_id], steps))
+                if command.attempt_id in self._cancelled:
+                    yield AdapterEvent("cancelled", final_result("Stopped.", partial_effects=said is not None), session)
+                    return
+                if said:
+                    if session:   # a new chat has none yet: the agent's first answer brings it
+                        yield AdapterEvent("started", {}, session)
+                    yield AdapterEvent("succeeded", final_result(said), session)
+                    return
             client = sdk.ClaudeSDKClient(options=options)
             self._clients[command.attempt_id] = client
             await within(client.connect())
