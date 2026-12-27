@@ -19,3 +19,5 @@ JAVA=${JAVA_HOME:+$JAVA_HOME/bin/}java
 "$JAVA" -cp "$TEST_DIR" CardBoardTest
 "$JAVAC" -d "$TEST_DIR" app/src/main/java/ai/chintu/core/AppAction.java app/src/main/java/ai/chintu/core/VoiceCommand.java tests/AppActionTest.java
 "$JAVA" -cp "$TEST_DIR" AppActionTest
+"$JAVAC" -d "$TEST_DIR" app/src/main/java/ai/chintu/core/LiveOutbox.java tests/LiveOutboxTest.java
+"$JAVA" -cp "$TEST_DIR" LiveOutboxTest

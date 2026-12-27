@@ -240,6 +240,11 @@ def main():
             portal["stream"], portal["size"] = streams[0][0], streams[0][1].get("size")
         return True
 
+    def glance(request):
+        """Something that differs when the window in front does; much cheaper than a look."""
+        app, window = next(((a, w) for a, w in windows() if has(w, "ACTIVE")), (None, None))
+        return {"now": hash(json.dumps([d for _, d in walk(window)[0]] + [window.get_name()])) if window is not None else 0}
+
     def photograph():
         """The shared screen now, as a small RGB picture."""
         if not allowed() or "stream" not in portal:
@@ -295,19 +300,40 @@ def main():
         portal["spot"] = around(request["x"], request["y"])[0]
         return found
 
-    def press(request):
-        if spot_changed(request) or {**focused(), "control": request["expect"]["control"]} != request["expect"]:
-            raise LookupError("The screen changed. Look again.")
+    def notify(method, signature, *values):
+        bus.call_sync(PORTAL, PORTAL_PATH, "org.freedesktop.portal.RemoteDesktop", method,
+                      GLib.Variant(signature, (portal["session"], {}, *values)), None, Gio.DBusCallFlags.NONE, 2000)
+
+    def point_at(request):
         width, height = portal["picture"]
-        notify = lambda method, signature, *values: bus.call_sync(PORTAL, PORTAL_PATH, "org.freedesktop.portal.RemoteDesktop", method,
-                                                                  GLib.Variant(signature, (portal["session"], {}, *values)), None, Gio.DBusCallFlags.NONE, 2000)
         for step in (.3, .7):   # moving first lets the window notice the pointer; a press right away can get lost
             notify("NotifyPointerMotionAbsolute", "(oa{sv}udd)", portal["stream"], (request["x"] + step) * portal["size"][0] / width,
                    (request["y"] + step) * portal["size"][1] / height)
             time.sleep(.15)
-        for state in (1, 0):
-            notify("NotifyPointerButton", "(oa{sv}iu)", 0x110, state)
+
+    def press(request):
+        if spot_changed(request) or {**focused(), "control": request["expect"]["control"]} != request["expect"]:
+            raise LookupError("The screen changed. Look again.")
+        width, height = portal["picture"]
+        if request.get("to") and not (0 <= request["to"][0] < width and 0 <= request["to"][1] < height):
+            raise LookupError("That place is outside the picture.")
+        point_at(request)
+        if "down" in request:
+            for _ in range(abs(request["down"])):
+                notify("NotifyPointerAxisDiscrete", "(oa{sv}ui)", 0, 1 if request["down"] > 0 else -1)
+                time.sleep(.02)
+            return {"done": True}
+        how, to, button = request.get("how", "click"), request.get("to"), 0x111 if request.get("how") == "right" else 0x110
+        for _ in range(2 if how == "double" else 1):
+            notify("NotifyPointerButton", "(oa{sv}iu)", button, 1)
             time.sleep(.03)
+            for part in range(1, 13) if how == "drag" else ():   # in small steps, or applications take it for a jump
+                notify("NotifyPointerMotionAbsolute", "(oa{sv}udd)", portal["stream"],
+                       (request["x"] + (to[0] - request["x"]) * part / 12 + .5) * portal["size"][0] / width,
+                       (request["y"] + (to[1] - request["y"]) * part / 12 + .5) * portal["size"][1] / height)
+                time.sleep(.02)
+            notify("NotifyPointerButton", "(oa{sv}iu)", button, 0)
+            time.sleep(.05)
         return {"done": True}
 
     def spot_changed(request):
@@ -355,7 +381,7 @@ def main():
         raise LookupError("No application has that name.")
 
     orders = {"windows": lambda r: {"windows": listing()}, "look": look, "describe": lambda r: again(r["id"])[1], "act": act,
-              "focus": lambda r: focused(), "picture": picture, "spot": spot, "press": press, "keys": keys, "permission": lambda r: {"granted": allowed(bool(r.get("ask")))}, "open": launch}
+              "focus": lambda r: focused(), "glance": glance, "picture": picture, "spot": spot, "press": press, "scroll": press, "keys": keys, "permission": lambda r: {"granted": allowed(bool(r.get("ask")))}, "open": launch}
     for line in sys.stdin:
         try:
             request = json.loads(line)

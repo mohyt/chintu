@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Chintu text task API",
-    "version": "1.5.0",
+    "version": "1.6.0",
     "description": "Android owns speech. This API carries text and task data, never microphone audio. Initial fixtures use a scripted adapter."
   },
   "servers": [
@@ -1999,6 +1999,172 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/tasks/{task_id}/words": {
+      "post": {
+        "operationId": "hearWords",
+        "summary": "Words the owner is speaking",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Chintu-Protocol",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Protocol version. Unsupported/missing versions return 426."
+          },
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 36,
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveHeard"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request/cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with current state or idempotency record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Expired replay cursor or input request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "Protocol mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Queue full or rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Unsupported capability",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage or service unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LiveWords"
+              }
+            }
+          }
+        },
+        "description": "The recognised words of a live task, as they grow. Text only: no sound is ever sent. Since 1.6.0."
       }
     },
     "/api/v1/tasks/{task_id}/release": {
@@ -6689,7 +6855,7 @@
             "type": "integer"
           },
           "api_version": {
-            "const": "1.5.0",
+            "const": "1.6.0",
             "type": "string"
           },
           "features": {
@@ -6698,7 +6864,8 @@
             "items": {
               "type": "string",
               "enum": [
-                "board"
+                "board",
+                "live"
               ]
             },
             "description": "Optional features turned on in this gateway's configuration."
@@ -7072,6 +7239,10 @@
               }
             ],
             "description": "Answer to session_unavailable: start a new session in the same conversation, with a recap of earlier turns or without."
+          },
+          "live": {
+            "type": "boolean",
+            "description": "Only with the `screen` profile: the task acts on the words that arrive at `/words` while the owner speaks, until they end it; `instruction` is only its name. Since 1.6.0."
           }
         },
         "required": [
@@ -7381,6 +7552,10 @@
               }
             ],
             "description": "The model the task runs with; null for the runtime's default. Absent on tasks from before 1.1.0."
+          },
+          "live": {
+            "type": "boolean",
+            "description": "Whether the task listens to `/words`; absent means false. Since 1.6.0."
           }
         },
         "required": [
@@ -10932,6 +11107,55 @@
           "label",
           "agent",
           "trusted"
+        ]
+      },
+      "LiveWords": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "utterance": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000,
+            "description": "Counts the owner's utterances within the task."
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000,
+            "description": "Grows with each message of one utterance; an older or repeated one is ignored."
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 4000,
+            "description": "Everything recognised in this utterance so far, not only what is new."
+          },
+          "final": {
+            "type": "boolean",
+            "description": "The utterance is over and its text will not change."
+          },
+          "end": {
+            "type": "boolean",
+            "description": "Live mode is over; work already given is finished first."
+          }
+        },
+        "required": [
+          "utterance",
+          "seq",
+          "text"
+        ]
+      },
+      "LiveHeard": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "heard": {
+            "type": "boolean",
+            "description": "False when the message was older than one already heard."
+          }
+        },
+        "required": [
+          "heard"
         ]
       }
     }

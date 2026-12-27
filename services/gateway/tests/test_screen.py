@@ -34,6 +34,58 @@ class AskingAdapter:
         pass
 
 
+class ListeningAdapter(AskingAdapter):
+    """Repeats what it hears, until the owner ends it."""
+
+    def capabilities(self):
+        return AdapterCapabilities("scripted", True, ("inspect", "screen"), True, True, True, False, False)
+
+    async def run(self, command):
+        yield AdapterEvent("started", {}, "session")
+        while command.words is not None and (part := await command.words.ready.get()) is not None:
+            self.answers.append(part)
+        yield AdapterEvent("succeeded", final_result("done"), "session")
+
+
+class LiveTest(unittest.TestCase):
+    pair, until = (lambda self, name: ApprovalTest.pair(self, name)), (lambda self, *a: ApprovalTest.until(self, *a))
+
+    def setUp(self):
+        self.adapter, folder = ListeningAdapter(), tempfile.mkdtemp()
+        app = create_app(Settings(Path(folder) / "db.sqlite3", projects={"home": {"path": folder, "display_name": "Home", "execution_profiles": ["inspect", "screen"]}}),
+                         adapter=self.adapter)
+        self.store, self.client = app.state.store, TestClient(app)
+        self.client.__enter__()
+        self.addCleanup(self.client.__exit__, None, None, None)
+        self.phone = self.pair("phone")
+
+    def submit(self, profile="screen", **more):
+        return self.client.post("/api/v1/tasks", headers=self.phone, json={"submission_key": str(uuid4()), "project_id": "home", "provider": "scripted",
+                                                                          "instruction": "Live", "execution_profile": profile, **more})
+
+    def say(self, task, headers=None, **words):
+        return self.client.post("/api/v1/tasks/%s/words" % task["task_id"], headers=headers or self.phone, json=words)
+
+    def test_words_reach_the_task_until_the_end(self):
+        self.assertEqual(self.client.get("/api/v1/info", headers=self.phone).json()["features"], ["live"])
+        task = self.submit(live=True).json()["task"]
+        self.assertTrue(task["live"])
+        self.assertEqual(self.say(task, utterance=1, seq=1, text="open files and then open").json(), {"heard": True})
+        self.assertEqual(self.say(task, utterance=1, seq=1, text="open files and then open").json(), {"heard": False})
+        self.assertEqual(self.say(task, self.pair("tablet"), utterance=1, seq=2, text="delete it").status_code, 404)
+        self.say(task, utterance=1, seq=2, text="open files and then open notes", final=True)
+        self.say(task, utterance=2, seq=1, text="", end=True)
+        self.until(task["task_id"], "succeeded")
+        self.assertEqual(self.adapter.answers, ["open files", "open notes"])
+        self.assertEqual(self.say(task, utterance=3, seq=1, text="more").status_code, 409)
+
+    def test_only_screen_control_listens(self):
+        self.assertEqual(self.submit("inspect", live=True).status_code, 422)
+        task = self.submit("inspect").json()["task"]
+        self.assertNotIn("live", task)
+        self.assertEqual(self.say(task, utterance=1, seq=1, text="hello").status_code, 409)
+
+
 class ApprovalTest(unittest.TestCase):
     def start(self, seconds=30):
         self.adapter = AskingAdapter(seconds)
@@ -154,6 +206,19 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual(file, load_config(self.path).screen.permission)
         file.write_text("token")
         self.switch("off")
+        self.assertFalse(file.exists())
+
+    def test_the_decision_key_stays_private(self):
+        said, main = [], lambda action, key="", **more: screen_setup.main(action, self.path, said.append, lambda: None, load_config, read=lambda _: key, **more)
+        self.assertEqual(main("on", "hunter2", decisions=True), 1)
+        self.assertIsNone(load_config(self.path).screen)
+        self.assertEqual(main("on", "sk-" + "a" * 20, decisions=True), 0)
+        file = load_config(self.path).screen.decisions.key_file
+        self.assertEqual((file.read_text(), file.stat().st_mode & 0o777), ("sk-" + "a" * 20, 0o600))
+        self.assertNotIn("aaaa", self.path.read_text() + "".join(said))
+        self.assertEqual(main("on"), 0)
+        self.assertIsNone(load_config(self.path).screen.decisions)
+        main("off")
         self.assertFalse(file.exists())
 
     def switch(self, action, trouble=None):

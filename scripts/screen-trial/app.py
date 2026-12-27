@@ -36,6 +36,19 @@ def activate(app):
 
     for name, after in (("New letter", "New letter started"), ("Send", "Sent"), ("Delete all", "Deleted"), ("Next page", "Page 2 of 3"), ("", "?")):
         button(name, after)
+    # What only a mouse can use: a drawing area and a long list.
+    row = Gtk.Box(spacing=6, homogeneous=True, vexpand=True)
+    drawing, words = Gtk.DrawingArea(), Gtk.ScrolledWindow()
+    words.set_child(Gtk.Label(label="\n".join("Line %d" % i for i in range(1, 200))))
+    words.get_vadjustment().connect("value-changed", lambda a: log("scrolled", str(int(a.get_value()))))
+    drag, press = Gtk.GestureDrag(), Gtk.GestureClick(button=0)
+    drag.connect("drag-end", lambda g, x, y: log("drag", str(round(x)), str(round(y))) if abs(x) + abs(y) > 5 else None)
+    press.connect("pressed", lambda g, n, x, y: log("mouse", str(g.get_current_button()), str(n)))
+    drawing.add_controller(drag)
+    drawing.add_controller(press)
+    row.append(drawing)
+    row.append(words)
+    box.append(row)
     window.present()
     log("ready")
 

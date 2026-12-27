@@ -88,14 +88,28 @@ async def main(folder):
         Path(os.environ.get("PICTURE") or Path(folder, "picture.jpg")).write_bytes(base64.b64decode(data))
         wide, high = map(int, re.findall(r"\d+", words))
         check("a picture is taken (%d x %d)" % (wide, high), wide > 300 and len(data) > 5000)
-        x, y = (wide // 2, 0) if MAC else (640, 464)
-        if MAC:   # "Next page" is the fourth button of the window
-            y = int(high * (420 - (380 - 34 * 8) - 13 + 28) / 448)
+        # Where things are, in the picture. The Mac's window is 500 x 588 with its title bar, Ubuntu's picture is the whole screen.
+        at = (lambda left, top: (int(left * wide / 500), int((top + 28) * high / 588))) if MAC else (lambda left, top: (left, top))
+        x, y = at(250, 560 - (520 - 34 * 8) - 13) if MAC else (640, 464)
         before, asked = len(lines()), len(questions)
         said[0] = True
         text = await session.press(x, y, "the button Next page")
         check("a place is pressed", len(lines()) == before + 1 and lines()[-1].startswith("click\tNext page"), (lines(), questions[asked:]))
         check("it asks where the computer knows nothing", len(questions) == asked + (0 if MAC else 1), questions[asked:])
+        # The mouse: draw, open a menu, press twice, scroll.
+        draw, end, words_ = (at(60, 440), at(160, 500), at(360, 480)) if MAC else ((400, 580), (500, 640), (800, 620))
+        before = len(lines())
+        await session.press(*draw, "a line in the drawing", "drag", end)
+        moved = [line.split("\t") for line in lines()[before:] if line.startswith("drag")]
+        want = (100, 60)
+        check("something is dragged", len(moved) == 1 and all(abs(int(a) - b) <= 4 for a, b in zip(moved[0][1:], want)), lines()[before:])
+        await session.press(*draw, "the drawing", "right")
+        check("the right button works", "mouse\t3\t1" in lines()[before:], lines()[before:])
+        await session.press(*draw, "the drawing", "double")
+        check("a double click works", "mouse\t1\t2" in lines()[before:], lines()[before:])
+        asked = len(questions)
+        await session.scroll(*words_, 5)
+        check("scrolling works and does not ask", any(line.startswith("scrolled") for line in lines()[before:]) and len(questions) == asked, lines()[before:])
         said[0] = False
 
         # Keys: go to the first field, take two letters away.

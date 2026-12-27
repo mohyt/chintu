@@ -19,6 +19,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import ai.chintu.core.EventCursor
+import ai.chintu.core.LiveOutbox
 import ai.chintu.core.SubmissionGuard
 import ai.chintu.core.AppAction
 import ai.chintu.core.VoiceCommand
@@ -94,6 +95,14 @@ class MainActivity : Activity() {
             handler.postDelayed(this, noteFlushInterval)
         }
     }
+    /** Live screen control: the owner keeps talking and the computer acts on each part (docs/14-screen-control.md). */
+    private var liveEnabled = false
+    private val liveSender = Executors.newSingleThreadExecutor()
+    private var liveTask: String? = null
+    private var liveWords: LiveOutbox? = null
+    private lateinit var liveButton: Button
+    private lateinit var liveBar: LinearLayout
+    private lateinit var liveText: TextView
     private lateinit var activityButton: Button
     private lateinit var orbBadge: TextView
     private lateinit var activityList: LinearLayout
@@ -279,6 +288,11 @@ class MainActivity : Activity() {
                 if ((resumeQuestion != null || cardQuestion != null) && foreground) handler.postDelayed({ if ((resumeQuestion != null || cardQuestion != null) && foreground && !inDialog && !speech.isListening && !speech.isSpeaking) requestListen() }, 300)
                 else scheduleListening()
             }, { retryable ->
+                if (liveWords != null) {
+                    if (retryable) handler.postDelayed({ if (liveWords != null && foreground) requestListen() }, retryDelay())
+                    else endLive("Speech stopped, so Live ended.")
+                    return@SpeechController
+                }
                 if (noteMode) { if (retryable && !notePaused) handler.postDelayed({ if (noteMode && !notePaused && foreground && !inDialog) requestListen() }, retryDelay()) else if (!retryable) showStatus("Speech stopped. Tap the mic to continue, or ✎ to finish."); return@SpeechController }
                 if (!retryable) handsFree.isChecked = false
                 else if (handsFree.isChecked) scheduleListening(1600)
@@ -655,6 +669,14 @@ class MainActivity : Activity() {
         chatMessages = column(chatScroll)
         chat.addView(chatScroll, LinearLayout.LayoutParams(-1, 0, 1f))
         questionBar(chat)
+        liveBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE
+            background = shape(surface, 18, accent); setPadding(dp(14), dp(8), dp(8), dp(8))
+        }
+        liveText = TextView(this).apply { textSize = 14f; setTextColor(ink); maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.START }
+        liveBar.addView(liveText, LinearLayout.LayoutParams(0, -2, 1f))
+        liveBar.addView(pill("Done", "Finish Live") { endLive("Finishing what you asked for.") }, LinearLayout.LayoutParams(-2, dp(40)))
+        chat.addView(liveBar, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         val composer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM; setPadding(0, dp(8), 0, 0) }
         chat.addView(composer, LinearLayout.LayoutParams(-1, -2))
         transcript = field(composer, "Message", state?.getString("transcript") ?: store.draft).apply {
@@ -677,6 +699,11 @@ class MainActivity : Activity() {
             contentDescription = "Speak into this chat"
             setOnClickListener { if (speech.isListening) speech.finish() else { reviewPending = false; autoRetries = 0; requestListen() } }
         }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(6) })
+        liveButton = Button(this).apply {
+            text = "Live"; textSize = 14f; isAllCaps = false; setTextColor(accent); background = shape(surface, 24, accent); setPadding(dp(12), 0, dp(12), 0)
+            minWidth = 0; minimumWidth = 0; visibility = View.GONE; contentDescription = "Live: keep talking while the computer works"; setOnClickListener { startLive() }
+        }
+        composer.addView(liveButton, LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(6) })
         send = Button(this).apply {
             text = "➤"; textSize = 20f; setTextColor(base); background = shape(accent, 24); setPadding(0, 0, 0, 0)
             minWidth = 0; minimumWidth = 0; contentDescription = "Send"; setOnClickListener { handleTypedSend() }
@@ -1168,7 +1195,7 @@ class MainActivity : Activity() {
         val reply = pendingReply
         if (reply != null && foreground && !inDialog && !busy && !speech.isListening && !speech.isSpeaking) {
             pendingReply = null
-            if (repliesAllowed() && selectedTask()?.optString("task_id") == reply.first) {
+            if (liveWords == null && repliesAllowed() && selectedTask()?.optString("task_id") == reply.first) {
                 speak(reply.second); return
             }
         }
@@ -1364,8 +1391,82 @@ class MainActivity : Activity() {
         if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED)
             label(audioList, "Tap the audio button and allow Nearby devices to use Bluetooth.", 12f, muted)
     }
+    private fun updateLive() {
+        if (!::liveButton.isInitialized) return
+        val on = liveWords != null
+        liveButton.visibility = if (liveEnabled && connected && !on && selection()?.third == "screen") View.VISIBLE else View.GONE
+        liveBar.visibility = if (on) View.VISIBLE else View.GONE
+    }
+    /** One task that stays open: the phone turns speech into text and sends the words as they grow, until Done. */
+    private fun startLive() {
+        if (liveWords != null) return
+        if (noteMode) { showStatus("Finish your note first."); return }
+        if (working) { showStatus("Wait for the current request, or stop it first."); return }
+        val choice = selection() ?: return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1); return
+        }
+        val origin = store
+        speech.pause(); handler.removeCallbacks(listenAgain); dropQuestion()
+        background("Starting Live…") { ticket ->
+            val chat = ensureConversation(origin, choice)
+            val accepted = api(origin).call("POST", "/api/v1/tasks", JSONObject().put("submission_key", java.util.UUID.randomUUID().toString())
+                .put("project_id", choice.first).put("provider", choice.second).put("execution_profile", choice.third).put("instruction", "Live")
+                .put("conversation_id", chat.getString("conversation_id")).put("live", true).toString()).getJSONObject("task")
+            ui(ticket) {
+                liveTask = accepted.getString("task_id"); liveWords = LiveOutbox()
+                replaceTasks(listOf(accepted) + tasks.filter { it.getString("task_id") != accepted.getString("task_id") })
+                task.setSelection(1); showTask(accepted)
+                if (chatTurns.any { it.text("conversation_id") != accepted.text("conversation_id") }) { chatTurns.clear(); chatEvents.clear(); chatExpanded.clear() }
+                chatTurns.add(accepted); activityStore().record(accepted); renderChat()
+                liveText.text = "● Live. Say what to do and keep talking. Say “stop” to halt."
+                speech.onLive = ::heardLive; muteRecognizerTones(true)
+                polling = true; handler.removeCallbacks(poll); if (foreground) handler.post(poll)
+                lastListenAttempt = 0L; handler.postDelayed({ if (liveWords != null) requestListen() }, 100)
+            }
+        }
+    }
+    private fun heardLive(text: String, final: Boolean) {
+        val outbox = liveWords ?: return
+        liveText.text = "● $text"
+        outbox.heard(text, final); sendLive()
+    }
+    private fun sendLive(failures: Int = 0) {
+        val outbox = liveWords ?: return
+        sendLive(outbox, liveTask ?: return, store, epoch, failures)
+    }
+    /** Keeps going after Done until the last words have arrived. */
+    private fun sendLive(outbox: LiveOutbox, id: String, origin: ClientStore, ticket: Int, failures: Int) {
+        val message = outbox.take() ?: return
+        liveSender.execute {
+            try {
+                api(origin).call("POST", "/api/v1/tasks/$id/words", JSONObject().put("utterance", message.utterance()).put("seq", message.seq())
+                    .put("text", message.text()).put("final", message.isFinal()).put("end", message.end()).toString())
+                outbox.sent(message)
+                handler.post { sendLive(outbox, id, origin, ticket, 0) }
+            } catch (failure: Exception) {
+                outbox.failed()
+                val over = failure is ApiFailure && failure.status < 500 && failure.status != 429
+                ui(ticket) {
+                    if (over || failures >= 8) { if (liveWords === outbox) closeLive(if (over) "Live ended." else "The connection was lost, so Live ended.") }
+                    else handler.postDelayed({ sendLive(outbox, id, origin, ticket, failures + 1) }, 250L * (failures + 1))
+                }
+            }
+        }
+    }
+    private fun endLive(message: String) {
+        val outbox = liveWords ?: return; val id = liveTask ?: return
+        outbox.end(); sendLive(outbox, id, store, epoch, 0); closeLive(message)
+    }
+    private fun closeLive(message: String) {
+        liveWords = null; liveTask = null; speech.onLive = null
+        speech.cancelRecognition(); muteRecognizerTones(false); updateLive(); showStatus(message)
+    }
     private fun onUtterance(text: String) {
         autoRetries = 0
+        if (liveWords != null) {   // Android 12: one utterance per session, so listen again at once
+            heardLive(text, true); lastListenAttempt = 0L; handler.postDelayed({ if (liveWords != null && foreground) requestListen() }, 150); return
+        }
         if (noteMode) {
             // "finish note" or the name alone ends dictation; the words said before it still belong to the note.
             val ending = VoiceCommand.noteEnding(text)
@@ -1700,7 +1801,7 @@ class MainActivity : Activity() {
             }
     }
     private data class Catalog(val projects: List<JSONObject>, val providers: List<JSONObject>, val tasks: List<JSONObject>, val api: String,
-                               val board: Boolean = false)
+                               val board: Boolean = false, val live: Boolean = false)
     /** The connected gateway's api_version, from /api/v1/info; empty when unknown. */
     private var gatewayApi = ""
     private fun loadCatalog(target: ClientStore): Catalog {
@@ -1711,7 +1812,8 @@ class MainActivity : Activity() {
         if (Decisions.boardOn(info)) DecisionJob.schedule(applicationContext)
         return Catalog((0 until p.length()).map { p.getJSONObject(it) },
             (0 until c.length()).map { c.getJSONObject(it) }.filter { it.getBoolean("available") }, loadTasks(client),
-            info.optString("api_version"), Decisions.boardOn(info))
+            info.optString("api_version"), Decisions.boardOn(info),
+            info.optJSONArray("features")?.let { list -> (0 until list.length()).any { list.optString(it) == "live" } } ?: false)
     }
     private fun connect(target: Computer, announce: Boolean) {
         if (busy) { showStatus("One request is still in progress. I'll keep the current destination until it finishes."); scheduleListening(); return }
@@ -1733,6 +1835,7 @@ class MainActivity : Activity() {
         val previousDraft = transcript.text.toString()
         store.draft = if (previousDraft.isNotBlank() && VoiceCommand.parse(previousDraft).kind() != VoiceCommand.Kind.TASK) "" else previousDraft
         computers.activate(target.url)
+        endLive("Live ended because the computer changed."); liveEnabled = catalog.live
         epoch++; polling = false; handler.removeCallbacks(poll)
         pendingReply = null; discovered = emptyList(); discoveryList.removeAllViews()
         // A yes meant for the last computer must not change this one.
@@ -1804,7 +1907,7 @@ class MainActivity : Activity() {
         }
     }
     private fun maybeNarrate(updates: List<Pair<String, String>>) {
-        if (!working || !repliesAllowed() || !foreground || inDialog || speech.isListening || speech.isSpeaking) return
+        if (liveWords != null || !working || !repliesAllowed() || !foreground || inDialog || speech.isListening || speech.isSpeaking) return
         val now = System.currentTimeMillis()
         if (updates.isNotEmpty()) lastProgressAt = now
         val fresh = updates.lastOrNull { it.first == "output" } ?: updates.lastOrNull()
@@ -2106,6 +2209,7 @@ class MainActivity : Activity() {
                 (value.optJSONObject("forked_from")?.let { "\n↳ from saved session “${it.text("title").ifEmpty { it.optString("session_id").take(8) }}”" }.orEmpty())
         } ?: "Starts with your next message"
         chatSubtitle.text = listOfNotNull(selectedComputer?.name, detail).joinToString("  ·  ")
+        updateLive()
     }
     private fun bubble(text: String, mine: Boolean, note: String?, alert: Boolean = false, pending: Boolean = false, extra: View? = null): TextView {
         val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = if (mine) Gravity.END else Gravity.START }
@@ -2281,6 +2385,7 @@ class MainActivity : Activity() {
     }
     private fun cancelTurn(id: String) {
         val origin = store
+        if (id == liveTask) closeLive("Stopping.")
         background("Asking the computer to stop…") { ticket ->
             val body = JSONObject().put("message_id", java.util.UUID.randomUUID().toString()).toString()
             val task = api(origin).call("POST", "/api/v1/tasks/$id/cancel", body).getJSONObject("task")
@@ -3681,6 +3786,7 @@ class MainActivity : Activity() {
         }
     }
     override fun onStop() {
+        endLive("Live ended because you left the app.")
         WakeWordService.onWake = null; WakeWordService.hold(false)
         setShowWhenLocked(false); setTurnScreenOn(false)
         // Keep an in-flight task alive in a foreground service so its result is announced even if the app is away.
@@ -3700,6 +3806,6 @@ class MainActivity : Activity() {
     }
     override fun onSaveInstanceState(state: Bundle) { state.putString("transcript", transcript.text.toString()); super.onSaveInstanceState(state) }
     override fun onDestroy() {
-        epoch++; foreground = false; stopStream(); audioPicker?.dismiss(); dismissSheet(); speech.close(); audio.close(); executor.shutdownNow(); handler.removeCallbacksAndMessages(null); super.onDestroy()
+        epoch++; foreground = false; stopStream(); audioPicker?.dismiss(); dismissSheet(); speech.close(); audio.close(); executor.shutdownNow(); liveSender.shutdown(); handler.removeCallbacksAndMessages(null); super.onDestroy()
     }
 }

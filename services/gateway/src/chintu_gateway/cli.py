@@ -94,6 +94,7 @@ def main():
     screen = subparsers.add_parser("screen", help="Let chats on your paired devices use this computer's screen; off by default")
     screen.add_argument("action", choices=("on", "off", "status"))
     screen.add_argument("--pictures", action="store_true", help="also let Claude see pictures of the screen, for what has no readable text")
+    screen.add_argument("--decisions", action="store_true", help="ask OpenAI's Decisions API about steps the rules don't know, with your own key")
     reconcile = subparsers.add_parser("reconcile", help="Offline: record externally confirmed stop and clear quarantine")
     reconcile.add_argument("--task-id", required=True, type=UUID)
     reconcile.add_argument("--confirmed-stopped", required=True, action="store_true")
@@ -132,7 +133,7 @@ def main():
             if config is None:
                 raise ValueError("screen requires --config")
             from . import screen_setup
-            sys.exit(screen_setup.main(args.action, args.config, check=type(config).check, ask=screen_setup.ask_permission, pictures=args.pictures))
+            sys.exit(screen_setup.main(args.action, args.config, check=type(config).check, ask=screen_setup.ask_permission, pictures=args.pictures, decisions=args.decisions))
         if args.command == "codex":
             if config is None:
                 raise ValueError("codex requires --config")

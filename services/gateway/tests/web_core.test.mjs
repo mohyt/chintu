@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pairingSecret, eventReader, liveReply, validDay, missing, profiles, blocks, column } from "../src/chintu_gateway/web/core.js";
+import { pairingSecret, eventReader, liveReply, liveWords, validDay, missing, profiles, blocks, column } from "../src/chintu_gateway/web/core.js";
 
 const secret = "aaaabbbb".repeat(4);
 test("a pairing code is read from the link, the QR text or itself", () => {
@@ -33,4 +33,21 @@ test("a reply keeps every word and turns none into markup", () => {
     { spans: [{ bold: "Title" }] }, { spans: [{ text: "Use " }, { code: "x" }, { text: " and " }, { bold: "y" }, { text: " <b>z</b>" }] }, { code: "a\n\nb" }, { spans: [{ text: "end" }] }]);
   assert.deepEqual(blocks("```\nstill being written"), [{ code: "still being written" }]);
   assert.deepEqual(blocks(""), []);
+});
+
+test("live words go in order, the newest first in line, and survive a lost connection", async () => {
+  const sent = [], fail = [true];
+  const words = liveWords(async m => { if (fail.length) { fail.pop(); throw new Error("offline"); } sent.push(m); }, () => assert.fail("not lost"), async () => {});
+  words.heard("open", false); words.heard("open the", false); words.heard("open the files", false); words.heard("Open the files.", true);
+  words.heard("then", false); words.end(); words.heard("late", false);
+  await new Promise(done => setTimeout(done, 10));
+  assert.deepEqual(sent.map(m => [m.utterance, m.text, !!m.final, !!m.end]),
+    [[1, "open", false, false], [1, "Open the files.", true, false], [2, "then", true, false], [3, "", false, true]]);
+});
+
+test("live words stop when the task no longer listens", async () => {
+  let lost = 0;
+  const words = liveWords(async () => { throw Object.assign(new Error("gone"), { status: 409 }); }, () => lost++, async () => {});
+  words.heard("open", false); await new Promise(done => setTimeout(done, 5)); words.heard("more", true);
+  assert.equal(lost, 1);
 });

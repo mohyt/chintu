@@ -181,6 +181,10 @@ def picture(places, rules=ScreenRules()):
     return Verdict(ALLOW, "none", "Shows the screen.")
 
 
+def scroll(place, rules=ScreenRules()):
+    return hidden(place, rules) or Verdict(ALLOW, "none", "Shows something else.")
+
+
 def spot(control, place, places, rules=ScreenRules()):
     """A place in a picture. `control` is what the computer knows is there; its role is "place" when it knows nothing."""
     if control.get("role") != "place":

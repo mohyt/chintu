@@ -11,6 +11,7 @@ from pathlib import Path
 
 from chintu_adapters import ClaudeAdapter, ClaudeAgentAdapter, CodexAdapter, RuntimeEvidence
 from chintu_adapters.agent_sdk import DEFAULT_MODEL, PROFILE_POLICIES
+from chintu_adapters.decisions import Decisions
 from chintu_adapters.screen import ScreenConfig
 from chintu_adapters.screen_gate import ScreenRules
 
@@ -237,15 +238,21 @@ def permission_file(folder):
     return folder / "state" / "screen-permission"
 
 
+def key_file(folder):
+    """The owner's OpenAI key for the decision model; only that uses it."""
+    return folder / "secrets" / "openai.key"
+
+
 def screen_config(value, folder=None):
     """The `screen` block: None while it is missing or off. Its limits can only narrow the fixed rules."""
     if value is None:
         return None
-    object_fields(value, ("enabled",), ("pictures", "blocked_apps", "allowed_apps", "max_steps", "max_minutes"))
+    object_fields(value, ("enabled",), ("pictures", "decisions", "blocked_apps", "allowed_apps", "max_steps", "max_minutes"))
     if type(value["enabled"]) is not bool:
         raise ValueError("screen enabled must be a boolean")
-    if type(value.get("pictures", False)) is not bool:
-        raise ValueError("screen pictures must be a boolean")
+    for key in ("pictures", "decisions"):
+        if type(value.get(key, False)) is not bool:
+            raise ValueError("screen %s must be a boolean" % key)
     lists = []
     for key in ("blocked_apps", "allowed_apps"):
         names = value.get(key, [])
@@ -258,7 +265,8 @@ def screen_config(value, folder=None):
             if type(value[key]) is not int or not 1 <= value[key] <= most:
                 raise ValueError("screen %s must be between 1 and %d" % (key, most))
             limits[key] = value[key]
-    return ScreenConfig(ScreenRules(*lists), pictures=value.get("pictures", False), permission=folder and permission_file(folder), **limits) if value["enabled"] else None
+    return ScreenConfig(ScreenRules(*lists), pictures=value.get("pictures", False),
+                        decisions=Decisions(key_file(folder)) if folder and value.get("decisions") else None, permission=folder and permission_file(folder), **limits) if value["enabled"] else None
 
 
 def screen_workspace(registered, agent, folder):

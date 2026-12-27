@@ -7,6 +7,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from chintu_adapters import TaskCommand
+from chintu_adapters.live import Words
 
 from .auth_env import assert_auth_environment
 from .reviews import PreparationError
@@ -42,6 +43,7 @@ class Manager:
         for adapter in adapters.values():
             if hasattr(adapter, "approve"):
                 adapter.approve = self.approve
+        self.live = {}   # task ID -> the words of a live task that has not ended
         self.wakeup = asyncio.Event()
         self.scheduler = None
         self.lock = None
@@ -90,6 +92,11 @@ class Manager:
         finally:
             del self.approvals[request_id]
             self.store.expire_approval(task_id, request_id)
+
+    def hear(self, task_id, words):
+        """What the owner is saying to a live task; None when it is not listening."""
+        heard = self.live.get(task_id)
+        return None if heard is None else heard.hear(**words)
 
     def answered(self, request_id, allow):
         _, answer = self.approvals.get(request_id, (None, None))
@@ -153,7 +160,8 @@ class Manager:
             command = TaskCommand(task_id, attempt_id, workspace, instruction,
                                   snapshot["execution_profile"], snapshot["provider_session_id"],
                                   model=snapshot.get("model"), fork=self.store.turn_fork(snapshot),
-                                  notes_dir=str(self.notes_folder()) if self.notes_folder else None)
+                                  notes_dir=str(self.notes_folder()) if self.notes_folder else None,
+                                  words=self.live.setdefault(task_id, Words()) if snapshot.get("live") else None)
             if self.prepare is not None:
                 command = dataclasses.replace(command, **await self.prepare(task_id))
             # INFO carries identifiers and sizes only; instruction/progress/output text is DEBUG.
@@ -221,6 +229,7 @@ class Manager:
                 "This task stopped without saying whether it finished.", "worker_lost",
                 partial_effects=snapshot["provider"] != "scripted"))
         finally:
+            self.live.pop(task_id, None)
             if not counted:
                 with suppress(sqlite3.Error):
                     self.store.run_ended(task_id)

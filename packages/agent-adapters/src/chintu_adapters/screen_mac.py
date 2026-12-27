@@ -260,6 +260,11 @@ def main():
             tap(*KEYS[request["keys"]])
         return {"done": True}
 
+    def glance(request):
+        """Something that differs when the window in front does; much cheaper than a look."""
+        found = next((w for w in windows() if active(*w)), None)
+        return {"now": hash(json.dumps([d for _, d in walk(*found)[0]] + [clean(read(found[2], "AXTitle"))])) if found else 0}
+
     def frame():
         """(number, bounds) of the window looked at last, as the window server knows it."""
         app, element, window = current
@@ -328,22 +333,63 @@ def main():
         shown["spot"] = around(request["x"], request["y"])[0]
         return {**around_fields(), "control": under(request["x"], request["y"])[2]}
 
+    def wheel(node, point, down):
+        """Scroll through the scroll bar: a wheel event sent to one application moves nothing."""
+        if node is None:
+            node = AX.AXUIElementCopyElementAtPosition(current[1], point[0], point[1], None)[1]
+        for _ in range(30):
+            if node is None or read(node, "AXRole") in ("AXWindow", "AXApplication"):
+                break
+            bar = read(node, "AXVerticalScrollBar")
+            if bar is not None:
+                value = float(read(bar, "AXValue") or 0)
+                heights = [AX.AXValueGetValue(size, AX.kAXValueCGSizeType, None)[1].height for size in (read(e, "AXSize") for e in (node, *children(node))) if size]
+                hidden_part = max(1.0, max(heights) - heights[0])
+                AX.AXUIElementSetAttributeValue(bar, "AXValue", max(0.0, min(1.0, value + down * 60 / hidden_part)))
+                return {"done": True}
+            node = read(node, "AXParent")
+        raise LookupError("Nothing scrolls there. Try the page down key.")
+
     def press(request):
         before, now = shown.pop("spot", b""), around(request["x"], request["y"])[0]
         point, node, control = under(request["x"], request["y"])
         if {**around_fields(), "control": control} != request["expect"] or len(before) != len(now) or (
                 sum(abs(a - b) for a, b in zip(before, now)) > 6 * len(now)):   # a blinking cursor is less
             raise LookupError("The screen changed. Look again.")
-        if node is not None:
+        how, to = request.get("how", "click"), request.get("to")
+        if "down" in request:
+            return wheel(node, point, request["down"])
+        if node is not None and how == "click":
             held[0] = node
             return act({"id": 0, "do": "click", "expect": request["expect"]})
-        source, window = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStatePrivate), frame()[0]
-        for kind in (Quartz.kCGEventMouseMoved, Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp):
-            event = Quartz.CGEventCreateMouseEvent(source, kind, point, Quartz.kCGMouseButtonLeft)
-            Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, 0 if kind == Quartz.kCGEventMouseMoved else 1)
+        source, window = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStateHIDSystemState if how != "click" else Quartz.kCGEventSourceStatePrivate), frame()[0]
+        left, top, wide, high = frame()[1]
+        place_ = lambda x, y: (left + (x + .5) * wide / shown["size"][0], top + (y + .5) * high / shown["size"][1])
+        if to and not (0 <= to[0] < shown["size"][0] and 0 <= to[1] < shown["size"][1]):
+            raise LookupError("That place is outside the picture.")
+        button = Quartz.kCGMouseButtonRight if how == "right" else Quartz.kCGMouseButtonLeft
+        down, up = ((Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp) if how == "right" else (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp))
+        events = [(Quartz.kCGEventMouseMoved, point, 0), (down, point, 1)]
+        if how == "drag":
+            events += [(Quartz.kCGEventLeftMouseDragged, place_(request["x"] + (to[0] - request["x"]) * part / 12, request["y"] + (to[1] - request["y"]) * part / 12), 1)
+                       for part in range(1, 13)]
+        events.append((up, events[-1][1], 1))
+        if how == "double":
+            events += [(down, point, 2), (up, point, 2)]
+        # Applications follow only the real pointer for these, so nothing of another program may lie at either place.
+        for at in (point, place_(*to)) if to else (point,) if how != "click" else ():
+            error, top_ = AX.AXUIElementCopyElementAtPosition(AX.AXUIElementCreateSystemWide(), at[0], at[1], None)
+            if error != 0 or AX.AXUIElementGetPid(top_, None)[1] != current[0].processIdentifier():
+                raise LookupError("Something else lies in front there. Bring the window to the front first.")
+        for kind, at, clicks in events:
+            event = Quartz.CGEventCreateMouseEvent(source, kind, at, button)
+            Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, clicks)
             for field in (91, 92):   # the window under the pointer, and the one that can handle it
                 Quartz.CGEventSetIntegerValueField(event, field, window)
-            Quartz.CGEventPostToPid(current[0].processIdentifier(), event)   # the owner's pointer stays where it is
+            if how == "click":
+                Quartz.CGEventPostToPid(current[0].processIdentifier(), event)   # the owner's pointer stays where it is
+            else:
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
             time.sleep(.03)
         return {"done": True}
 
@@ -379,7 +425,7 @@ def main():
         return {"granted": bool(AX.AXIsProcessTrustedWithOptions({"AXTrustedCheckOptionPrompt": bool(request.get("ask"))}))}
 
     orders = {"windows": lambda r: {"windows": [{**place(a, w), "active": active(a, e, w)} for a, e, w in windows()]}, "look": look,
-              "describe": lambda r: again(r["id"]), "focus": lambda r: focused(), "picture": picture, "spot": spot, "press": press, "act": act, "keys": keys, "open": launch}
+              "describe": lambda r: again(r["id"]), "focus": lambda r: focused(), "glance": glance, "picture": picture, "spot": spot, "press": press, "scroll": press, "act": act, "keys": keys, "open": launch}
     for line in sys.stdin:
         try:
             request = json.loads(line)

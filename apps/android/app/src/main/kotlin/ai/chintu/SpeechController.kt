@@ -32,6 +32,8 @@ class SpeechController(private val context: Context, private val status: (String
     /** Note mode taps the live hypothesis so text can be flushed on a fixed cadence, not only at end of speech. */
     var onPartial: ((String) -> Unit)? = null
     var onSessionStart: (() -> Unit)? = null
+    /** Live mode: the utterance so far and whether it is over. While set, the microphone stays open through pauses. */
+    var onLive: ((String, Boolean) -> Unit)? = null
     /**
      * Android 13+: instructions are streamed from Chintu's own microphone reader (MicStream) into a segmented
      * session, so Chintu decides when the speaker has finished (2 s of quiet) instead of the recogniser, which
@@ -39,6 +41,7 @@ class SpeechController(private val context: Context, private val status: (String
      */
     var streamInstructions = android.os.Build.VERSION.SDK_INT >= 33
     private var mic: MicStream? = null
+    private companion object { const val LIVE_MS = 5 * 60_000L }
     private val segments = StringBuilder()
     private var generation = 0
     private var utterance = 0
@@ -136,14 +139,16 @@ class SpeechController(private val context: Context, private val status: (String
                     if (!partial.isNullOrBlank()) {
                         mic?.heardWords()
                         val sofar = (segments.toString() + " " + partial).trim()
-                        status("Hearing: $sofar"); onPartial?.invoke(partial)
+                        status("Hearing: $sofar"); onPartial?.invoke(partial); onLive?.invoke(partial, false)
                     }
                 }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
                 override fun onSegmentResults(segmentResults: Bundle) {
                     if (session != generation) return
                     val text = segmentResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    if (!text.isNullOrBlank()) { segments.append(' ').append(text.trim()); mic?.heardWords() }
+                    val live = onLive
+                    if (live != null) { if (!text.isNullOrBlank()) { live(text, true); mic?.heardWords() } }
+                    else if (!text.isNullOrBlank()) { segments.append(' ').append(text.trim()); mic?.heardWords() }
                 }
                 override fun onEndOfSegmentedSession() {
                     if (session != generation) return
@@ -163,6 +168,7 @@ class SpeechController(private val context: Context, private val status: (String
                 .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 10000L)
                 .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 120000L)
             val stream = if (!dictation && streamInstructions) MicStream(source = micSource(),
+                silenceMs = if (onLive != null) LIVE_MS else 2000L, noSpeechMs = if (onLive != null) LIVE_MS else 6000L, maxMs = if (onLive != null) LIVE_MS else 60_000L,
                 level = { value -> handler.post { if (session == generation) meter(value) } },
                 ended = { reason -> handler.post {
                     if (session == generation && reason != MicStream.Reason.STOPPED) { phaseChanged(VoicePhase.THINKING); status("One moment…") }

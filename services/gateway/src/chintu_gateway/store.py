@@ -581,7 +581,7 @@ class Store:
                          "execution_profile", "conversation_id", "title")}
             snapshot.update(task_id=task_id, attempt_id=None, provider_session_id=session, model=model,
                             state="queued", task_version=0, created_at=stamp, updated_at=stamp,
-                            result=None, pending_input=None)
+                            result=None, pending_input=None, **({"live": True} if body.get("live") else {}))
             # The agent receives `prompt` (the owner's words, after any recap); the snapshot keeps their words only.
             db.execute("INSERT INTO tasks(task_id,snapshot,state,project_id,instruction,client_id,conversation_id) "
                        "VALUES (?,?,?,?,?,?,?)", (task_id, encode(snapshot), "queued", body["project_id"],

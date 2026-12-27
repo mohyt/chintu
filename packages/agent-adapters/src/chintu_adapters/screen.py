@@ -6,6 +6,7 @@ is read again just before acting, and anything that changed voids the action. No
 """
 
 import asyncio
+import contextvars
 import hashlib
 import importlib.util
 import json
@@ -18,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import screen_gate as gate
+from .decisions import HARMLESS_BELOW, Decisions
 
 PROFILE = "screen"
 SERVER = "screen"
@@ -25,11 +27,13 @@ SYSTEM_PYTHON = "/usr/bin/python3"
 APPROVAL_SECONDS = 60
 ANSWER_SECONDS = 15
 SAME_STEP_FAILURES = 2
+MAX_TOGETHER = 12
 log = logging.getLogger("chintu.screen")
 
 HINT = """You control this computer's screen for its owner, who is away from it and talks to you through Chintu.
-Work in small steps: look, do one thing, look again. Use only the screen_ tools. A window is a list of controls with numbers; numbers
-are valid until the next look or action. Some steps wait for the owner's tap; if they say no, stop and say so, never look for a way around it.
+Use only the screen_ tools. A window is a list of controls with numbers, valid until the next look; the first look may already be with the task.
+Be quick: give screen_do every step you are sure of in one call, for example both fields and then the button. It stops at the first step that
+fails and shows the window afterwards, so look again only when something may still be loading. Some steps wait for the owner's tap; if they say no, stop and say so, never look for a way around it.
 To see more of a long page press "page down". Keys go to the window you looked at last.
 Prefer controls by their number. If you have the picture tools, use them only for what the list does not show.
 You cannot use terminals, fill in passwords or codes; say so when a task needs that.
@@ -44,6 +48,10 @@ class ScreenConfig:
     max_minutes: int = 10
     permission: Path | None = None   # where Ubuntu's permission for keys is kept
     pictures: bool = False           # whether pictures of the screen may go to Claude
+    decisions: Decisions | None = None   # who may say that an unfamiliar step is harmless
+
+
+ROUND = contextvars.ContextVar("round", default=None)   # which of the owner's "stop"s a running call came before
 
 
 class ScreenError(Exception):
@@ -59,6 +67,7 @@ class Desktop:
     one_window = sys.platform == "darwin"   # a picture shows one window there, on Ubuntu the whole screen
 
     def __init__(self, environment=None, permission=None, pictures=False):
+        self.asking = None
         self.environment, self.permission, self.pictures, self.process = environment, permission, pictures, None
 
     @staticmethod
@@ -85,6 +94,18 @@ class Desktop:
         return None if done.returncode == 0 else "Install the accessibility library: sudo apt install python3-gi gir1.2-atspi-2.0"
 
     async def ask(self, order, seconds=ANSWER_SECONDS, **values):
+        """One order and its answer. A caller that is cancelled does not cut it short: the next one would read this one's answer."""
+        previous = self.asking
+
+        async def turn():
+            if previous is not None:
+                await asyncio.wait({previous})
+            return await self._ask(order, seconds, values)
+        self.asking = asyncio.ensure_future(turn())
+        self.asking.add_done_callback(lambda done: done.cancelled() or done.exception())   # nobody may be left to hear of it
+        return await asyncio.shield(self.asking)
+
+    async def _ask(self, order, seconds, values):
         if self.process is None:
             environment = dict(session_environment() if self.environment is None else self.environment)
             if self.permission is not None:
@@ -132,14 +153,24 @@ class ScreenSession:
         self.desktop, self.config, self.approve = desktop, config, approve
         self.clock = clock or asyncio.get_running_loop().time
         self.started, self.steps, self.stopped = self.clock(), 0, False
-        self.failed, self.windows, self.lock = {}, [], asyncio.Lock()
+        self.failed, self.windows, self.lock, self.round = {}, [], asyncio.Lock(), 0
 
     def stop(self):
         """Takes effect at once: the helper ends, and nothing more is done even if an approval arrives now."""
         self.stopped = True
         self.desktop.stop()
 
+    def hold(self):
+        """The owner said "stop" while speaking live: what is under way ends, what they say next may go on."""
+        self.round += 1
+
+    def renew(self):
+        """Live mode: the limits count from the owner's latest words."""
+        self.started, self.steps, self.failed = self.clock(), 0, {}
+
     def _running(self):
+        if ROUND.get() not in (None, self.round):
+            raise ScreenError("The owner said stop. Do nothing more until they speak again.")
         if self.stopped:
             raise ScreenError("Stopped by the owner. Do nothing more.")
         if self.clock() - self.started > self.config.max_minutes * 60:
@@ -188,6 +219,14 @@ class ScreenSession:
             text += ", holds " + json.dumps(control["value"], ensure_ascii=False)
         return text if control["enabled"] or "id" not in control else text + ", switched off"
 
+    async def _judge(self, verdict, step, picture=None):
+        """Ask the decision model about a step that the rules do not recognise, and only then."""
+        if self.config.decisions is None or verdict.result != gate.ASK or verdict.kind != "unclear":
+            return verdict
+        found = await self.config.decisions.risky(step, picture)
+        self._running()
+        return gate.Verdict(gate.ALLOW, "judged", "Judged harmless.") if found is not None and found < HARMLESS_BELOW else verdict
+
     async def _permit(self, verdict, action, lines):
         """Refuse, or wait for the owner; returns only when the action may go on."""
         if verdict.result == gate.REFUSE:
@@ -214,7 +253,47 @@ class ScreenSession:
         return ["%s: %s" % (item["label"] or "Field", "(private)" if item["role"] == "password text" or gate.secret(item) else item["value"])
                 for item in fields if item["role"] == "password text" or gate.secret(item) or item.get("value")]
 
-    async def _act(self, number, do, text=None):
+    async def do(self, steps):
+        """Several steps in one go, each through the rules and the owner's approval like a single one; the first that fails ends it."""
+        if not 1 <= len(steps) <= MAX_TOGETHER:
+            raise ScreenError("Give 1 to %d steps." % MAX_TOGETHER)
+        done = 0
+        try:
+            for step in steps:
+                if "key" in step:
+                    await self.keys(step["key"], step.get("times", 1), after=False)
+                elif "text" in step:
+                    await self._act(step["control"], "type", step["text"], after=False)
+                else:
+                    await self._act(step["control"], "click", after=False)
+                done += 1
+        except KeyError:
+            raise ScreenError("Step %d was not understood; %d done before it." % (done + 1, done)) from None
+        except ScreenError as error:
+            if self.stopped or not done:
+                raise
+            raise ScreenError("%d of %d steps were done. Step %d: %s\n%s" % (done, len(steps), done + 1, error, await self._after())) from None
+        return "All %d done. Now:\n%s" % (done, await self._after())
+
+    async def _glance(self):
+        try:
+            return await self._ask("glance")
+        except ScreenError:
+            self._running()
+            return None
+
+    async def _settle(self, before):
+        """Wait until the window shows what the step did and stops changing; about a tenth of a second, at most one."""
+        last, changed = before, False
+        for turn in range(14):
+            await asyncio.sleep(.06)
+            now = await self._glance()
+            changed = changed or now != before
+            if now == last and (changed or turn >= 6):   # some steps change nothing that can be seen
+                return
+            last = now
+
+    async def _act(self, number, do, text=None, after=True):
         self._step()
         now = await self._ask("describe", id=number)
         place, control = now["place"], now["control"]
@@ -226,18 +305,21 @@ class ScreenSession:
             verdict = gate.click(control, place, self.config.rules)
             lines = [self._where(place), "Press “%s” (%s)" % (name, control["role"])]
             lines += self._contents(now["fields"])
+            if control["label"]:   # a button without a name is always the owner's to judge
+                verdict = await self._judge(verdict, {"application": place["app"], "window": place["window"], "press": {k: control[k] for k in ("role", "label", "about")}})
         else:
             verdict = gate.type_text(control, text, place, self.config.rules)
             lines = [self._where(place), "Write in “%s”:" % name, text]
         await self._permit(verdict, {"do": do, "text": text, **now}, lines)
+        before = await self._glance()
         try:
             await self._ask("act", id=number, do=do, expect=now, **({"text": text} if do == "type" else {}))
         except ScreenError:
             self.failed[step] = self.failed.get(step, 0) + 1
             raise
         log.info("step %d: %s, %s", self.steps, do, verdict.kind)
-        await asyncio.sleep(.4)   # let the window react
-        return "Done. Now:\n" + await self._after()
+        await self._settle(before)
+        return after and "Done. Now:\n" + await self._after()
 
     async def _after(self):
         self.steps -= 1   # the look that follows an action is part of it
@@ -253,7 +335,7 @@ class ScreenSession:
     async def type(self, number, text):
         return await self._act(number, "type", text)
 
-    async def keys(self, name, times=1):
+    async def keys(self, name, times=1, after=True):
         self._step()
         if not 1 <= times <= 20:
             raise ScreenError("A key can be pressed 1 to 20 times.")
@@ -263,10 +345,11 @@ class ScreenSession:
         at = "“%s” (%s) has the keyboard" % (control["label"] or "A control without a name", control["role"]) if control["role"] else "Nothing known has the keyboard"
         press = "Press the key “%s”%s" % (name, " %d times" % times if times > 1 else "")
         await self._permit(verdict, {"do": "keys", "keys": name, "times": times, **now}, [self._where(place), press, at, *self._contents(now["fields"])])
+        before = await self._glance()
         await self._ask("keys", keys=name, times=times, expect=now)
         log.info("step %d: keys, %s", self.steps, verdict.kind)
-        await asyncio.sleep(.4)
-        return "Done. Now:\n" + await self._after()
+        await self._settle(before)
+        return after and "Done. Now:\n" + await self._after()
 
     async def _shown(self, place):
         """The windows a picture could show."""
@@ -281,17 +364,41 @@ class ScreenSession:
         seen = await self._ask("picture")
         return "The picture is %d wide and %d high; places count from its top left corner." % (seen["width"], seen["height"]), seen["picture"]
 
-    async def press(self, x, y, what):
+    async def scroll(self, x, y, down):
+        """Turn the wheel at a place: it shows something else and changes nothing."""
         self._step()
         now = await self._ask("spot", x=x, y=y)
+        await self._permit(gate.scroll(now["place"], self.config.rules), {}, [])
+        before = await self._glance()
+        await self._ask("scroll", x=x, y=y, down=max(-20, min(20, down)), expect=now)
+        await self._settle(before)
+        return await self.picture()
+
+    async def press(self, x, y, what, how="click", to=None):
+        self._step()
+        now = await self._ask("spot", x=x, y=y, how=how)
         place, control = now["place"], now["control"]
         verdict = gate.spot(control, place, await self._shown(place), self.config.rules)
         name = "“%s” (%s)" % (control["label"] or "a control without a name", control["role"]) if control["role"] != "place" else (
             "a place in the picture. Claude says it is: “%s”" % " ".join(what.split())[:120])
-        await self._permit(verdict, {"do": "press", "x": x, "y": y, "what": what, **now}, [self._where(place), "Press " + name, *self._contents(now["fields"])])
-        await self._ask("press", x=x, y=y, expect=now)
+        if how == "right" and verdict.result == gate.ASK and gate.click({"role": "button", "label": what}, place, self.config.rules).kind in ("unclear", "none"):
+            verdict = gate.Verdict(gate.ALLOW, "none", "Opens a menu.")   # what is in it goes through the rules
+        elif control["role"] == "place" and verdict.result == gate.ASK:
+            named = gate.click({"role": "button", "label": what}, place, self.config.rules)
+            if named.result == gate.REFUSE:
+                raise ScreenError("Refused: %s Do not try another way." % named.reason)
+            if named.kind in ("unclear", "none") and self.config.decisions is not None:
+                verdict = await self._judge(verdict, {"application": place["app"], "window": place["window"], how: {
+                    "at": [x, y], "to": to, "called": what}}, (await self._ask("picture"))["picture"])
+        elif how == "drag" and verdict.result == gate.ALLOW:
+            verdict = gate.Verdict(gate.ASK, "unclear", "This moves something.")
+        verb = {"click": "Press", "double": "Double-click", "right": "Open the menu of", "drag": "Drag"}[how]
+        await self._permit(verdict, {"do": how, "x": x, "y": y, "to": to, "what": what, **now}, [
+            self._where(place), "%s %s%s" % (verb, name, " by %d right and %d down" % (to[0] - x, to[1] - y) if to else ""), *self._contents(now["fields"])])
+        before = await self._glance()
+        await self._ask("press", x=x, y=y, how=how, to=to, expect=now)
         log.info("step %d: press, %s", self.steps, verdict.kind)
-        await asyncio.sleep(.4)
+        await self._settle(before)
         return "Done. Now:\n" + await self._after()
 
     async def open(self, target):
@@ -319,14 +426,25 @@ TOOLS = {
                     "text": {"type": "string", "maxLength": gate.MAX_TEXT}, "what": WHAT}, ("control", "text", "what")),
     "screen_key": ("Press one of these keys in the window you looked at last.", {"key": {"type": "string", "enum": list(gate.KEYS)},
                    "times": {"type": "integer", "minimum": 1, "maximum": 20}, "what": WHAT}, ("key", "what")),
+    "screen_do": ("Do several steps in order, without looking in between: the quickest way. A step is {control} to press it, {control, text} to "
+                  "replace a field's text, or {key, times}.", {"steps": {"type": "array", "minItems": 1, "maxItems": MAX_TOGETHER, "items": {
+                      "type": "object", "additionalProperties": False, "properties": {
+                          "control": {"type": "integer", "minimum": 1}, "text": {"type": "string", "maxLength": gate.MAX_TEXT},
+                          "key": {"type": "string", "enum": list(gate.KEYS)}, "times": {"type": "integer", "minimum": 1, "maximum": 20}}}},
+                      "what": WHAT}, ("steps", "what")),
     "screen_open": ("Open an application by its name, or an https address, which the owner is asked about.",
                     {"target": {"type": "string", "maxLength": 1000}, "what": WHAT}, ("target", "what")),
 }
 SPOT = {"type": "integer", "minimum": 0, "maximum": 10000}
 PICTURE_TOOLS = {   # only where the owner chose pictures
     "screen_picture": ("See a picture of the window you looked at last.", {}, ()),
-    "screen_press": ("Press a place in the last picture, in its pixels, when the list has no control for it.",
-                     {"x": SPOT, "y": SPOT, "what": {**WHAT, "description": "What is at that place, as the owner would call it"}}, ("x", "y", "what")),
+    "screen_scroll": ("Turn the wheel at a place in the last picture; you get a new picture. Positive steps go down.",
+                      {"x": SPOT, "y": SPOT, "down": {"type": "integer", "minimum": -20, "maximum": 20}}, ("x", "y", "down")),
+    "screen_drag": ("Hold the mouse at one place in the last picture and let go at another: to move, select or draw.",
+                    {"x": SPOT, "y": SPOT, "to_x": SPOT, "to_y": SPOT, "what": {**WHAT, "description": "What is dragged where, as the owner would call it"}},
+                    ("x", "y", "to_x", "to_y", "what")),
+    "screen_press": ("Press a place in the last picture, in its pixels, when the list has no control for it. how: click, double or right.",
+                     {"x": SPOT, "y": SPOT, "how": {"type": "string", "enum": ["click", "double", "right"]}, "what": {**WHAT, "description": "What is at that place, as the owner would call it"}}, ("x", "y", "what")),
 }
 
 
@@ -345,11 +463,14 @@ def tool_server(sdk, session):
     """The tools as an in-process MCP server; one action at a time, whatever the agent sends together."""
     calls = {"screen_look": lambda a: session.look(a.get("window")), "screen_click": lambda a: session.click(a["control"]),
              "screen_type": lambda a: session.type(a["control"], a["text"]), "screen_open": lambda a: session.open(a["target"]),
-             "screen_key": lambda a: session.keys(a["key"], a.get("times", 1)),
-             "screen_picture": lambda a: session.picture(), "screen_press": lambda a: session.press(a["x"], a["y"], a["what"])}
+             "screen_do": lambda a: session.do(a["steps"]), "screen_key": lambda a: session.keys(a["key"], a.get("times", 1)),
+             "screen_picture": lambda a: session.picture(), "screen_press": lambda a: session.press(a["x"], a["y"], a["what"], a.get("how", "click")),
+             "screen_scroll": lambda a: session.scroll(a["x"], a["y"], a["down"]),
+             "screen_drag": lambda a: session.press(a["x"], a["y"], a["what"], "drag", (a["to_x"], a["to_y"]))}
 
     def handler(call):
         async def run(args):
+            ROUND.set(session.round)
             try:
                 async with session.lock:
                     said = await call(args)
