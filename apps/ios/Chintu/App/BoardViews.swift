@@ -2,8 +2,11 @@ import SwiftUI
 
 struct BoardView: View {
     @Environment(AppModel.self) private var model
-    @State private var cards: [Card] = [], decisions: [Decision] = [], counts: [String: Int] = [:]
-    @State private var adding = false, loaded = false
+    @State private var cards: [Card] = []
+    @State private var decisions: [Decision] = []
+    @State private var counts: [String: Int] = [:]
+    @State private var adding = false
+    @State private var loaded = false
 
     var body: some View {
         List {
@@ -151,8 +154,14 @@ struct CardView: View {
 struct AddCardView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var labels: [CardLabel] = [], chosen = "task", title = "", due = "", problem = ""
-    @State private var values: [String: FieldValue] = [:], assign = false, busy = false
+    @State private var labels: [CardLabel] = []
+    @State private var chosen = "task"
+    @State private var title = ""
+    @State private var due = ""
+    @State private var problem = ""
+    @State private var values: [String: FieldValue] = [:]
+    @State private var assign = false
+    @State private var busy = false
     @State private var key = UUID().uuidString.lowercased()
 
     private var label: CardLabel? { labels.first { $0.id == chosen } }

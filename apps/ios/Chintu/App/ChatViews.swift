@@ -4,7 +4,10 @@ struct NewChatView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let started: (Conversation) -> Void
-    @State private var project = "", provider = "", profile = "", modelName = ""
+    @State private var project = ""
+    @State private var provider = ""
+    @State private var profile = ""
+    @State private var modelName = ""
     @State private var busy = false
 
     private var agent: Provider? { model.providers.first { $0.id == provider } }
@@ -65,7 +68,11 @@ struct NewChatView: View {
 final class ChatModel {
     let chat: Conversation
     private let gateway: Gateway
-    private(set) var turns: [ChintuTask] = [], live = LiveReply(), running: ChintuTask?, sending = false, loaded = false
+    private(set) var turns: [ChintuTask] = []
+    private(set) var live = LiveReply()
+    private(set) var running: ChintuTask?
+    private(set) var sending = false
+    private(set) var loaded = false
     /// Words that could not continue the saved session; the owner chooses how to go on.
     var held: String?
     private var unsent: (words: String, restart: String?, key: String)?

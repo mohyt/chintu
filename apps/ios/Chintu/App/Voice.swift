@@ -5,7 +5,9 @@ import Speech
 /// Listening and speaking. Speech becomes text on the device where iOS supports the language, otherwise at Apple.
 @MainActor @Observable
 final class Voice: NSObject, AVSpeechSynthesizerDelegate {
-    private(set) var listening = false, speaking = false, heard = ""
+    private(set) var listening = false
+    private(set) var speaking = false
+    private(set) var heard = ""
     var problem: String?
     private let engine = AVAudioEngine(), speaker = AVSpeechSynthesizer()
     private var request: SFSpeechAudioBufferRecognitionRequest?

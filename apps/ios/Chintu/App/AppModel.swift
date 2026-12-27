@@ -30,8 +30,12 @@ enum Vault {
 final class AppModel {
     private(set) var computers: [Computer]
     private(set) var computer: Computer?
-    private(set) var projects: [Project] = [], providers: [Provider] = [], chats: [Conversation] = []
-    private(set) var boardOn = false, pending = 0, loading = false
+    private(set) var projects: [Project] = []
+    private(set) var providers: [Provider] = []
+    private(set) var chats: [Conversation] = []
+    private(set) var boardOn = false
+    private(set) var pending = 0
+    private(set) var loading = false
     var problem: String?
 
     init() {
