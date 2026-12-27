@@ -12,6 +12,8 @@ import html
 import json
 import socket
 
+from . import web
+
 PROXY_HEADERS = ("x-forwarded-for", "tailscale-user-login", "x-forwarded-host")
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 LOCAL_HEADER = "x-chintu-local"
@@ -80,6 +82,7 @@ def qr_svg(payload):
 def render(url, name, secret, ttl_seconds, aliases=""):
     payload = pairing_payload(url, name, secret, aliases)
     svg = qr_svg(payload)
+    web_svg = qr_svg(web.pairing_link(url, secret))
     minutes = max(1, ttl_seconds // 60)
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Pair Chintu</title>
@@ -97,12 +100,16 @@ def render(url, name, secret, ttl_seconds, aliases=""):
   code {{ color: #F4F0FF; background: #18112C; padding: 2px 8px; border-radius: 8px; }}
   .expiry {{ margin-top: 20px; font-size: 14px; }}
   a {{ color: #C7A9FF; }}
+  details {{ margin-top: 20px; }} summary {{ cursor: pointer; }} details .qr {{ margin-top: 16px; }}
 </style></head>
 <body><main>
   <div class="wordmark">C H I N T U</div>
   <h1>Pair {html.escape(name)}</h1>
   <p>In Chintu on your phone, open the computer selector, tap <strong>Add a computer</strong>, then <strong>Scan the QR code</strong>.</p>
   <div class="qr" aria-label="Pairing QR code">{svg}</div>
+  <details><summary>iPhone, iPad or another browser</summary>
+  <p>Point the device's camera at this code and open the link. Tailscale must be on there.</p>
+  <div class="qr" aria-label="Pairing QR code for a browser">{web_svg}</div></details>
   <p class="expiry">This code works once and expires in {minutes} minutes. Reload this page for a new one.</p>
   <p>Gateway address: <code>{html.escape(url)}</code></p>
 </main></body></html>

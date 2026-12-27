@@ -27,7 +27,7 @@ from .errors import ApiError, unavailable
 from .manager import Manager
 from .store import Store
 from .systems import TailscaleDiscovery
-from . import ataria as atarias, ataria_web, handover, notes, okf, pairing_page, sessions as saved_sessions, trash
+from . import ataria as atarias, ataria_web, handover, notes, okf, pairing_page, sessions as saved_sessions, trash, web
 from . import board as boards, coding
 from . import workspace as workspaces
 from .stream import EventHub, StreamRegistry, frame
@@ -575,6 +575,18 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None, others=
         data = await request.body() if request.method == "POST" else None
         status, kind, raw = await pages.fetch(request.method, target, query, data, request.headers.get("content-type"))
         return Response(raw, status_code=status, media_type=kind, headers=ataria_web.HEADERS)
+
+    # --- The web app for iPhone, iPad and browsers (web.py). ---
+    @app.get("/app", include_in_schema=False)
+    async def web_root():
+        return RedirectResponse("/app/", status_code=307)
+
+    @app.get("/app/{name:path}", include_in_schema=False)
+    async def web_app(name: str):
+        found = web.find(name)
+        if found is None:
+            raise HTTPException(404)
+        return Response(found[0], media_type=found[1], headers=web.HEADERS)
 
     @app.post("/api/v1/pair", dependencies=[Depends(protocol)])
     async def pair(request: Request):

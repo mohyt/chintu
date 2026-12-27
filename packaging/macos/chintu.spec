@@ -60,6 +60,7 @@ datas = [
     (str(bundled_cli), "claude_agent_sdk/_bundled"),
 ]
 datas += collect_data_files("chintu_desktop")                 # autostart/*.plist, *.desktop
+datas += collect_data_files("chintu_gateway")                 # web/, the app for iPhone, iPad and browsers
 datas += collect_data_files("chintu_ataria")                  # schema/profile.schema.json
 datas += collect_data_files("claude_agent_sdk", excludes=["_bundled/*"])
 datas += collect_data_files("jsonschema_specifications")       # format/vocabulary JSON used by FormatChecker

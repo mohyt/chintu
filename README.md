@@ -81,6 +81,10 @@ Packages are published on [GitHub Releases](https://github.com/mohyt/chintu/rele
   <img src="docs/images/install/phone-3a-update-prompt.png" width="240" alt="Android dialog asking Update this app? for Chintu, with Cancel and Update buttons">
 </p>
 
+### iPhone, iPad or a browser
+
+Nothing to install: the computer serves a web app. On the computer choose **Show pairing QR**, then **iPhone, iPad or browser** (or run `chintu-desktop pair --web`), scan the code with the device's camera and add the page to the Home Screen. See [iPhone, iPad and browsers](docs/16-iphone-and-ipad.md) for the steps and what it can't do.
+
 ### Mac (Apple silicon)
 
 1. Install Tailscale from the Mac App Store or [tailscale.com](https://tailscale.com/download/mac) and sign in.
