@@ -59,7 +59,7 @@ public final class ConversationTest {
         check("claude-haiku-5-5".equals(ChatLabels.modelForFamily(models, "haiku")), "Family match");
         check(ChatLabels.modelForFamily(models, "son") == null, "Whole family name only");
         check(ChatLabels.modelForFamily(java.util.List.of(), "opus") == null, "No models offered");
-        check(ChatLabels.profileName("desktop").equals("Full access") && ChatLabels.profileName("x").equals("x"), "Profiles");
+        check(ChatLabels.profileName("desktop").equals("Full access") && ChatLabels.profileName("screen").equals("Screen control") && ChatLabels.profileName("x").equals("x"), "Profiles");
         check(ChatLabels.apiAtLeast("1.1.0", "1.1.0") && ChatLabels.apiAtLeast("1.10.0", "1.2.0"), "Numeric compare");
         check(ChatLabels.apiAtLeast("2.0.0-rc1", "1.1.0"), "Suffix ignored");
         check(!ChatLabels.apiAtLeast("1.0.0", "1.1.0") && !ChatLabels.apiAtLeast(null, "1.1.0") && !ChatLabels.apiAtLeast("new", "1.1.0"),

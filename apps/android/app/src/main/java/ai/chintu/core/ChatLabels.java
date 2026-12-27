@@ -44,6 +44,7 @@ public final class ChatLabels {
             case "inspect": return "Read-only";
             case "develop": return "Read and write";
             case "desktop": return "Full access";
+            case "screen": return "Screen control";
             default: return profile;
         }
     }

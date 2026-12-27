@@ -6,7 +6,7 @@ The owner wants Chintu to control a whole remote computer by voice: the phone sa
 
 ## What is built
 
-`chintu-desktop screen on` at the computer adds a workspace, **This computer's screen**, to the chats of paired devices that can answer its questions: today the [web app](16-iphone-and-ipad.md). The Android app does not show the questions yet, so there every risky step ends as "not allowed" after a minute.
+`chintu-desktop screen on` at the computer adds a workspace, **This computer's screen**, to the chats of paired devices that can answer its questions: the Android app and the [web app](16-iphone-and-ipad.md). While the Android app is closed and watching a task, a notification brings the question; it is answered in the app, where the whole action can be read.
 
 | Part | First version |
 |---|---|
