@@ -40,6 +40,6 @@ def activate(app):
     log("ready")
 
 
-application = Gtk.Application(application_id="ai.chintu.Letters")
+application = Gtk.Application(application_id="org.example.Letters")
 application.connect("activate", activate)
 application.run([])

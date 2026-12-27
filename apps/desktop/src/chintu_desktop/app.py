@@ -738,6 +738,7 @@ def build_parser():
     screen = commands.add_parser("screen", help="let chats on your paired devices see and use this computer's screen, "
                                                 "or stop it (off by default)")
     screen.add_argument("action", choices=("on", "off", "status"))
+    screen.add_argument("--pictures", action="store_true", help="also let Claude see pictures of the screen, for what has no readable text")
     _shared_options(screen, {})
     switch = commands.add_parser("full-access", help="allow or forbid Full access (the desktop profile) on this "
                                                      "computer, or print whether it is allowed")
@@ -918,6 +919,9 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv and argv[0] == "gateway":
         return _run_gateway(argv[1:])
+    if argv == ["screen-helper"]:   # started by the gateway of the Mac app, for one task of screen control
+        from chintu_adapters.screen_mac import main as screen_helper
+        return screen_helper()
     if argv and argv[0] == "ataria":
         return _run_ataria(argv[1:])
     parser = build_parser()
@@ -959,7 +963,8 @@ def main(argv=None):
         return subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), "github", args.action,
                                *extra]).returncode
     if command == "screen":
-        return subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), "screen", args.action]).returncode
+        return subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), "screen", args.action,
+                               *(["--pictures"] if args.pictures else [])]).returncode
     if command == "codex":
         done = subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), "codex", args.action,
                                "--models", args.models])

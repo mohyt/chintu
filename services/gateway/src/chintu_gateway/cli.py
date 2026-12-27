@@ -93,6 +93,7 @@ def main():
     codex.add_argument("--executable", help="the codex program (default: the one on your PATH)")
     screen = subparsers.add_parser("screen", help="Let chats on your paired devices use this computer's screen; off by default")
     screen.add_argument("action", choices=("on", "off", "status"))
+    screen.add_argument("--pictures", action="store_true", help="also let Claude see pictures of the screen, for what has no readable text")
     reconcile = subparsers.add_parser("reconcile", help="Offline: record externally confirmed stop and clear quarantine")
     reconcile.add_argument("--task-id", required=True, type=UUID)
     reconcile.add_argument("--confirmed-stopped", required=True, action="store_true")
@@ -131,7 +132,7 @@ def main():
             if config is None:
                 raise ValueError("screen requires --config")
             from . import screen_setup
-            sys.exit(screen_setup.main(args.action, args.config, check=type(config).check))
+            sys.exit(screen_setup.main(args.action, args.config, check=type(config).check, ask=screen_setup.ask_permission, pictures=args.pictures))
         if args.command == "codex":
             if config is None:
                 raise ValueError("codex requires --config")
@@ -193,6 +194,14 @@ def main():
         logging.getLogger("chintu").warning(
             "Tailscale is not installed on this computer; the phone cannot reach the gateway until it is "
             "(https://tailscale.com/download), and Tailscale Serve is enabled for port %s", args.port)
+    if sys.platform == "darwin" and config is not None and config.screen is not None:
+        import asyncio
+        from contextlib import suppress
+        from chintu_adapters.screen import Desktop, ScreenError
+        with suppress(ScreenError, OSError):   # macOS shows its question once, and to the application that wants to act
+            helper = Desktop(pictures=config.screen.pictures)
+            asyncio.run(helper.ask("permission", ask=True))
+            helper.stop()
     # Open event streams never finish on their own; give them a few seconds, then let the restart proceed.
     uvicorn.run(app, host="127.0.0.1", port=args.port, workers=1, access_log=False, timeout_graceful_shutdown=3)
 

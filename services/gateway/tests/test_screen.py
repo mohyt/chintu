@@ -105,6 +105,30 @@ class ApprovalTest(unittest.TestCase):
         self.assertEqual(self.adapter.answers, [False])
         self.assertEqual(self.answer(task).status_code, 410)
 
+    def test_a_short_command_ends_without_a_session(self):
+        class Instant(AskingAdapter):
+            def capabilities(self):
+                return AdapterCapabilities("scripted", True, ("screen",), True, True, True, False, False)
+
+            async def run(self, command):
+                yield AdapterEvent("succeeded", final_result("I scrolled down."), None)
+        folder = Path(tempfile.mkdtemp())
+        app = create_app(Settings(folder / "db.sqlite3", projects={"fixture": {
+            "display_name": "Screen", "path": folder, "execution_profiles": ["screen"]}}), adapter=Instant())
+        self.store = app.state.store
+        with TestClient(app) as self.client:
+            self.phone = self.pair("phone")
+            chat = str(uuid4())
+            made = self.client.post("/api/v1/conversations", headers=self.phone, json={
+                "conversation_id": chat, "project_id": "fixture", "provider": "scripted", "execution_profile": "screen"})
+            self.assertIn(made.status_code, (200, 201), made.text)
+            for _ in range(2):   # the chat goes on afterwards
+                made = self.client.post("/api/v1/tasks", headers=self.phone, json={"submission_key": str(uuid4()), "project_id": "fixture",
+                    "provider": "scripted", "instruction": "Scroll down", "execution_profile": "screen", "conversation_id": chat})
+                self.assertIn("task", made.json(), made.text)
+                task = self.until(made.json()["task"]["task_id"], "succeeded", "failed", "interrupted")
+                self.assertEqual(task["result"]["summary"], "I scrolled down.")
+
     def test_stopping_answers_no(self):
         task = self.start()
         self.assertEqual(self.client.post(f"/api/v1/tasks/{task['task_id']}/cancel", headers=self.phone, json={"message_id": str(uuid4())}).status_code, 200)
@@ -123,6 +147,15 @@ class SwitchTest(unittest.TestCase):
             {"project_id": "work", "display_name": "Work", "path": str(work), "execution_profiles": ["inspect"]}], "runtimes": {"claude-agent": {
                 "enabled": True, "executable": "claude", "model": "claude-opus-5-5", "profiles": ["inspect"], "load_user_settings": False}}}))
 
+    def test_the_permission_is_kept_where_the_gateway_looks(self):
+        asked = []
+        screen_setup.main("on", self.path, asked.append, lambda: None, load_config, lambda file, say, pictures: asked.append(file))
+        file = asked[-2]
+        self.assertEqual(file, load_config(self.path).screen.permission)
+        file.write_text("token")
+        self.switch("off")
+        self.assertFalse(file.exists())
+
     def switch(self, action, trouble=None):
         said = []
         return screen_setup.main(action, self.path, said.append, lambda: trouble, load_config), "\n".join(said)
@@ -135,6 +168,11 @@ class SwitchTest(unittest.TestCase):
         config = load_config(self.path)
         self.assertEqual(config.settings.projects[SCREEN]["execution_profiles"], ["screen"])
         self.assertEqual(config.screen.max_steps, 40)
+        self.assertFalse(config.screen.pictures)
+        screen_setup.main("on", self.path, lambda _: None, lambda: None, load_config, pictures=True)
+        self.assertTrue(load_config(self.path).screen.pictures)
+        self.switch("on")
+        self.assertFalse(load_config(self.path).screen.pictures)
         self.switch("off")
         self.assertIsNone(load_config(self.path).screen)
         self.assertNotIn(SCREEN, load_config(self.path).settings.projects)

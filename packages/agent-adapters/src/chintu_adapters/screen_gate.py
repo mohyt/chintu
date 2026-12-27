@@ -49,12 +49,19 @@ HARMLESS = re.compile(r"(?:next|previous|back|forward|open|new|cancel|close|sear
 BUTTONS = {"button", "push button", "toggle button", "menu item", "check menu item", "radio menu item", "split button"}
 SWITCHES = {"check box", "radio button", "switch"}
 FIELDS = {"text", "entry", "spin button", "combo box", "document text", "paragraph", "search bar", "editbar"}
+# The only keys there are. Everything else, such as quitting, closing or a system-wide shortcut, cannot be asked for.
+READING = ("tab", "shift+tab", "escape", "up", "down", "left", "right", "page up", "page down", "home", "end", "copy", "select all", "find",
+           "new tab", "next tab", "previous tab", "address bar", "back", "forward", "reload", "zoom in", "zoom out")
+EDITING = ("backspace", "delete", "cut", "undo")
+KEYS = (*READING, *EDITING, "return", "space", "paste")
 MOVES = {"page tab", "menu", "list item", "table cell", "tree item", "table row", "combo box", "icon", "canvas"} | FIELDS
-TERMINALS = ("terminal", "ptyxis", "kgx", "console", "konsole", "xterm", "alacritty", "kitty", "tilix", "terminator", "ghostty", "wezterm", "foot", "warp")
-EDITORS = ("code", "codium", "cursor", "zed", "script editor", "scripteditor", "emacs", "gvim", "jetbrains", "idea", "pycharm", "android studio", "builder")
+TERMINALS = ("terminal", "ptyxis", "kgx", "console", "konsole", "xterm", "alacritty", "kitty", "tilix", "terminator", "ghostty", "wezterm", "foot", "warp",
+             "iterm", "iterm2", "hyper", "tabby")
+EDITORS = ("code", "codium", "cursor", "zed", "script editor", "scripteditor", "emacs", "gvim", "jetbrains", "idea", "pycharm", "android studio", "builder", "xcode", "automator")
 VAULTS = ("1password", "bitwarden", "keepass", "seahorse", "secrets", "proton pass", "lastpass", "dashlane", "enpass", "keychain", "passwords", "authenticator")
 SETTINGS = ("settings", "gnome-control-center", "systemsettings", "system preferences", "software", "app store", "synaptic", "tweaks",
-            "extension", "disks", "gparted", "firewall", "network", "seahorse", "timeshift")
+            "extension", "disks", "gparted", "firewall", "network", "seahorse", "timeshift",
+            "installer", "disk utility", "activity monitor", "migration assistant")
 
 
 def _names(place):
@@ -113,6 +120,8 @@ def click(control, place, rules=ScreenRules()):
             if words.search(label):
                 return Verdict(ASK, kind, {"pay": "This may pay, buy or agree to something.", "send": "This may send or publish something.",
                                            "delete": "This may delete or lose something.", "system": "This may change the computer."}[kind])
+    if role in BUTTONS and _is(place, ("calculator",)):
+        return Verdict(ALLOW, "none", "Works something out.")
     if role in MOVES or HARMLESS.fullmatch(label):
         return Verdict(ALLOW, "none", "Moves around or shows something.")
     if role in SWITCHES:
@@ -137,6 +146,52 @@ def type_text(control, text, place, rules=ScreenRules()):
     if _is(place, SETTINGS):
         return Verdict(ASK, "system", "This changes settings or software on the computer.")
     return Verdict(ALLOW, "none", "Fills in an ordinary field.")
+
+
+def keys(name, control, place, rules=ScreenRules()):
+    """`control` is what has the keyboard now; its role is empty when nothing known has it."""
+    stop = hidden(place, rules)
+    if stop is not None:
+        return stop
+    if name not in KEYS:
+        return Verdict(REFUSE, "unclear", "This key is not available.")
+    if control.get("role") == "terminal" or _is(place, (*TERMINALS, *EDITORS)) or "devtools" in str(place.get("window") or "").casefold():
+        return Verdict(REFUSE, "terminal", "Keys in a terminal, code editor or developer console are off limits.")
+    if secret(control) and name not in ("tab", "shift+tab", "escape"):
+        return Verdict(REFUSE, "credential", "Passwords, codes and card numbers are typed by the owner at the computer.")
+    if _is(place, SETTINGS) and name not in ("tab", "shift+tab", "page up", "page down"):
+        return Verdict(ASK, "system", "This changes settings or software on the computer.")
+    if name in READING:
+        return Verdict(ALLOW, "none", "Moves around or shows something.")
+    if name in EDITING:
+        return Verdict(ALLOW, "none", "Edits the text of a field.") if control.get("role") in FIELDS else Verdict(
+            ASK, "delete", "This may delete or change something.")
+    if name == "space" and control.get("role") in FIELDS:
+        return Verdict(ALLOW, "none", "Writes a space.")
+    if name == "paste":
+        return Verdict(ASK, "unclear", "This pastes whatever was copied last, which Claude can then read.")
+    return Verdict(ASK, "send", "This may send or confirm something.")
+
+
+def picture(places, rules=ScreenRules()):
+    """`places`: every window the picture could show. One that may not be read keeps the whole picture from being taken."""
+    for place in places:
+        if hidden(place, rules):
+            return Verdict(REFUSE, "blocked", "A window that Chintu may not see is open, so no picture can be taken.")
+    return Verdict(ALLOW, "none", "Shows the screen.")
+
+
+def spot(control, place, places, rules=ScreenRules()):
+    """A place in a picture. `control` is what the computer knows is there; its role is "place" when it knows nothing."""
+    if control.get("role") != "place":
+        return click(control, place, rules)
+    for other in (place, *places):
+        stop = hidden(other, rules)
+        if stop is not None:
+            return stop
+        if _is(other, (*TERMINALS, *EDITORS)):   # it could be under that place
+            return Verdict(REFUSE, "terminal", "A terminal or code editor is open, so places in a picture are off limits.")
+    return Verdict(ASK, "unclear", "The computer does not know what is there. Only Claude's words say so.")
 
 
 def open_target(target, rules=ScreenRules()):

@@ -89,7 +89,7 @@ hiddenimports = (
     + collect_submodules("claude_agent_sdk")     # imported lazily with importlib by the adapter
     + collect_submodules("uvicorn")              # loops/protocols/lifespan are chosen by string at run time
     + [
-        "pystray._darwin", "objc", "AppKit", "Foundation", "PyObjCTools.AppHelper",
+        "pystray._darwin", "objc", "AppKit", "Foundation", "Quartz", "ApplicationServices", "HIServices", "PyObjCTools.AppHelper",
         "PIL.Image", "PIL.ImageDraw", "PIL.PngImagePlugin",
         "tkinter", "_tkinter",
         "segno",
