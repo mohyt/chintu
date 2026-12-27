@@ -35,6 +35,7 @@ All enrolled clients belong to the one configured owner and may access that owne
 | `GET /api/v1/events/stream` | Push the same events as server-sent events while connected | Event push |
 | `POST /api/v1/tasks/{task_id}/messages` | Follow up in the same idle provider session | M4/M6 |
 | `POST /api/v1/tasks/{task_id}/cancel` | Request cancellation; return current state | M4/M6 |
+| `POST /api/v1/tasks/{task_id}/words` | The words being spoken to a live screen task, as text (since 1.6.0) | FR-56 |
 | `POST /api/v1/tasks/{task_id}/release` | Say an interrupted task was checked, so its folder takes work again | API 1.2.0 |
 | `POST /api/v1/tasks/{task_id}/inputs/{request_id}/answer` | Answer an ordinary clarification | M6 |
 | `POST /api/v1/tasks/{task_id}/approvals/{request_id}/decision` | Allow/deny the exact recorded action | M6 |

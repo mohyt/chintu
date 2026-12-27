@@ -362,7 +362,7 @@ def main():
         if node is not None and how == "click":
             held[0] = node
             return act({"id": 0, "do": "click", "expect": request["expect"]})
-        source, window = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStatePrivate), frame()[0]
+        source, window = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStateHIDSystemState if how != "click" else Quartz.kCGEventSourceStatePrivate), frame()[0]
         left, top, wide, high = frame()[1]
         place_ = lambda x, y: (left + (x + .5) * wide / shown["size"][0], top + (y + .5) * high / shown["size"][1])
         if to and not (0 <= to[0] < shown["size"][0] and 0 <= to[1] < shown["size"][1]):
@@ -376,12 +376,20 @@ def main():
         events.append((up, events[-1][1], 1))
         if how == "double":
             events += [(down, point, 2), (up, point, 2)]
+        # Applications follow only the real pointer for these, so nothing of another program may lie at either place.
+        for at in (point, place_(*to)) if to else (point,) if how != "click" else ():
+            error, top_ = AX.AXUIElementCopyElementAtPosition(AX.AXUIElementCreateSystemWide(), at[0], at[1], None)
+            if error != 0 or AX.AXUIElementGetPid(top_, None)[1] != current[0].processIdentifier():
+                raise LookupError("Something else lies in front there. Bring the window to the front first.")
         for kind, at, clicks in events:
             event = Quartz.CGEventCreateMouseEvent(source, kind, at, button)
             Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, clicks)
             for field in (91, 92):   # the window under the pointer, and the one that can handle it
                 Quartz.CGEventSetIntegerValueField(event, field, window)
-            Quartz.CGEventPostToPid(current[0].processIdentifier(), event)   # the owner's pointer stays where it is
+            if how == "click":
+                Quartz.CGEventPostToPid(current[0].processIdentifier(), event)   # the owner's pointer stays where it is
+            else:
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
             time.sleep(.03)
         return {"done": True}
 

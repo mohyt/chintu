@@ -44,6 +44,8 @@ class TaskCommand:
     # What the owner picked for this one `inspect` run: skills by name, connector tools by exact name (`mcp__…`).
     skills: tuple[str, ...] = ()
     grants: tuple[str, ...] = ()
+    # A `screen` run that acts while the owner speaks: a `live.Words`, which the gateway fills. None is an ordinary turn.
+    words: object | None = None
 
 
 @dataclass(frozen=True)

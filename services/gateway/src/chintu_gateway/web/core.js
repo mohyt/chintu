@@ -75,3 +75,37 @@ function spans(text) {
   return text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).filter(Boolean).map(s =>
     s.length > 2 && s[0] === "`" && s.endsWith("`") ? { code: s.slice(1, -1) } : s.length > 4 && s.startsWith("**") && s.endsWith("**") ? { bold: s.slice(2, -2) } : { text: s });
 }
+
+/** What the owner says in live mode, on its way to the computer: in order, one at a time. Words still growing replace the ones
+ *  not sent yet; the end of an utterance is never dropped. `send(message)` may be called again with the same message. */
+export function liveWords(send, lost, pause = ms => new Promise(done => setTimeout(done, ms))) {
+  const waiting = [];
+  let utterance = 1, seq = 0, last = "", ended = false, busy = false;
+  async function pump() {
+    if (busy) return;
+    busy = true;
+    for (let failures = 0; waiting.length;) {
+      const one = waiting[0];
+      try { await send(one); waiting.shift(); failures = 0; } catch (error) {
+        if ((error.status && error.status < 500 && error.status !== 429) || ++failures > 8) { ended = true; waiting.length = 0; lost(error); break; }
+        await pause(250 * failures);
+      }
+    }
+    busy = false;
+  }
+  function put(message) {
+    const before = waiting.at(-1);
+    if (before && !(busy && waiting.length === 1) && before.utterance === message.utterance && !before.final && !message.end) waiting.pop();
+    waiting.push(message); pump();
+  }
+  const words = {
+    heard(text, final) {
+      text = (text || "").trim().slice(0, 4000) || (final ? last : "");
+      if (ended || !text || (!final && text === last)) return;
+      put({ utterance, seq: ++seq, text, final }); last = text;
+      if (final) { utterance++; seq = 0; last = ""; }
+    },
+    end() { if (ended) return; words.heard(last, true); put({ utterance, seq: ++seq, text: "", end: true }); ended = true; },
+  };
+  return words;
+}

@@ -11,6 +11,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from chintu_adapters import AdapterCapabilities, RuntimeEvidence
+from chintu_adapters.live import Words
 from chintu_adapters.types import tool_catalog
 
 import logging
@@ -368,6 +369,8 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None, others=
                 or value["execution_profile"] not in capability.execution_profiles
                 or value["execution_profile"] not in settings.projects[value["project_id"]]["execution_profiles"]):
             raise unavailable()
+        if value.get("live") and value["execution_profile"] != "screen":
+            raise ApiError(422, "invalid_request", "Only screen control can act while you speak.")
         if value.get("model") is not None and value["model"] not in capability.models:
             raise ApiError(422, "invalid_request", "That model is not offered on this computer.",
                            details={"models": list(capability.models)})
@@ -379,8 +382,9 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None, others=
     @app.get("/api/v1/info")
     async def info():
         value = {"service": "chintu", "protocol_version": 1, "api_version": contract.version}
-        if board is not None:
-            value["features"] = ["board"]
+        features = [name for name, on in (("board", board is not None), ("live", any("screen" in one.capabilities().execution_profiles for one in adapters.values()))) if on]
+        if features:
+            value["features"] = features
         return value
 
     def local_only(request: Request, presented=None):
@@ -723,6 +727,8 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None, others=
     async def submit(request: Request):
         value = await body(request, "SubmitTask")
         snapshot, replayed = store.submit(request.state.client_id, value, validate_capability)
+        if snapshot.get("live") and not replayed:
+            manager.live[snapshot["task_id"]] = Words()   # before the task runs, so that no word is lost
         manager.wakeup.set()
         return JSONResponse({"task": snapshot, "replayed": replayed}, 200 if replayed else 202)
 
@@ -960,6 +966,15 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None, others=
     @api.post("/tasks/{task_id}/cancel")
     async def cancel(request: Request, task_id: str):
         return await mutation(request, task_id, "cancel", "CancelTask")
+
+    @api.post("/tasks/{task_id}/words")
+    async def words(request: Request, task_id: str):
+        value = await body(request, "LiveWords")
+        task_id = store.get(identifier(task_id), request.state.client_id)["task_id"]   # only the device that opened it
+        heard = manager.hear(task_id, value)
+        if heard is None:
+            raise ApiError(409, "invalid_state", "This task is not listening any more.")
+        return contract.validate("LiveHeard", {"heard": heard})
 
     @api.post("/tasks/{task_id}/release")
     async def release(request: Request, task_id: str):

@@ -1,4 +1,4 @@
-import { FINISHED, COLUMNS, agentName, profileName, pairingSecret, eventReader, liveReply, column, validDay, missing, profiles, blocks } from "./core.js";
+import { FINISHED, COLUMNS, agentName, profileName, pairingSecret, eventReader, liveReply, liveWords, column, validDay, missing, profiles, blocks } from "./core.js";
 
 // The token stays in this browser's storage for this address. The page's policy allows no script and no connection but
 // the gateway's own, and everything the gateway sends is placed as text, never as HTML.
@@ -97,6 +97,7 @@ function empty() { detail.replaceChildren(el("div", { className: "scroll dim" },
 
 async function refresh() {
   const [info, projects, agents, chats] = await Promise.all([get("/info"), get("/projects"), get("/capabilities"), get("/conversations?limit=50")]);
+  state.live = !!info.features?.includes("live");
   state.board = !!info.features?.includes("board");
   state.projects = projects.projects; state.providers = agents.providers.filter(p => p.available);
   state.chats = chats.conversations.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
@@ -182,19 +183,21 @@ const rendered = text => el("div", { className: "reply" }, blocks(text).map(b =>
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 function chat(c) {
   const page = show(c.conversation_id, c.title || "New chat"), gone = new AbortController(), scroll = page.parentNode;
-  let running = null, live = liveReply(), unsent = null, hearing = null, aloud = false, sending = false;
+  let running = null, live = liveReply(), unsent = null, hearing = null, talking = null, aloud = false, sending = false;
   const past = el("div"), now = el("div", { "aria-live": "polite" });
   const box = el("textarea", { rows: 1, placeholder: "Message", "aria-label": "Message", oninput: () => { box.style.height = "auto"; box.style.height = box.scrollHeight + "px"; buttons(); },
     onkeydown: e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover: hover)").matches) { e.preventDefault(); send(); } } });
   const tools = el("div", { className: "buttons", style: "margin:0" });
   page.append(past, now); detail.append(el("footer", { className: "bar" }, box, tools));
-  leave = () => { gone.abort(); hearing?.abort(); window.speechSynthesis?.cancel(); };
+  leave = () => { talking?.done(); gone.abort(); hearing?.abort(); window.speechSynthesis?.cancel(); };
   const down = () => { scroll.scrollTop = scroll.scrollHeight; };
   const near = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 160;
 
   function buttons() {
     const words = box.value.trim();
+    if (talking) return tools.replaceChildren(button("Done", () => talking.done(), "main"), button("Stop", act(async () => { const task = running; talking.done(); if (task) await post("/tasks/" + task.task_id + "/cancel", { message_id: id() }); })));
     tools.replaceChildren(...[
+      !running && !words && !hearing && Recognition && state.live && c.execution_profile === "screen" && button("Live", () => talk()),
       running && button("Stop", act(() => post("/tasks/" + running.task_id + "/cancel", { message_id: id() }))),
       !running && !words && Recognition && button(hearing ? "Listening…" : "Talk", hearing ? () => hearing.stop() : listen, "main"),
       !running && (words || !Recognition) && el("button", { type: "button", className: "main", disabled: !words || sending, onclick: () => send() }, "Send")].filter(Boolean));
@@ -285,6 +288,32 @@ function chat(c) {
         past.append(ask); down();
       }
     } finally { sending = false; buttons(); }
+  }
+  /** Live: this device turns speech into text and sends the words as they grow; the computer acts on each part. */
+  async function talk() {
+    if (running || sending || talking) return;
+    window.speechSynthesis?.cancel(); sending = true; buttons();
+    let task;
+    try {
+      task = (await post("/tasks", { submission_key: id(), project_id: c.project_id, provider: c.provider, instruction: "Live", execution_profile: c.execution_profile, conversation_id: c.conversation_id, live: true })).task;
+    } catch (error) { return fail(error); } finally { sending = false; buttons(); }
+    const line = el("p", { className: "box" }, "● Live. Say what to do and keep talking. Say “stop” to halt.");
+    const stop = note => { if (!talking) return; talking = null; ear.onend = null; ear.abort(); line.remove(); buttons(); if (note) say(note); };
+    const words = liveWords(message => post("/tasks/" + task.task_id + "/words", message), () => stop("Live ended."));
+    const ear = new Recognition(); ear.lang = navigator.language; ear.interimResults = ear.continuous = true;
+    let done = 0;
+    ear.onresult = e => {
+      while (done < e.results.length && e.results[done].isFinal) { const text = e.results[done++][0].transcript; line.textContent = "● " + text; words.heard(text, true); }
+      const now = [...e.results].slice(done).map(r => r[0].transcript).join("");
+      if (now.trim()) { line.textContent = "● " + now; words.heard(now, false); }
+    };
+    ear.onerror = e => { if (e.error !== "no-speech" && e.error !== "aborted" && e.error !== "network") { words.end(); stop("This device won't let a web app listen here (" + e.error + ")."); } };
+    ear.onend = () => { done = 0; setTimeout(() => { if (talking) try { ear.start(); } catch { /* it is still running */ } }, 200); };   // browsers end a session after a while
+    talking = { done: () => { words.end(); stop(); } };
+    past.querySelector(":scope > p.dim:only-child")?.remove();
+    detail.querySelector("footer.bar").before(line);
+    live = liveReply(); running = task; draw(); down(); buttons(); follow().finally(() => stop());
+    try { ear.start(); } catch { words.end(); stop("Speech recognition did not start."); }
   }
   function speak(text) { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(text)); }
   function listen() {

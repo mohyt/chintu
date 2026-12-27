@@ -1,6 +1,6 @@
 # Screen control from the phone
 
-Plan v0.4 · 27 December 2026 · Decisions D34, D54, D55 · Requirement FR-55 · Issue [#50](https://github.com/mohyt/chintu/issues/50) · Status: built for Ubuntu and the Mac, off by default
+Plan v0.5 · 27 December 2026 · Decisions D34, D54, D55, D56 · Requirements FR-55, FR-56 · Issue [#50](https://github.com/mohyt/chintu/issues/50) · Status: built for Ubuntu and the Mac, off by default
 
 The owner wants Chintu to control a whole remote computer by voice: the phone says what to do, and the paired Mac or Ubuntu machine sees its own screen, clicks and types. This plan records what comparable products do, the proposed design and the questions still open.
 
@@ -11,12 +11,13 @@ The owner wants Chintu to control a whole remote computer by voice: the phone sa
 | Part | First version |
 |---|---|
 | Sees | The window's controls and words from the accessibility tree: AT-SPI on Ubuntu, Accessibility on the Mac. Pictures only after `screen on --pictures`: one window on the Mac, the whole screen on Ubuntu |
-| Acts | Through the same tree first. Then keys from a fixed list (moving, editing, find, tabs, Return and so on; no quitting, closing or system-wide shortcuts), and with pictures a press at a place |
+| Acts | Through the same tree first. Then keys from a fixed list (moving, editing, find, tabs, Return and so on; no quitting, closing or system-wide shortcuts), and with pictures the mouse: press, double-click, right-click, drag and scroll at a place |
 | Permission | The Mac asks for Accessibility, and Screen Recording for pictures. Ubuntu asks once for keys and pictures through the desktop's own dialog; without it everything but those works |
-| Decides | Claude, with `screen_look`, `screen_click`, `screen_type`, `screen_key`, `screen_open` and, with pictures, `screen_picture` and `screen_press`. No files, commands, web, connectors or settings of the owner |
+| Decides | Claude, with `screen_look`, `screen_click`, `screen_type`, `screen_key`, `screen_open`, `screen_do` for up to twelve steps in one answer and, with pictures, `screen_picture`, `screen_press`, `screen_drag` and `screen_scroll`. No files, commands, web, connectors or settings of the owner |
 | Short commands | "scroll down", "next tab", "open Calculator", "press Next page" and the like run without a model when the rules allow them without a question; otherwise the agent takes over |
-| Stops | Stop in the chat, and on Ubuntu GNOME's own stop button in the top bar while keys or pictures are in use |
-| Safety gate | `screen_gate.py`: the fixed rules below, each with a test. There is no decision model, so whatever the rules do not recognise asks |
+| Live | Keep talking and the computer works along, see [below](#live) |
+| Stops | Stop in the chat, "stop" while speaking live, and on Ubuntu GNOME's own stop button in the top bar while keys or pictures are in use |
+| Safety gate | `screen_gate.py`: the fixed rules below, each with a test. Whatever the rules do not recognise asks, unless the owner turned on the [decision model](#the-decision-model-as-built) and it finds the step harmless |
 | Approvals | One exact action with the window's fields as shown, once, within 60 seconds, from an unlocked device; the control is read again before acting, and any change voids the yes |
 | Runs in | The gateway starts a helper for each task, over its standard input and output: `screen_linux.py` with the system's Python, `screen_mac.py` as part of Chintu.app, which holds the Mac's permission. No port, so no secret is needed |
 
@@ -29,7 +30,23 @@ Differences from the plan below, and why:
 - **Clicking in a terminal is refused too**, because its menus can paste a command.
 - **What an approval showed is removed from the database** once it is answered, expired or stopped. The agent's own transcript stays with Claude Code, like any chat.
 
-What it cannot do yet: drag, right-click, show a live view, act while you are still speaking as Freefall does, or stop with a key at the Mac. On Ubuntu keys and pictures need the window in front, and a GTK 4 check box can be ticked only with keys or pictures. An update of the Mac app can make macOS ask for its permission again, because the app is not signed with an Apple developer identity. Words for risky buttons are known in English only; in another language buttons and short links ask. A recipient that a program shows outside a text field is not on the approval card.
+What it cannot do yet: show a live view of the screen on the phone, or stop with a key at the Mac. On the Mac, dragging, double and right clicks move the real pointer. On Ubuntu keys and pictures need the window in front, and a GTK 4 check box can be ticked only with keys or pictures. An update of the Mac app can make macOS ask for its permission again, because the app is not signed with an Apple developer identity. Words for risky buttons are known in English only; in another language buttons and short links ask. A recipient that a program shows outside a text field is not on the approval card.
+
+### Live
+
+In a screen chat, **Live** (Android and the web app) keeps the microphone open until **Done**. The phone turns speech into text as before and sends the words of the sentence so far each time they grow (`POST /api/v1/tasks/{task_id}/words`); no sound leaves the phone, so D10 stands.
+
+- A part of a sentence goes to work when the next one begins ("… and then open …"), after 0.7 seconds without a new word, or when the phone says the sentence is over. A part that clearly goes on ("write a letter to") waits. The words that join parts are known in English only; in other languages a pause ends a part.
+- Short commands run without a model while the agent is idle. Everything else goes to one agent session that is already connected, also while it is still working on the part before.
+- When speech recognition changes words that were already used, the agent is told what was really said.
+- "Stop", said alone, ends the step under way, takes back a question that is waiting, and leaves Live open.
+- Every step passes the same rules, and risky ones still wait for a tap. The limits on steps and time count from the owner's latest words. Live ends after two minutes of silence, when the app is left, and with Stop.
+
+### The decision model as built
+
+`chintu-desktop screen on --decisions` asks for an OpenAI API key in the terminal and keeps it in `secrets/openai.key` on that computer, readable by the owner only; `screen off` deletes it. OpenAI's Decisions API is then asked one question, whether a step is harmless, and only about steps that the rules do not recognise. It gets the names of the application, the window and the control, and with pictures on also the picture; never the contents of fields. Below a 5% chance of risk the step goes on; a higher one, no answer within 2.5 seconds, or a strange answer asks the owner. It cannot change what the rules refuse, or what they ask about because it sends, deletes, pays or changes settings. A button without a name always asks.
+
+It saves questions, not much time: most of a task is Claude's own thinking. Several steps per answer, a first look sent along with the words, and waiting only until the window has settled brought the trial letter (two fields and Send) from 13.1 to 5.9 seconds on 27 December 2026, single runs on Ubuntu.
 
 ### Trial
 

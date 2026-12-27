@@ -6,6 +6,7 @@ is read again just before acting, and anything that changed voids the action. No
 """
 
 import asyncio
+import contextvars
 import hashlib
 import importlib.util
 import json
@@ -50,6 +51,9 @@ class ScreenConfig:
     decisions: Decisions | None = None   # who may say that an unfamiliar step is harmless
 
 
+ROUND = contextvars.ContextVar("round", default=None)   # which of the owner's "stop"s a running call came before
+
+
 class ScreenError(Exception):
     """Something the agent should read: what could not be done and why."""
 
@@ -63,6 +67,7 @@ class Desktop:
     one_window = sys.platform == "darwin"   # a picture shows one window there, on Ubuntu the whole screen
 
     def __init__(self, environment=None, permission=None, pictures=False):
+        self.asking = None
         self.environment, self.permission, self.pictures, self.process = environment, permission, pictures, None
 
     @staticmethod
@@ -89,6 +94,18 @@ class Desktop:
         return None if done.returncode == 0 else "Install the accessibility library: sudo apt install python3-gi gir1.2-atspi-2.0"
 
     async def ask(self, order, seconds=ANSWER_SECONDS, **values):
+        """One order and its answer. A caller that is cancelled does not cut it short: the next one would read this one's answer."""
+        previous = self.asking
+
+        async def turn():
+            if previous is not None:
+                await asyncio.wait({previous})
+            return await self._ask(order, seconds, values)
+        self.asking = asyncio.ensure_future(turn())
+        self.asking.add_done_callback(lambda done: done.cancelled() or done.exception())   # nobody may be left to hear of it
+        return await asyncio.shield(self.asking)
+
+    async def _ask(self, order, seconds, values):
         if self.process is None:
             environment = dict(session_environment() if self.environment is None else self.environment)
             if self.permission is not None:
@@ -136,14 +153,24 @@ class ScreenSession:
         self.desktop, self.config, self.approve = desktop, config, approve
         self.clock = clock or asyncio.get_running_loop().time
         self.started, self.steps, self.stopped = self.clock(), 0, False
-        self.failed, self.windows, self.lock = {}, [], asyncio.Lock()
+        self.failed, self.windows, self.lock, self.round = {}, [], asyncio.Lock(), 0
 
     def stop(self):
         """Takes effect at once: the helper ends, and nothing more is done even if an approval arrives now."""
         self.stopped = True
         self.desktop.stop()
 
+    def hold(self):
+        """The owner said "stop" while speaking live: what is under way ends, what they say next may go on."""
+        self.round += 1
+
+    def renew(self):
+        """Live mode: the limits count from the owner's latest words."""
+        self.started, self.steps, self.failed = self.clock(), 0, {}
+
     def _running(self):
+        if ROUND.get() not in (None, self.round):
+            raise ScreenError("The owner said stop. Do nothing more until they speak again.")
         if self.stopped:
             raise ScreenError("Stopped by the owner. Do nothing more.")
         if self.clock() - self.started > self.config.max_minutes * 60:
@@ -443,6 +470,7 @@ def tool_server(sdk, session):
 
     def handler(call):
         async def run(args):
+            ROUND.set(session.round)
             try:
                 async with session.lock:
                     said = await call(args)
