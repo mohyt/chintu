@@ -1,4 +1,5 @@
 import asyncio
+import time
 import unittest
 
 from chintu_adapters.live import Words
@@ -51,6 +52,12 @@ class WordsTest(unittest.IsolatedAsyncioTestCase):
         words = self.words()
         self.grow(words, "send it to Ana and Bob, the usual people")
         self.assertEqual(self.said(words), [])
+
+    async def test_endless_connecting_words_take_no_time(self):
+        words, start = self.words(), time.perf_counter()
+        words.hear(1, 1, "and then " * 440 + "x")
+        words.hear(1, 2, "and " * 990 + "x")
+        self.assertLess(time.perf_counter() - start, 1)
 
     async def test_changed_words_are_corrected(self):
         words = self.words()

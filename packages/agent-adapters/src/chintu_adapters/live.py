@@ -19,7 +19,7 @@ MAX_TEXT = 4000
 STOP = {"stop", "stop it", "stop that", "stop now", "wait", "cancel", "cancel that", "never mind", "halt"}
 VERBS = ("open|launch|start|close|press|click|tap|scroll|go|type|write|enter|fill|select|choose|pick|search|find|look|copy|paste|delete|remove|send|reply|"
          "save|move|drag|switch|show|read|play|pause|make|set|turn|add|create|check|zoom|reload|refresh")
-NEXT = re.compile(r"[,.;!?]?\s+(?:(?:and|then|and then|after that|now)\s+)+(?=(?:%s)\b)|[,.;!?]\s+(?=(?:%s)\b)" % (VERBS, VERBS), re.I)
+NEXT = re.compile(r"[,.;!?]?\s+(?:(?:and|then|after that|now)\s+)+(?=(?:%s)\b)|[,.;!?]\s+(?=(?:%s)\b)" % (VERBS, VERBS), re.I)
 LINK = re.compile(r"^[\s,.;]*(?:(?:and|then|now)\b[\s,]*)*", re.I)
 OPEN_END = re.compile(r"(?:^|\s)(?:a|an|the|to|with|for|from|in|on|of|at|by|and|then|or|my|your|this|that|is|are|%s)$" % VERBS, re.I)
 
