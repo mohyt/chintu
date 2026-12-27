@@ -14,6 +14,7 @@ if [ "${1:-}" != --inside ]; then
   exit $result
 fi
 shift
+gsettings set org.gnome.desktop.interface enable-hot-corners false   # the pointer starts in one
 gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x800 >"$D/shell.log" 2>&1 & shell=$!
 for _ in $(seq 75); do [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && break; sleep .2; done
 export WAYLAND_DISPLAY=wayland-0

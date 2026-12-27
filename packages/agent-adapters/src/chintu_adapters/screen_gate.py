@@ -171,6 +171,27 @@ def keys(name, control, place, rules=ScreenRules()):
     return Verdict(ASK, "send", "This may send or confirm something.")
 
 
+def picture(places, rules=ScreenRules()):
+    """`places`: every window the picture could show. One that may not be read keeps the whole picture from being taken."""
+    for place in places:
+        if hidden(place, rules):
+            return Verdict(REFUSE, "blocked", "A window that Chintu may not see is open, so no picture can be taken.")
+    return Verdict(ALLOW, "none", "Shows the screen.")
+
+
+def spot(control, place, places, rules=ScreenRules()):
+    """A place in a picture. `control` is what the computer knows is there; its role is "place" when it knows nothing."""
+    if control.get("role") != "place":
+        return click(control, place, rules)
+    for other in (place, *places):
+        stop = hidden(other, rules)
+        if stop is not None:
+            return stop
+        if _is(other, (*TERMINALS, *EDITORS)):   # it could be under that place
+            return Verdict(REFUSE, "terminal", "A terminal or code editor is open, so places in a picture are off limits.")
+    return Verdict(ASK, "unclear", "The computer does not know what is there. Only Claude's words say so.")
+
+
 def open_target(target, rules=ScreenRules()):
     target = str(target or "").strip()
     if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I):

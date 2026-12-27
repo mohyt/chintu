@@ -2,15 +2,22 @@
 
 It reads and uses applications through Accessibility, and sends keys to one application only, so the pointer stays where
 it is. macOS lets it do so once the owner has turned on Chintu under Privacy & Security, Accessibility. It holds no rules:
-it does what `screen.py` sends it, one JSON line in, one out, and ends with its parent. It takes no pictures.
+it does what `screen.py` sends it, one JSON line in, one out, and ends with its parent. Pictures, only where the
+owner chose them, show one window and need the Mac's Screen Recording permission too.
 """
 
+import base64
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import time
 
 MAX_NODES, MAX_CONTROLS, MAX_LABEL, MAX_VALUE, FULL_VALUE = 4000, 220, 160, 400, 4000
+WIDEST = 1280   # pixels; enough to read, and small
+NO_PICTURES = ("This Mac does not let Chintu take pictures yet. Its owner turns on Chintu in System Settings, Privacy & Security, "
+               "Screen & System Audio Recording.")
 NOT_ALLOWED = ("This Mac does not let Chintu use its applications yet. Its owner turns on Chintu in System Settings, "
                "Privacy & Security, Accessibility.")
 # The names the rules in screen_gate.py know. A role that is not here keeps its own name, which the rules ask about.
@@ -42,7 +49,7 @@ def main():
     import AppKit
     import ApplicationServices as AX
     import Quartz
-    held, current = {}, []   # id -> element from the last look; [app, element, window] it was in
+    held, current, shown = {}, [], {}   # id -> element from the last look; [app, element, window] it was in
 
     def read(element, name):
         error, value = AX.AXUIElementCopyAttributeValue(element, name, None)
@@ -170,7 +177,7 @@ def main():
             out.append(described)
         return {"place": found, "controls": out, "more": more}
 
-    def around():
+    def around_fields():
         app, element, window = current
         if app.isTerminated() or read(window, "AXRole") is None:
             raise LookupError("That window is gone. Look again.")
@@ -183,7 +190,7 @@ def main():
         described = describe(held[number], FULL_VALUE)
         if described is None or read(held[number], "AXRole") is None:
             raise LookupError("That control is gone. Look again.")
-        return {**around(), "control": described}
+        return {**around_fields(), "control": described}
 
     def focused():
         """Where keys would go: the control with the focus in the window of the last look."""
@@ -194,7 +201,7 @@ def main():
             raise LookupError("Another window has the keyboard. Look again.")
         node = read(element, "AXFocusedUIElement")
         described = describe(node, FULL_VALUE) if node is not None else None
-        return {**around(), "control": described or {"role": "", "label": "", "about": "", "enabled": True}}
+        return {**around_fields(), "control": described or {"role": "", "label": "", "about": "", "enabled": True}}
 
     def tap(code, flags=0, text=None):
         source = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStatePrivate)
@@ -253,6 +260,93 @@ def main():
             tap(*KEYS[request["keys"]])
         return {"done": True}
 
+    def frame():
+        """(number, bounds) of the window looked at last, as the window server knows it."""
+        app, element, window = current
+        place_, size = read(window, "AXPosition"), read(window, "AXSize")
+        found, point = AX.AXValueGetValue(place_, AX.kAXValueCGPointType, None) if place_ else (False, None)
+        sized, extent = AX.AXValueGetValue(size, AX.kAXValueCGSizeType, None) if size else (False, None)
+        if found and sized:
+            for info in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID) or ():
+                box = info["kCGWindowBounds"]
+                if info["kCGWindowOwnerPID"] == app.processIdentifier() and all(
+                        abs(a - b) < 2 for a, b in zip((box["X"], box["Y"], box["Width"], box["Height"]), (point.x, point.y, extent.width, extent.height))):
+                    return info["kCGWindowNumber"], (point.x, point.y, extent.width, extent.height)
+        raise LookupError("That window is not on the screen.")
+
+    def photograph():
+        """(JPEG, image) of that window alone, whatever lies in front of it."""
+        if not Quartz.CGPreflightScreenCaptureAccess():
+            raise LookupError(NO_PICTURES)
+        with tempfile.TemporaryDirectory() as folder:   # private to this user, and gone at once
+            file = os.path.join(folder, "window.jpg")
+            subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-t", "jpg", "-l", str(frame()[0]), file], capture_output=True, timeout=8)
+            subprocess.run(["/usr/bin/sips", "--resampleHeightWidthMax", str(WIDEST), file], capture_output=True, timeout=8)
+            try:
+                with open(file, "rb") as handle:
+                    data = handle.read()
+            except OSError:
+                raise LookupError("The window could not be photographed.") from None
+        source = Quartz.CGImageSourceCreateWithData(data, None)
+        image = Quartz.CGImageSourceCreateImageAtIndex(source, 0, None) if source else None
+        if image is None:
+            raise LookupError("The window could not be photographed.")
+        return data, image
+
+    def around(x, y):
+        image = photograph()[1]
+        width, height = Quartz.CGImageGetWidth(image), Quartz.CGImageGetHeight(image)
+        if not (0 <= x < width and 0 <= y < height):
+            raise LookupError("That place is outside the picture.")
+        part = Quartz.CGImageCreateWithImageInRect(image, Quartz.CGRectMake(max(0, x - 40), max(0, y - 20), 80, 40))
+        rows, step = bytes(Quartz.CGDataProviderCopyData(Quartz.CGImageGetDataProvider(part))), Quartz.CGImageGetBytesPerRow(part)
+        used = Quartz.CGImageGetWidth(part) * Quartz.CGImageGetBitsPerPixel(part) // 8
+        return b"".join(rows[i * step:i * step + used] for i in range(Quartz.CGImageGetHeight(part))), width, height
+
+    def picture(request):
+        if not current:
+            raise LookupError("Look at the screen again first.")
+        data, image = photograph()
+        shown["size"] = (Quartz.CGImageGetWidth(image), Quartz.CGImageGetHeight(image))
+        return {"picture": base64.b64encode(data).decode(), "width": shown["size"][0], "height": shown["size"][1]}
+
+    def under(x, y):
+        """The place on the screen, and the control Accessibility knows there, if any."""
+        left, top, wide, high = frame()[1]
+        point = (left + (x + .5) * wide / shown["size"][0], top + (y + .5) * high / shown["size"][1])
+        error, node = AX.AXUIElementCopyElementAtPosition(current[1], point[0], point[1], None)
+        for _ in range(4 if error == 0 else 0):
+            described = describe(node, FULL_VALUE) if node is not None else None
+            if described is not None and described["role"] not in WORDS:
+                return point, node, described
+            node = read(node, "AXParent") if node is not None else None
+        return point, None, {"role": "place", "label": "", "about": "", "enabled": True}
+
+    def spot(request):
+        if not current or "size" not in shown:
+            raise LookupError("Look at a picture first.")
+        shown["spot"] = around(request["x"], request["y"])[0]
+        return {**around_fields(), "control": under(request["x"], request["y"])[2]}
+
+    def press(request):
+        before, now = shown.pop("spot", b""), around(request["x"], request["y"])[0]
+        point, node, control = under(request["x"], request["y"])
+        if {**around_fields(), "control": control} != request["expect"] or len(before) != len(now) or (
+                sum(abs(a - b) for a, b in zip(before, now)) > 6 * len(now)):   # a blinking cursor is less
+            raise LookupError("The screen changed. Look again.")
+        if node is not None:
+            held[0] = node
+            return act({"id": 0, "do": "click", "expect": request["expect"]})
+        source, window = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStatePrivate), frame()[0]
+        for kind in (Quartz.kCGEventMouseMoved, Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp):
+            event = Quartz.CGEventCreateMouseEvent(source, kind, point, Quartz.kCGMouseButtonLeft)
+            Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, 0 if kind == Quartz.kCGEventMouseMoved else 1)
+            for field in (91, 92):   # the window under the pointer, and the one that can handle it
+                Quartz.CGEventSetIntegerValueField(event, field, window)
+            Quartz.CGEventPostToPid(current[0].processIdentifier(), event)   # the owner's pointer stays where it is
+            time.sleep(.03)
+        return {"done": True}
+
     def installed(name):
         folders = ("/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
                    os.path.expanduser("~/Applications"))
@@ -280,10 +374,12 @@ def main():
 
     def permission(request):
         """Whether the owner allowed it; asking shows macOS's own dialog, which names the application to turn on."""
+        if request.get("ask") and os.environ.get("CHINTU_SCREEN_PICTURES") == "1" and not Quartz.CGPreflightScreenCaptureAccess():
+            Quartz.CGRequestScreenCaptureAccess()
         return {"granted": bool(AX.AXIsProcessTrustedWithOptions({"AXTrustedCheckOptionPrompt": bool(request.get("ask"))}))}
 
     orders = {"windows": lambda r: {"windows": [{**place(a, w), "active": active(a, e, w)} for a, e, w in windows()]}, "look": look,
-              "describe": lambda r: again(r["id"]), "focus": lambda r: focused(), "act": act, "keys": keys, "open": launch}
+              "describe": lambda r: again(r["id"]), "focus": lambda r: focused(), "picture": picture, "spot": spot, "press": press, "act": act, "keys": keys, "open": launch}
     for line in sys.stdin:
         try:
             request = json.loads(line)

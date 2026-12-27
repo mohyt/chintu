@@ -241,9 +241,11 @@ def screen_config(value, folder=None):
     """The `screen` block: None while it is missing or off. Its limits can only narrow the fixed rules."""
     if value is None:
         return None
-    object_fields(value, ("enabled",), ("blocked_apps", "allowed_apps", "max_steps", "max_minutes"))
+    object_fields(value, ("enabled",), ("pictures", "blocked_apps", "allowed_apps", "max_steps", "max_minutes"))
     if type(value["enabled"]) is not bool:
         raise ValueError("screen enabled must be a boolean")
+    if type(value.get("pictures", False)) is not bool:
+        raise ValueError("screen pictures must be a boolean")
     lists = []
     for key in ("blocked_apps", "allowed_apps"):
         names = value.get(key, [])
@@ -256,7 +258,7 @@ def screen_config(value, folder=None):
             if type(value[key]) is not int or not 1 <= value[key] <= most:
                 raise ValueError("screen %s must be between 1 and %d" % (key, most))
             limits[key] = value[key]
-    return ScreenConfig(ScreenRules(*lists), permission=folder and permission_file(folder), **limits) if value["enabled"] else None
+    return ScreenConfig(ScreenRules(*lists), pictures=value.get("pictures", False), permission=folder and permission_file(folder), **limits) if value["enabled"] else None
 
 
 def screen_workspace(registered, agent, folder):

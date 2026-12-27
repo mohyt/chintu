@@ -3,9 +3,11 @@
 It reads the applications' accessibility tree (AT-SPI) and presses, fills and opens through it, so it needs no
 permission dialog for that, moves no mouse and works on Wayland and X11. Keys go through the desktop's own permission
 (the RemoteDesktop portal), which the owner gives once at the computer; GNOME shows a sign while it is in use. It holds no rules: it does what `screen.py` sends it,
-one JSON line in, one out, and ends with its parent. It takes no pictures.
+one JSON line in, one out, and ends with its parent. Pictures come
+from the same permission, only where the owner chose them.
 """
 
+import base64
 import json
 import os
 import sys
@@ -18,6 +20,8 @@ CONTROLS = {"button", "push button", "toggle button", "split button", "menu item
             "table cell", "tree item", "slider", "terminal", "document text", "search bar"}
 WORDS = {"label", "heading", "paragraph", "static", "status bar", "alert", "notification", "caption", "title bar"}
 PORTAL, PORTAL_PATH = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
+WIDEST = 1280   # pixels; enough to read, and small
+NO_PICTURES = "Pictures need a permission given at this computer once: chintu-desktop screen on --pictures."
 NO_KEYS = "Keys need a permission given at this computer once: chintu-desktop screen on. Everything else works without them."
 SHIFT, CONTROL, ALT = 0xffe1, 0xffe3, 0xffe9
 KEYS = {"tab": (0xff09,), "shift+tab": (SHIFT, 0xff09), "escape": (0xff1b,), "return": (0xff0d,), "space": (0x20,), "backspace": (0xff08,),
@@ -214,10 +218,13 @@ def main():
             return False
         made = request_portal("RemoteDesktop", "CreateSession", "(a{sv})", (), {"session_handle_token": GLib.Variant("s", "chintu")}, 5)
         session = made and made.get("session_handle")
-        remember = {"types": GLib.Variant("u", 1), "persist_mode": GLib.Variant("u", 2)}   # the keyboard only, until revoked
+        pictures = os.environ.get("CHINTU_SCREEN_PICTURES") == "1"
+        remember = {"types": GLib.Variant("u", 3 if pictures else 1), "persist_mode": GLib.Variant("u", 2)}   # until revoked
         if token:
             remember["restore_token"] = GLib.Variant("s", token)
         if not session or request_portal("RemoteDesktop", "SelectDevices", "(oa{sv})", (session,), remember, 5) is None:
+            return False
+        if pictures and request_portal("ScreenCast", "SelectSources", "(oa{sv})", (session,), {"types": GLib.Variant("u", 1)}, 5) is None:
             return False
         given = request_portal("RemoteDesktop", "Start", "(osa{sv})", (session, ""), {}, 100 if ask else 5)
         if given is None or not given.get("devices", 0) & 1:
@@ -226,7 +233,86 @@ def main():
             with open(os.open(file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
                 handle.write(given["restore_token"])
         portal["session"] = session
+        bus.signal_subscribe(PORTAL, "org.freedesktop.portal.Session", "Closed", session, None, Gio.DBusSignalFlags.NONE,
+                             lambda *signal: portal.update(closed=True))
+        streams = given.get("streams") or ()
+        if pictures and streams and given.get("devices", 0) & 2:
+            portal["stream"], portal["size"] = streams[0][0], streams[0][1].get("size")
         return True
+
+    def photograph():
+        """The shared screen now, as a small RGB picture."""
+        if not allowed() or "stream" not in portal:
+            raise LookupError(NO_PICTURES)
+        gi.require_version("Gst", "1.0")
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf, Gst
+        Gst.init(None)
+        answer, files = bus.call_with_unix_fd_list_sync(PORTAL, PORTAL_PATH, "org.freedesktop.portal.ScreenCast", "OpenPipeWireRemote",
+                                                        GLib.Variant("(oa{sv})", (portal["session"], {})), GLib.VariantType("(h)"),
+                                                        Gio.DBusCallFlags.NONE, 5000, None, None)
+        line = Gst.parse_launch("pipewiresrc name=in num-buffers=1 always-copy=true ! videoconvert ! video/x-raw,format=RGB ! fakesink name=out sync=false enable-last-sample=true")
+        source = line.get_by_name("in")
+        source.set_property("fd", files.get(answer.unpack()[0]))
+        source.set_property("path", str(portal["stream"]))
+        try:
+            line.set_state(Gst.State.PLAYING)
+            message = line.get_bus().timed_pop_filtered(5 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+            sample = line.get_by_name("out").get_property("last-sample")
+            if message is None or message.type == Gst.MessageType.ERROR or sample is None:
+                raise LookupError("The screen could not be photographed.")
+            shape = sample.get_caps().get_structure(0)
+            width, height, buffer = shape.get_value("width"), shape.get_value("height"), sample.get_buffer()
+            data = buffer.extract_dup(0, buffer.get_size())
+        finally:
+            line.set_state(Gst.State.NULL)
+        whole = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(data), GdkPixbuf.Colorspace.RGB, False, 8, width, height, len(data) // height)
+        small = min(1, WIDEST / width)
+        return whole.scale_simple(int(width * small), int(height * small), GdkPixbuf.InterpType.BILINEAR)
+
+    def around(x, y):
+        """The part of a new picture around a place, so that a yes counts only while it still looks the same."""
+        now = photograph()
+        if not (0 <= x < now.get_width() and 0 <= y < now.get_height()):
+            raise LookupError("That place is outside the picture.")
+        left, top = min(max(0, x - 40), now.get_width() - 80), min(max(0, y - 20), now.get_height() - 40)
+        rows, step, data = [], now.get_rowstride(), now.get_pixels()
+        for row in range(top, top + 40):
+            rows.append(data[row * step + left * 3:row * step + (left + 80) * 3])
+        return b"".join(rows), now
+
+    def picture(request):
+        now = photograph()
+        portal["picture"] = (now.get_width(), now.get_height())
+        done, data = now.save_to_bufferv("jpeg", ["quality"], ["80"])
+        return {"picture": base64.b64encode(data).decode(), "width": now.get_width(), "height": now.get_height()}
+
+    def spot(request):
+        """What a press at this place would hit: on Wayland only the window in front can be named."""
+        if "picture" not in portal:
+            raise LookupError("Look at a picture first.")
+        found = {**focused(), "control": {"role": "place", "label": "", "about": "", "enabled": True}}
+        portal["spot"] = around(request["x"], request["y"])[0]
+        return found
+
+    def press(request):
+        if spot_changed(request) or {**focused(), "control": request["expect"]["control"]} != request["expect"]:
+            raise LookupError("The screen changed. Look again.")
+        width, height = portal["picture"]
+        notify = lambda method, signature, *values: bus.call_sync(PORTAL, PORTAL_PATH, "org.freedesktop.portal.RemoteDesktop", method,
+                                                                  GLib.Variant(signature, (portal["session"], {}, *values)), None, Gio.DBusCallFlags.NONE, 2000)
+        for step in (.3, .7):   # moving first lets the window notice the pointer; a press right away can get lost
+            notify("NotifyPointerMotionAbsolute", "(oa{sv}udd)", portal["stream"], (request["x"] + step) * portal["size"][0] / width,
+                   (request["y"] + step) * portal["size"][1] / height)
+            time.sleep(.15)
+        for state in (1, 0):
+            notify("NotifyPointerButton", "(oa{sv}iu)", 0x110, state)
+            time.sleep(.03)
+        return {"done": True}
+
+    def spot_changed(request):
+        before, now = portal.pop("spot", b""), around(request["x"], request["y"])[0]
+        return len(before) != len(now) or sum(abs(a - b) for a, b in zip(before, now)) > 6 * len(now)   # a blinking cursor is less
 
     def tap(*symbols):
         for state, order in ((1, symbols), (0, reversed(symbols))):
@@ -269,10 +355,14 @@ def main():
         raise LookupError("No application has that name.")
 
     orders = {"windows": lambda r: {"windows": listing()}, "look": look, "describe": lambda r: again(r["id"])[1], "act": act,
-              "focus": lambda r: focused(), "keys": keys, "permission": lambda r: {"granted": allowed(bool(r.get("ask")))}, "open": launch}
+              "focus": lambda r: focused(), "picture": picture, "spot": spot, "press": press, "keys": keys, "permission": lambda r: {"granted": allowed(bool(r.get("ask")))}, "open": launch}
     for line in sys.stdin:
         try:
             request = json.loads(line)
+            while GLib.MainContext.default().iteration(False):
+                pass
+            if portal.get("closed"):   # GNOME's own stop button, in the bar at the top
+                raise LookupError("Stopped at the computer. Do nothing more.")
             if locked():
                 raise LookupError("The computer is locked or nobody is signed in.")
             answer = orders[request["order"]](request)

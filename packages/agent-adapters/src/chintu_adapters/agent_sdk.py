@@ -445,13 +445,13 @@ class ClaudeAgentAdapter:
         async def deny(tool_name, tool_input, context):
             return sdk.PermissionResultDeny(message="Screen control has only the screen tools.")
 
-        session = screen.ScreenSession(self.desktop(permission=self.screen_config.permission), self.screen_config, approve)
+        session = screen.ScreenSession(self.desktop(permission=self.screen_config.permission, pictures=self.screen_config.pictures), self.screen_config, approve)
         self._screens[command.attempt_id] = session
         executable = self.resolved_executable()
         return sdk.ClaudeAgentOptions(
             cwd=str(project), model=command.model or self.model, permission_mode="dontAsk", tools=[], setting_sources=[],
-            allowed_tools=list(screen.TOOL_NAMES), mcp_servers={screen.SERVER: screen.tool_server(sdk, session)},
-            hooks={"PreToolUse": [sdk.HookMatcher(hooks=[screen.only_screen_tools(notes)])]}, can_use_tool=deny,
+            allowed_tools=list(screen.tool_names(self.screen_config)), mcp_servers={screen.SERVER: screen.tool_server(sdk, session)},
+            hooks={"PreToolUse": [sdk.HookMatcher(hooks=[screen.only_screen_tools(notes, screen.tool_names(self.screen_config))])]}, can_use_tool=deny,
             system_prompt=screen.HINT, strict_mcp_config=True,
             **({"resume": command.provider_session_id} if command.provider_session_id else {}),
             **({"fork_session": True} if command.provider_session_id and command.fork else {}),
@@ -470,7 +470,7 @@ class ClaudeAgentAdapter:
         if not caps.available or execution_profile not in caps.execution_profiles:
             return tool_catalog("static", reason="This execution profile is not enabled for the claude-agent runtime.")
         if execution_profile == screen.PROFILE:
-            return tool_catalog("static", [{"name": name, "kind": "mcp", "server": screen.SERVER} for name in screen.TOOL_NAMES],
+            return tool_catalog("static", [{"name": name, "kind": "mcp", "server": screen.SERVER} for name in screen.tool_names(self.screen_config)],
                                 reason="Screen control has only these tools.")
         policy = PROFILE_POLICIES[execution_profile]
         if policy.tools is not None:

@@ -106,6 +106,16 @@ class GateTest(unittest.TestCase):
         self.assertEqual(gate.keys("tab", control("x", "password text"), MAIL).result, "allow")
         self.assertEqual(gate.keys("right", nothing, {"app": "System Settings"}).kind, "system")
 
+    def test_pictures(self):
+        self.assertEqual(gate.picture([MAIL]).result, "allow")
+        for app in ("Bitwarden", "Chintu"):
+            self.assertEqual(gate.picture([MAIL, {"app": app}]).result, "refuse")
+        nothing = control("", "place")
+        self.assertEqual(gate.spot(nothing, MAIL, [MAIL]).result, "ask")
+        self.assertEqual(gate.spot(nothing, MAIL, [MAIL, {"app": "Terminal"}]).kind, "terminal")
+        self.assertEqual(gate.spot(control("Next"), MAIL, [MAIL]).result, "allow")
+        self.assertEqual(gate.spot(control("Send"), MAIL, [MAIL]).kind, "send")
+
     def test_both_systems_know_every_key(self):
         self.assertEqual(set(screen_mac.KEYS), set(gate.KEYS))
         self.assertEqual(set(screen_linux.KEYS), set(gate.KEYS))
@@ -130,7 +140,9 @@ class GateTest(unittest.TestCase):
 class FakeDesktop:
     """Answers like screen_linux.py, from a list of windows with their controls."""
 
-    def __init__(self, permission=None):
+    one_window = False
+
+    def __init__(self, permission=None, pictures=False):
         self.focus = 1
         self.windows = [
             {"app": "Bitwarden", "program": "bitwarden", "window": "Vault", "active": True, "controls": [control("hunter2", "label")]},
@@ -155,6 +167,17 @@ class FakeDesktop:
                                      "fields": [c for c in mail["controls"] if "value" in c]})
         if order == "describe":
             return now()
+        if order == "picture":
+            return {"picture": "AAAA", "width": 1280, "height": 800}
+        if order in ("spot", "press"):
+            v, expect = {"id": 1}, v.get("expect")
+            found = {**now(), "control": control("", "place")}
+            if order == "spot":
+                return found
+            if expect != found:
+                raise screen.ScreenError("The screen changed. Look again.")
+            self.done.append(("press",))
+            return {"done": True}
         if order == "focus":
             v = {"id": self.focus + 1}
             return now()
@@ -228,6 +251,18 @@ class SessionTest(unittest.IsolatedAsyncioTestCase):
         await self.refused(session.keys("return"), "changed")
         await self.refused(session.keys("tab", 21), "1 to 20")
         self.assertEqual(len(self.desktop.done), 2)
+
+    async def test_pictures_and_places(self):
+        session = self.session(pictures=True)
+        await self.refused(session.picture(), "may not see")   # the vault is open
+        self.desktop.windows[0].update(app="Files", program="nautilus", window="Home")
+        self.assertEqual((await session.picture())[1], "AAAA")
+        await session.press(10, 20, "the red  button")
+        self.assertIn("Claude says it is: “the red button”", self.asked[0][0])
+        self.assertIn("To: sam@example.com", self.asked[0][0])
+        self.assertEqual(self.desktop.done, [("press",)])
+        self.desktop.windows[0].update(app="Terminal")
+        await self.refused(session.press(10, 20, "x"), "terminal")
 
     async def test_only_true_is_a_yes(self):
         for self.answer in (False, None, "yes", 1):
@@ -309,6 +344,11 @@ class AdapterTest(unittest.IsolatedAsyncioTestCase):
         for name, expected in (("mcp__screen__screen_click", "allow"), ("Bash", "deny"), ("Read", "deny"), ("mcp__gmail__send", "deny"), ("", "deny")):
             found = await hook({"tool_name": name, "tool_input": {}}, None, None)
             self.assertEqual(found["hookSpecificOutput"]["permissionDecision"], expected, name)
+        self.assertNotIn("mcp__screen__screen_picture", options.allowed_tools)
+        found = await hook({"tool_name": "mcp__screen__screen_picture"}, None, None)
+        self.assertEqual(found["hookSpecificOutput"]["permissionDecision"], "deny")
+        seeing = self.adapter(screen.ScreenConfig(pictures=True)).build_options(TaskCommand("t", "b", "/tmp", "x", "screen"), "/tmp")
+        self.assertIn("mcp__screen__screen_press", seeing.allowed_tools)
         await adapter.cancel("a")   # not running: nothing to stop
         self.assertFalse(adapter._screens["a"].stopped)
         adapter._active.add("a")

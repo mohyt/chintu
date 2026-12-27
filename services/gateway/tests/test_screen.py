@@ -125,7 +125,7 @@ class SwitchTest(unittest.TestCase):
 
     def test_the_permission_is_kept_where_the_gateway_looks(self):
         asked = []
-        screen_setup.main("on", self.path, asked.append, lambda: None, load_config, lambda file, say: asked.append(file))
+        screen_setup.main("on", self.path, asked.append, lambda: None, load_config, lambda file, say, pictures: asked.append(file))
         file = asked[-2]
         self.assertEqual(file, load_config(self.path).screen.permission)
         file.write_text("token")
@@ -144,6 +144,11 @@ class SwitchTest(unittest.TestCase):
         config = load_config(self.path)
         self.assertEqual(config.settings.projects[SCREEN]["execution_profiles"], ["screen"])
         self.assertEqual(config.screen.max_steps, 40)
+        self.assertFalse(config.screen.pictures)
+        screen_setup.main("on", self.path, lambda _: None, lambda: None, load_config, pictures=True)
+        self.assertTrue(load_config(self.path).screen.pictures)
+        self.switch("on")
+        self.assertFalse(load_config(self.path).screen.pictures)
         self.switch("off")
         self.assertIsNone(load_config(self.path).screen)
         self.assertNotIn(SCREEN, load_config(self.path).settings.projects)

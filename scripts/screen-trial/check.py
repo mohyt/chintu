@@ -4,6 +4,7 @@
   Mac      python scripts/screen-trial/check.py      (your real screen, for some seconds; needs Accessibility for the terminal)
 """
 import asyncio
+import base64
 import os
 import re
 import subprocess
@@ -21,7 +22,7 @@ failed = []
 
 
 def check(name, good, more=""):
-    print("%s  %s%s" % ("ok  " if good else "FAIL", name, "" if good else "\n%s" % more), flush=True)
+    print("%s  %s%s" % ("ok  " if good else "FAIL", name, "" if good else "\n%s" % (more,)), flush=True)
     if not good:
         failed.append(name)
 
@@ -42,13 +43,13 @@ async def main(folder):
         time.sleep(.2)
     time.sleep(1)
     environment = session_environment() if MAC else {**session_environment(), "HOME": folder + "/home"}
-    desktop, questions, said = Desktop(environment, Path(folder, "permission")), [], [True]
+    desktop, questions, said = Desktop(environment, Path(folder, "permission"), pictures=True), [], [True]
 
     async def approve(question, digest, seconds):
         questions.append(question)
         return said[0]() if callable(said[0]) else said[0]
 
-    session = ScreenSession(desktop, ScreenConfig(max_steps=200), approve)
+    session = ScreenSession(desktop, ScreenConfig(max_steps=200, pictures=True), approve)
     lines = lambda: [line for line in log.read_text().splitlines() if line != "ready"]
 
     async def refused(call):
@@ -81,6 +82,21 @@ async def main(folder):
         check("a button without a name asks", "did not allow" in await refused(session.click(int(re.search(r"\[(\d+)\] button \(no name\)", text)[1]))), text)
         text = await session.click(number(text, "Next page"))
         check("moving on does not ask", "Page 2 of 3" in text and len(questions) == 3, (text, questions))
+
+        # A picture, and a place in it: the button without a name is the last one, under "Next page".
+        words, data = await session.picture()
+        Path(os.environ.get("PICTURE") or Path(folder, "picture.jpg")).write_bytes(base64.b64decode(data))
+        wide, high = map(int, re.findall(r"\d+", words))
+        check("a picture is taken (%d x %d)" % (wide, high), wide > 300 and len(data) > 5000)
+        x, y = (wide // 2, 0) if MAC else (640, 464)
+        if MAC:   # "Next page" is the fourth button of the window
+            y = int(high * (420 - (380 - 34 * 8) - 13 + 28) / 448)
+        before, asked = len(lines()), len(questions)
+        said[0] = True
+        text = await session.press(x, y, "the button Next page")
+        check("a place is pressed", len(lines()) == before + 1 and lines()[-1].startswith("click\tNext page"), (lines(), questions[asked:]))
+        check("it asks where the computer knows nothing", len(questions) == asked + (0 if MAC else 1), questions[asked:])
+        said[0] = False
 
         # Keys: go to the first field, take two letters away.
         if MAC:
