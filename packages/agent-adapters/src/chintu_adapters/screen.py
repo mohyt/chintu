@@ -6,6 +6,7 @@ is read again just before acting, and anything that changed voids the action. No
 """
 
 import asyncio
+import contextvars
 import hashlib
 import importlib.util
 import json
@@ -48,6 +49,9 @@ class ScreenConfig:
     permission: Path | None = None   # where Ubuntu's permission for keys is kept
     pictures: bool = False           # whether pictures of the screen may go to Claude
     decisions: Decisions | None = None   # who may say that an unfamiliar step is harmless
+
+
+ROUND = contextvars.ContextVar("round", default=None)   # which of the owner's "stop"s a running call came before
 
 
 class ScreenError(Exception):
@@ -136,14 +140,24 @@ class ScreenSession:
         self.desktop, self.config, self.approve = desktop, config, approve
         self.clock = clock or asyncio.get_running_loop().time
         self.started, self.steps, self.stopped = self.clock(), 0, False
-        self.failed, self.windows, self.lock = {}, [], asyncio.Lock()
+        self.failed, self.windows, self.lock, self.round = {}, [], asyncio.Lock(), 0
 
     def stop(self):
         """Takes effect at once: the helper ends, and nothing more is done even if an approval arrives now."""
         self.stopped = True
         self.desktop.stop()
 
+    def hold(self):
+        """The owner said "stop" while speaking live: what is under way ends, what they say next may go on."""
+        self.round += 1
+
+    def renew(self):
+        """Live mode: the limits count from the owner's latest words."""
+        self.started, self.steps, self.failed = self.clock(), 0, {}
+
     def _running(self):
+        if ROUND.get() not in (None, self.round):
+            raise ScreenError("The owner said stop. Do nothing more until they speak again.")
         if self.stopped:
             raise ScreenError("Stopped by the owner. Do nothing more.")
         if self.clock() - self.started > self.config.max_minutes * 60:
@@ -443,6 +457,7 @@ def tool_server(sdk, session):
 
     def handler(call):
         async def run(args):
+            ROUND.set(session.round)
             try:
                 async with session.lock:
                     said = await call(args)

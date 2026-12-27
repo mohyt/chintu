@@ -30,7 +30,7 @@ import sys
 from typing import AsyncIterator, Callable
 import uuid
 
-from . import screen, screen_instant
+from . import live, screen, screen_instant
 from .app_actions import APP_DESCRIPTION, APP_HINT, APP_SCHEMA, APP_TOOL_NAME, app_action_handler
 from .confinement import (APP_TOOL, CARD_TOOL, PROFILE_TOOLS, WEB_TOOLS, guard_for, sandbox_available, sandbox_settings, web_hook,
                           workspace_hook)
@@ -452,7 +452,7 @@ class ClaudeAgentAdapter:
             cwd=str(project), model=command.model or self.model, permission_mode="dontAsk", tools=[], setting_sources=[],
             allowed_tools=list(screen.tool_names(self.screen_config)), mcp_servers={screen.SERVER: screen.tool_server(sdk, session)},
             hooks={"PreToolUse": [sdk.HookMatcher(hooks=[screen.only_screen_tools(notes, screen.tool_names(self.screen_config))])]}, can_use_tool=deny,
-            system_prompt=screen.HINT, strict_mcp_config=True,
+            system_prompt=screen.HINT + (live.HINT if command.words is not None else ""), strict_mcp_config=True,
             **({"resume": command.provider_session_id} if command.provider_session_id else {}),
             **({"fork_session": True} if command.provider_session_id and command.fork else {}),
             **({"include_partial_messages": True} if self.stream_text else {}), **({"cli_path": executable} if executable else {}))
@@ -650,7 +650,7 @@ class ClaudeAgentAdapter:
             if command.execution_profile == "desktop":
                 log.warning("task %s runs the desktop profile: bypassPermissions, no workspace confinement",
                             command.task_id[:8])
-            steps = screen_instant.plan(command.instruction) if command.execution_profile == screen.PROFILE else None
+            steps = screen_instant.plan(command.instruction) if command.execution_profile == screen.PROFILE and command.words is None else None
             if steps:
                 said = None
                 with suppress(screen.ScreenError):   # then the agent does it, or says why not
@@ -672,6 +672,29 @@ class ClaudeAgentAdapter:
                 return
             if command.grants:   # they connect in the background; without this the agent starts before they are there
                 await within(self._connected(client, {"__".join(name.split("__")[:2]) + "__" for name in command.grants}))
+            if command.words is not None:
+                def told(message):
+                    if not isinstance(message, sdk.AssistantMessage) or message.parent_tool_use_id:
+                        return
+                    for block in message.content:
+                        if isinstance(block, sdk.TextBlock) and block.text.strip():
+                            yield "output", bounded_text(block.text, 2000)
+                        elif isinstance(block, sdk.ToolUseBlock):
+                            yield "progress", describe_tool_use(block.name, block.input, project)
+                async for event in live.run(client, sdk, self._screens[command.attempt_id], command.words, told,
+                                            lambda: command.attempt_id in self._cancelled):
+                    session, started = event.provider_session_id or session, started or event.kind == "started"
+                    if event.kind == "succeeded":
+                        yield AdapterEvent("succeeded", final_result(event.payload["summary"]), session)
+                        return
+                    if event.kind == "progress":
+                        progress_count += 1
+                    elif event.kind == "output":
+                        output_count += 1
+                    if progress_count <= self.max_progress_events and output_count <= self.max_output_events or event.kind == "started":
+                        yield event
+                yield AdapterEvent("cancelled", final_result("Stopped.", partial_effects=True), session)
+                return
             # The instruction travels over the SDK's stdin JSON stream, never as argv or shell text.
             words = command.instruction
             if command.attempt_id in self._screens:   # the first look goes along, which saves a round
