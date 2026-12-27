@@ -33,6 +33,7 @@ struct RootView: View {
                 case .chat(let chat): ChatView(chat: chat).id(chat.id)
                 case .board: BoardView()
                 case .agents: AgentsView()
+                case nil where model.computer == nil: welcome   // an iPad held upright hides the list
                 case nil: ContentUnavailableView("Choose a chat", systemImage: "bubble.left.and.bubble.right")
                 }
             }
@@ -57,7 +58,7 @@ struct RootView: View {
         ContentUnavailableView {
             Label("Connect a computer", systemImage: "desktopcomputer")
         } description: {
-            Text("Turn on Tailscale on this device. On the computer, open Chintu and choose Pair a phone.")
+            Text("Turn on Tailscale on this device. On the computer, open Chintu and choose Show pairing QR.")
         } actions: { Button("Scan the code") { sheet = .pair }.buttonStyle(.borderedProminent) }
     }
 

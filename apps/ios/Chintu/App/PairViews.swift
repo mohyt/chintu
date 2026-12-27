@@ -16,7 +16,7 @@ struct PairView: View {
                 } else if camera == .notDetermined {
                     Button("Use the camera") { Task { _ = await AVCaptureDevice.requestAccess(for: .video); camera = AVCaptureDevice.authorizationStatus(for: .video) } }
                 } else { Text("Camera access is off for Chintu in Settings. You can paste the code instead.") }
-            } footer: { Text("On the computer, open Chintu and choose Pair a phone. The code works once, for ten minutes.") }
+            } footer: { Text("On the computer, open Chintu and choose Show pairing QR. The code works once, for ten minutes.") }
             Section("Or paste the code") {
                 TextField("From chintu-desktop pairing-code", text: $typed, axis: .vertical).textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button("Pair") { pair(typed) }.disabled(typed.isEmpty || busy)
