@@ -735,6 +735,10 @@ def build_parser():
     codex.add_argument("action", choices=("on", "off", "status"))
     codex.add_argument("--models", default="", help="models a chat may choose, separated by commas, the default first")
     _shared_options(codex, {})
+    screen = commands.add_parser("screen", help="let chats on your paired devices see and use this computer's screen, "
+                                                "or stop it (off by default)")
+    screen.add_argument("action", choices=("on", "off", "status"))
+    _shared_options(screen, {})
     switch = commands.add_parser("full-access", help="allow or forbid Full access (the desktop profile) on this "
                                                      "computer, or print whether it is allowed")
     switch.add_argument("action", choices=("on", "off", "status"))
@@ -954,6 +958,8 @@ def main(argv=None):
         extra = [part for name, value in (("--app-id", args.app_id), ("--key", args.key)) if value for part in (name, value)] + (["--app"] if args.app else [])
         return subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), "github", args.action,
                                *extra]).returncode
+    if command == "screen":
+        return subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), "screen", args.action]).returncode
     if command == "codex":
         done = subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), "codex", args.action,
                                "--models", args.models])

@@ -38,6 +38,10 @@ class Manager:
         self.notes_folder = notes_folder
         # async (task_id) -> TaskCommand fields the board sets for a card's run: its own folder, or the web.
         self.prepare = None
+        self.approvals = {}   # request ID -> (attempt ID, future of the owner's answer)
+        for adapter in adapters.values():
+            if hasattr(adapter, "approve"):
+                adapter.approve = self.approve
         self.wakeup = asyncio.Event()
         self.scheduler = None
         self.lock = None
@@ -72,7 +76,30 @@ class Manager:
                 self.lock.close()
                 self.lock = None
 
+    async def approve(self, task_id, attempt_id, question, action_digest, seconds):
+        """Ask the owner about one exact action of a running task. Only their yes in time is True."""
+        request_id = self.store.ask_approval(task_id, attempt_id, question, action_digest, seconds)
+        if request_id is None:
+            return False
+        answer = asyncio.get_running_loop().create_future()
+        self.approvals[request_id] = (attempt_id, answer)
+        try:
+            return await asyncio.wait_for(answer, seconds) is True
+        except asyncio.TimeoutError:
+            return False
+        finally:
+            del self.approvals[request_id]
+            self.store.expire_approval(task_id, request_id)
+
+    def answered(self, request_id, allow):
+        _, answer = self.approvals.get(request_id, (None, None))
+        if answer is not None and not answer.done():
+            answer.set_result(allow)
+
     async def cancel(self, attempt_id):
+        for asked, answer in list(self.approvals.values()):
+            if asked == attempt_id and not answer.done():
+                answer.set_result(False)
         if attempt_id is not None:
             for adapter in self.adapters.values():   # one of them knows this attempt; the others do nothing
                 await adapter.cancel(attempt_id)

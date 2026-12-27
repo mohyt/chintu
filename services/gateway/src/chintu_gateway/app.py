@@ -980,9 +980,11 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None, others=
     @api.post("/tasks/{task_id}/approvals/{request_id}/decision")
     async def decision(request: Request, task_id: str, request_id: str):
         identifier(request_id)
-        await body(request, "ApprovalDecision")
-        store.get(identifier(task_id), request.state.client_id)
-        raise unavailable()
+        value = await body(request, "ApprovalDecision")
+        snapshot, replayed = store.answer_approval(request.state.client_id, identifier(task_id), identifier(request_id), value)
+        if not replayed:
+            manager.answered(identifier(request_id), value["decision"] == "allow")
+        return contract.validate("TaskAccepted", {"task": snapshot, "replayed": replayed})
 
     # --- The board (board.py): cards, recurring cards and the owner's decisions. ---
     def board_on():

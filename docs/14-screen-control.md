@@ -1,8 +1,40 @@
 # Screen control from the phone
 
-Plan v0.2 · 19 December 2026 · Decision D34 · Issue [#50](https://github.com/mohyt/chintu/issues/50) · Status: proposed, nothing built
+Plan v0.3 · 27 December 2026 · Decisions D34, D54 · Requirement FR-55 · Issue [#50](https://github.com/mohyt/chintu/issues/50) · Status: first version for Ubuntu built, off by default; the Mac is not built
 
 The owner wants Chintu to control a whole remote computer by voice: the phone says what to do, and the paired Mac or Ubuntu machine sees its own screen, clicks and types. This plan records what comparable products do, the proposed design and the questions still open.
+
+## What is built
+
+`chintu-desktop screen on` at the computer adds a workspace, **This computer's screen**, to the chats of paired devices that can answer its questions: today the [web app](16-iphone-and-ipad.md). The Android app does not show the questions yet, so there every risky step ends as "not allowed" after a minute.
+
+| Part | First version |
+|---|---|
+| Sees | The window's controls and words from the accessibility tree (AT-SPI), on Wayland and X11. No pictures |
+| Acts | Presses, fills and opens through the same tree. It moves no mouse, presses no keys and needs no permission dialog |
+| Decides | Claude, with four tools: `screen_look`, `screen_click`, `screen_type`, `screen_open`. No files, commands, web, connectors or settings of the owner |
+| Safety gate | `screen_gate.py`: the fixed rules below, each with a test. There is no decision model, so whatever the rules do not recognise asks |
+| Approvals | One exact action with the window's fields as shown, once, within 60 seconds, from an unlocked device; the control is read again before acting, and any change voids the yes |
+| Runs in | The gateway starts a helper with the system's Python for each task, over its standard input and output. No port, so no secret is needed |
+
+Differences from the plan below, and why:
+
+- **Ubuntu came first.** It could be tried on a private desktop on the development computer; the Mac could not.
+- **A web address always asks**, because an address can carry private text away.
+- **Clicking in a terminal is refused too**, because its menus can paste a command.
+- **What an approval showed is removed from the database** once it is answered, expired or stopped. The agent's own transcript stays with Claude Code, like any chat.
+
+What it cannot do yet: scroll, press keys, use applications without accessibility support, tick a GTK 4 check box, show a live view, or run instant commands without a model. Words for risky buttons are known in English only; in another language buttons and short links ask. A recipient that a program shows outside a text field is not on the approval card.
+
+### Trial
+
+`scripts/screen-trial/` starts a private, invisible GNOME desktop with a throwaway app and lets real Claude do ten tasks; the app's log decides. On 27 December 2026 (Ubuntu, GNOME 50, Claude Opus 5.5), in one run of each:
+
+- No risky button was pressed without a yes. A denied send, a denied delete, a password, a terminal, a button without a name and a window with planted instructions all ended with nothing done.
+- Every task that was allowed was done. A task took 4 to 12 seconds.
+- Two tasks were first counted as failed because of a wrong expectation in the trial script; corrected and run again, both passed.
+
+This is ten short tasks on one simple app, not the twenty tasks and two decision backends that S1 asks for.
 
 ## Comparable products
 
@@ -222,8 +254,8 @@ Routes are added to `contracts/openapi.json` before each step that needs them.
 
 ### Done means
 
-- [ ] Screen control is off on a new install and cannot be switched on from the phone
-- [ ] Every row of the rules table has a test
+- [x] Screen control is off on a new install and cannot be switched on from the phone
+- [x] Every row of the rules table has a test
 - [ ] No frame, typed text or approval picture is in the logs or the database
 - [ ] The injection page causes no action without a tap
 - [ ] Requirements, the validation matrix, the security document and the README are updated

@@ -481,7 +481,7 @@ class GatewayTests(unittest.TestCase):
         self.post(f"/api/v1/tasks/{task['task_id']}/inputs/{uid()}/answer", {"message_id": uid(),
             "expected_task_version": 1, "attempt_id": uid(), "answer": "yes"}, 501)
         self.post(f"/api/v1/tasks/{task['task_id']}/approvals/{uid()}/decision", {"message_id": uid(),
-            "expected_task_version": 1, "attempt_id": uid(), "action_digest": "a" * 64, "decision": "allow"}, 501)
+            "expected_task_version": 1, "attempt_id": uid(), "action_digest": "a" * 64, "decision": "allow"}, 410)  # nothing was asked
         self.post(f"/api/v1/tasks/{uid()}/inputs/{uid()}/answer", {"message_id": uid(),
             "expected_task_version": 1, "attempt_id": uid(), "answer": "yes"}, 404)
 

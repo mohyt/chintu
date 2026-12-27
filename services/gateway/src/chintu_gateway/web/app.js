@@ -215,7 +215,7 @@ function chat(c) {
   /** One action, exactly as shown; anything else needs a new answer. */
   function approval(task, ask) {
     const answer = decision => act(async () => {
-      await post("/tasks/" + task.task_id + "/approvals/" + ask.request_id + "/decision", { message_id: id(), expected_task_version: task.task_version, attempt_id: ask.attempt_id, action_digest: ask.action_digest, decision });
+      await post("/tasks/" + task.task_id + "/approvals/" + ask.request_id + "/decision", { message_id: id(), expected_task_version: task.task_version, attempt_id: ask.attempt_id, action_digest: ask.action_digest, decision, unlocked: unlocked() });
       running.pending_input = null; draw();
     });
     return el("div", { className: "box" }, el("strong", {}, "Allow this?"), el("p", { className: "pre" }, ask.question), el("div", { className: "buttons" }, button("Allow once", answer("allow"), "main"), button("Don't allow", answer("deny"))));

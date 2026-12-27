@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -634,7 +634,8 @@ class Store:
                         if (not capabilities.cancellation or not capabilities.available
                                 or snapshot["provider"] != capabilities.provider):
                             raise ApiError(501, "unsupported_capability", "Cancellation is unavailable.")
-                        snapshot["state"] = "cancelling"
+                        snapshot.update(state="cancelling", pending_input=None)
+                        self._forget_question(db, task_id)
                         self._event(db, snapshot, "cancellation_requested", {"state": "cancelling"})
                         signal = snapshot["attempt_id"]
             self._record(db, client_id, operation, body["message_id"], content, task_id)
@@ -1006,6 +1007,62 @@ class Store:
                            (now(), str(record), task_id))
         return snapshot
 
+    # --- approvals: a running task waits for the owner's yes to one exact action ---
+    @staticmethod
+    def _forget_question(db, task_id):
+        """What an approval showed is private and of no use once answered: only that there was a question stays."""
+        for row in db.execute("SELECT event_id, envelope FROM events WHERE task_id=?", (task_id,)).fetchall():
+            envelope = json.loads(row["envelope"])
+            if envelope["kind"] == "approval_requested" and envelope["payload"]["question"] != "Answered.":
+                envelope["payload"]["question"] = "Answered."
+                db.execute("UPDATE events SET envelope=? WHERE event_id=?", (encode(envelope), row["event_id"]))
+
+    def ask_approval(self, task_id, attempt_id, question, action_digest, seconds):
+        """Record the question; its request ID, or None when the task no longer runs."""
+        with self.transaction() as db:
+            snapshot = self._get(db, task_id)
+            if snapshot["attempt_id"] != attempt_id or snapshot["state"] != "running":
+                return None
+            expires = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+            snapshot["pending_input"] = {"request_id": str(uuid4()), "attempt_id": attempt_id, "kind": "approval", "question": question,
+                                         "action_digest": action_digest, "scope": [], "expires_at": expires}
+            snapshot["state"] = "waiting_for_input"
+            self._event(db, snapshot, "approval_requested", snapshot["pending_input"])
+            return snapshot["pending_input"]["request_id"]
+
+    def answer_approval(self, client_id, task_id, request_id, body):
+        """The owner's answer, once and only for what was asked. Returns (snapshot, replayed)."""
+        content = {"task_id": task_id, "request_id": request_id, **body}
+        with self.transaction() as db:
+            existing = self._replay(db, client_id, "approval", body["message_id"], content)
+            if existing is not None:
+                return existing, True
+            snapshot = self._get(db, task_id, client_id)
+            pending = snapshot["pending_input"]
+            if snapshot["state"] != "waiting_for_input" or not pending or pending["request_id"] != request_id:
+                raise ApiError(410, "expired", "This question was already answered or has expired.")
+            if (pending["attempt_id"] != body["attempt_id"] or pending["action_digest"] != body["action_digest"]
+                    or body["expected_task_version"] > snapshot["task_version"]):
+                raise ApiError(409, "stale_task_version", "This is not the action that was asked about.")
+            if datetime.fromisoformat(pending["expires_at"]) <= datetime.now(timezone.utc):
+                raise ApiError(410, "expired", "This question has expired; nothing was done.")
+            if body["decision"] == "allow" and body.get("unlocked") is not True:
+                raise ApiError(409, "needs_unlock", "Unlock the phone to allow this.")
+            self._end_approval(db, snapshot)
+            self._record(db, client_id, "approval", body["message_id"], content, task_id)
+        return snapshot, False
+
+    def _end_approval(self, db, snapshot):
+        snapshot.update(state="running", pending_input=None)
+        self._forget_question(db, snapshot["task_id"])
+        self._event(db, snapshot, "approval_resolved", {"state": "running"})
+
+    def expire_approval(self, task_id, request_id):
+        with self.transaction() as db:
+            snapshot = self._get(db, task_id)
+            if snapshot["state"] == "waiting_for_input" and (snapshot["pending_input"] or {}).get("request_id") == request_id:
+                self._end_approval(db, snapshot)
+
     def adapter_event(self, task_id, attempt_id, kind, payload, session_id=None):
         with self.transaction() as db:
             snapshot = self._get(db, task_id)
@@ -1025,6 +1082,7 @@ class Store:
                 self._event(db, snapshot, kind, payload)
             elif kind in TERMINAL:
                 snapshot.update(state=kind, result=payload, pending_input=None)
+                self._forget_question(db, task_id)
                 self._event(db, snapshot, "completed" if kind == "succeeded" else kind, payload)
             else:
                 raise ValueError("Unsupported adapter event")
@@ -1035,6 +1093,7 @@ class Store:
             ids = db.execute("SELECT task_id FROM tasks WHERE state IN ('running','cancelling','waiting_for_input')").fetchall()
             for row in ids:
                 snapshot = self._get(db, row["task_id"])
+                self._forget_question(db, row["task_id"])
                 snapshot.update(state="interrupted", pending_input=None, result=result(
                     "Chintu stopped before this task finished. It was not run again.", "worker_lost",
                     partial_effects=snapshot["provider"] != "scripted"))
