@@ -32,3 +32,8 @@ notes/
 # Release signing (local copy of ~/Library/Application Support/Chintu/signing) and packaged APKs
 apps/android/keystore.properties
 dist/
+
+# Xcode's own files; your signing team stays on your Mac
+xcuserdata/
+.swiftpm/
+.build/
