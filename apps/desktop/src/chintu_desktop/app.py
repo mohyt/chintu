@@ -739,6 +739,7 @@ def build_parser():
                                                 "or stop it (off by default)")
     screen.add_argument("action", choices=("on", "off", "status"))
     screen.add_argument("--pictures", action="store_true", help="also let Claude see pictures of the screen, for what has no readable text")
+    screen.add_argument("--decisions", action="store_true", help="ask OpenAI's Decisions API about steps the rules don't know, with your own key")
     _shared_options(screen, {})
     switch = commands.add_parser("full-access", help="allow or forbid Full access (the desktop profile) on this "
                                                      "computer, or print whether it is allowed")
@@ -964,7 +965,7 @@ def main(argv=None):
                                *extra]).returncode
     if command == "screen":
         return subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), "screen", args.action,
-                               *(["--pictures"] if args.pictures else [])]).returncode
+                               *(["--pictures"] if args.pictures else []), *(["--decisions"] if args.decisions else [])]).returncode
     if command == "codex":
         done = subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), "codex", args.action,
                                "--models", args.models])

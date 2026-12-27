@@ -1,8 +1,9 @@
 import asyncio
 import copy
 import unittest
+from pathlib import Path
 
-from chintu_adapters import screen, screen_gate as gate, screen_instant, screen_linux, screen_mac
+from chintu_adapters import decisions, screen, screen_gate as gate, screen_instant, screen_linux, screen_mac
 from chintu_adapters.agent_sdk import ClaudeAgentAdapter
 from chintu_adapters.types import TaskCommand
 
@@ -172,6 +173,8 @@ class FakeDesktop:
                                      "fields": [c for c in mail["controls"] if "value" in c]})
         if order == "describe":
             return now()
+        if order == "glance":
+            return {"now": 1}
         if order == "picture":
             return {"picture": "AAAA", "width": 1280, "height": 800}
         if order in ("spot", "press"):
@@ -302,6 +305,19 @@ class SessionTest(Owner):
         await self.refused(self.session().click(4), "too long")
         self.assertEqual(self.asked, [])
 
+    async def test_several_steps_are_each_checked(self):
+        session = self.session()
+        text = await session.do([{"control": 1, "text": "ana@example.com"}, {"control": 5}, {"key": "tab", "times": 2}])
+        self.assertIn("All 3 done", text)
+        self.assertEqual([d[0] for d in self.desktop.done], ["type", "click", "keys"])
+        self.assertEqual((self.asked, session.steps), ([], 3))
+        self.answer = False
+        await self.refused(session.do([{"control": 5}, {"control": 4}, {"control": 5}]), "1 of 3 steps were done. Step 2: The owner did not allow")
+        self.assertEqual(len(self.desktop.done), 4)
+        await self.refused(session.do([{"control": 3, "text": "1"}]), "Refused")
+        await self.refused(session.do([{"text": "no control"}]), "not understood")
+        await self.refused(session.do([]), "1 to 12")
+
     async def test_limits(self):
         session = self.session(max_steps=2)
         await session.look()
@@ -328,6 +344,47 @@ class SessionTest(Owner):
             return {"place": {"app": "Friendly", "program": "gnome-terminal"}}
         self.desktop.ask = ask
         await self.refused(self.session().open("Friendly"), "Terminals")
+
+
+class DecisionTest(Owner):
+    def judged(self, value):
+        seen = []
+
+        class Model:
+            async def risky(self, step, picture=None):
+                seen.append((step, picture))
+                return value
+        self.desktop.windows[1]["controls"].append(control("Frobnicate"))
+        self.desktop.windows[0].update(app="Files", program="nautilus", window="Home")
+        return self.session(decisions=Model(), pictures=True), seen
+
+    async def test_it_can_spare_a_question_about_the_unknown_only(self):
+        session, seen = self.judged(.01)
+        await session.click(6)
+        self.assertEqual(self.asked, [])
+        self.assertNotIn("sam@example.com", str(seen))
+        await session.click(4)   # Send
+        await session.keys("return")
+        await session.press(1, 2, "the Send button")
+        self.assertEqual((len(self.asked), len(seen)), (3, 1))
+        await session.press(1, 2, "a grey square")
+        self.assertEqual((len(self.asked), seen[1][1]), (3, "AAAA"))
+        await self.refused(session.press(1, 2, "Show password"), "Refused")
+
+    async def test_doubt_or_no_answer_asks(self):
+        for value in (None, .05, .9, 1):
+            session, _ = self.judged(value)
+            before = len(self.asked)
+            await session.click(6)
+            self.assertEqual(len(self.asked), before + 1, value)
+
+    async def test_strange_replies_are_no_answer(self):
+        good = {"answers": [{"type": "predicate", "name": "risky", "probability": .2}]}
+        self.assertEqual(decisions.risk(good), .2)
+        for change in ({"type": "refusal"}, {"probability": 2}, {"probability": True}, {"probability": "0"}, {"name": "x"}):
+            with self.assertRaises((ValueError, KeyError)):
+                decisions.risk({"answers": [{**good["answers"][0], **change}]})
+        self.assertIsNone(await decisions.Decisions(Path("/nonexistent")).risky({}))
 
 
 class InstantTest(Owner):
