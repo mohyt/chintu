@@ -31,6 +31,7 @@ class TaskWatchService : Service() {
         const val CHANNEL_WORKING = "chintu-working"
         const val CHANNEL_DONE = "chintu-done"
         private const val NOTIFICATION_ID = 41
+        private const val ASK_ID = 44
         private const val MAX_WAIT_MS = 45 * 60 * 1000L
         private const val DECISION_EVERY_MS = 30_000L
         const val PREF_ANNOUNCE = "announce"
@@ -80,7 +81,7 @@ class TaskWatchService : Service() {
         val token = try { store.token() } catch (_: Exception) { null } ?: run { stopSelf(); return }
         val api = GatewayApi(gateway, token)
         val deadline = System.currentTimeMillis() + MAX_WAIT_MS
-        var lastProgress = ""
+        var lastProgress = ""; var asked = ""
         var board: Boolean? = null
         var nextDecisions = System.currentTimeMillis() + DECISION_EVERY_MS
         while (!stopped.get() && System.currentTimeMillis() < deadline) {
@@ -107,7 +108,14 @@ class TaskWatchService : Service() {
                     notify(done(computer, state, summary))
                     stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return
                 }
-                val latest = snapshot.optJSONObject("pending_input")?.optString("question").orEmpty()
+                val ask = snapshot.optJSONObject("pending_input")
+                val approval = ask?.takeIf { it.optString("kind") == "approval" }?.optString("request_id").orEmpty()
+                if (approval != asked) {
+                    asked = approval
+                    if (approval.isEmpty()) getSystemService(NotificationManager::class.java).cancel(ASK_ID)
+                    else notify(asking(computer, ask?.optString("question").orEmpty()), ASK_ID)
+                }
+                val latest = if (approval.isEmpty()) ask?.optString("question").orEmpty() else "Waiting for your answer"
                 if (latest.isNotBlank() && latest != lastProgress) { lastProgress = latest; notify(working(computer, instruction, latest)) }
             } catch (_: Exception) { /* transient; keep polling until the deadline */ }
             try { Thread.sleep(5000) } catch (_: InterruptedException) { return }
@@ -139,9 +147,17 @@ class TaskWatchService : Service() {
             .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(publicVersion(CHANNEL_DONE, "Chintu finished a task"))
             .setAutoCancel(true).setContentIntent(open()).build()
 
-    private fun notify(notification: Notification) {
-        try { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification) } catch (_: SecurityException) { }
+    /** A question that lasts a minute. It is answered in the app, where the whole action can be read. */
+    private fun asking(computer: String, question: String): Notification =
+        Notification.Builder(this, Decisions.CHANNEL).setSmallIcon(R.drawable.chintu_icon)
+            .setContentTitle("$computer asks: allow this?").setContentText(question.lineSequence().drop(1).firstOrNull() ?: question)
+            .setStyle(Notification.BigTextStyle().bigText(question.take(1200)))
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(publicVersion(Decisions.CHANNEL, "Chintu waits for your answer"))
+            .setTimeoutAfter(60_000).setAutoCancel(true).setContentIntent(open()).build()
+
+    private fun notify(notification: Notification, id: Int = NOTIFICATION_ID) {
+        try { getSystemService(NotificationManager::class.java).notify(id, notification) } catch (_: SecurityException) { }
     }
 
-    override fun onDestroy() { stopped.set(true); running = false; executor.shutdownNow(); super.onDestroy() }
+    override fun onDestroy() { getSystemService(NotificationManager::class.java).cancel(ASK_ID); stopped.set(true); running = false; executor.shutdownNow(); super.onDestroy() }
 }
