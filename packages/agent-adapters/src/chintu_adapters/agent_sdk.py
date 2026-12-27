@@ -445,7 +445,7 @@ class ClaudeAgentAdapter:
         async def deny(tool_name, tool_input, context):
             return sdk.PermissionResultDeny(message="Screen control has only the screen tools.")
 
-        session = screen.ScreenSession(self.desktop(), self.screen_config, approve)
+        session = screen.ScreenSession(self.desktop(permission=self.screen_config.permission), self.screen_config, approve)
         self._screens[command.attempt_id] = session
         executable = self.resolved_executable()
         return sdk.ClaudeAgentOptions(

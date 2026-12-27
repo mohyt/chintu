@@ -1,13 +1,15 @@
 """The hands and eyes of screen control on Ubuntu: a small helper run with the system's Python (`python3-gi`).
 
 It reads the applications' accessibility tree (AT-SPI) and presses, fills and opens through it, so it needs no
-permission dialog, moves no mouse and works on Wayland and X11. It holds no rules: it does what `screen.py` sends it,
+permission dialog for that, moves no mouse and works on Wayland and X11. Keys go through the desktop's own permission
+(the RemoteDesktop portal), which the owner gives once at the computer; GNOME shows a sign while it is in use. It holds no rules: it does what `screen.py` sends it,
 one JSON line in, one out, and ends with its parent. It takes no pictures.
 """
 
 import json
 import os
 import sys
+import time
 
 MAX_NODES, MAX_CONTROLS, MAX_LABEL, MAX_VALUE, FULL_VALUE = 4000, 220, 160, 400, 4000
 SKIP = ("gnome-shell", "xdg-desktop-portal", "ibus-", "gsd-", "mutter", "evolution-alarm-notify", "at-spi")
@@ -15,6 +17,15 @@ CONTROLS = {"button", "push button", "toggle button", "split button", "menu item
             "radio button", "switch", "text", "entry", "password text", "spin button", "combo box", "page tab", "link", "list item",
             "table cell", "tree item", "slider", "terminal", "document text", "search bar"}
 WORDS = {"label", "heading", "paragraph", "static", "status bar", "alert", "notification", "caption", "title bar"}
+PORTAL, PORTAL_PATH = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
+NO_KEYS = "Keys need a permission given at this computer once: chintu-desktop screen on. Everything else works without them."
+SHIFT, CONTROL, ALT = 0xffe1, 0xffe3, 0xffe9
+KEYS = {"tab": (0xff09,), "shift+tab": (SHIFT, 0xff09), "escape": (0xff1b,), "return": (0xff0d,), "space": (0x20,), "backspace": (0xff08,),
+        "delete": (0xffff,), "up": (0xff52,), "down": (0xff54,), "left": (0xff51,), "right": (0xff53,), "page up": (0xff55,), "page down": (0xff56,),
+        "home": (0xff50,), "end": (0xff57,), "copy": (CONTROL, ord("c")), "cut": (CONTROL, ord("x")), "paste": (CONTROL, ord("v")),
+        "select all": (CONTROL, ord("a")), "undo": (CONTROL, ord("z")), "find": (CONTROL, ord("f")), "new tab": (CONTROL, ord("t")),
+        "next tab": (CONTROL, 0xff56), "previous tab": (CONTROL, 0xff55), "address bar": (CONTROL, ord("l")), "back": (ALT, 0xff51),
+        "forward": (ALT, 0xff53), "reload": (CONTROL, ord("r")), "zoom in": (CONTROL, ord("+")), "zoom out": (CONTROL, ord("-"))}
 PRESS = ("click", "press", "activate", "jump", "toggle", "open", "select", "expand or contract")
 
 
@@ -26,7 +37,8 @@ def main():
     from gi.repository import Atspi, Gio, GLib
     Atspi.init()
     Atspi.set_timeout(1500, 5000)
-    held = {}   # id -> accessible, from the last look
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)   # one connection for all: the permission ends with it
+    held, current, portal = {}, [], {}   # id -> accessible from the last look; [app, window] it was in; the open permission
 
     def has(node, state):
         return node.get_state_set().contains(getattr(Atspi.StateType, state))
@@ -47,7 +59,6 @@ def main():
     def locked():
         """Whether nobody could be watching: the lock screen is on. No answer counts as locked."""
         try:
-            bus = Gio.bus_get_sync(Gio.BusType.SESSION)
             return bus.call_sync("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver", "GetActive", None,
                                  GLib.VariantType("(b)"), Gio.DBusCallFlags.NO_AUTO_START, 1500).unpack()[0]
         except GLib.Error:
@@ -114,6 +125,7 @@ def main():
         found = place(app, window)
         if found != request["place"]:
             raise LookupError("The windows changed.")
+        current[:] = [app, window]
         controls, more = walk(window)
         out = []
         for number, (node, described) in enumerate(controls, 1):
@@ -141,7 +153,7 @@ def main():
             raise LookupError("That control is switched off.")
         if request["do"] == "type":
             if node.get_editable_text_iface() is None or not Atspi.EditableText.set_text_contents(node, request["text"]):
-                raise LookupError("That field does not take text this way.")
+                write(node, held[request["id"]][2], request["text"])
             return {"done": True}
         names = [node.get_action_name(i) for i in range(node.get_n_actions())] if node.get_action_iface() is not None else []
         best = next((names.index(name) for name in PRESS if name in names), None)
@@ -149,8 +161,98 @@ def main():
             done = node.do_action(best)
         else:   # a field or a row without an action can still be moved to
             done = node.get_component_iface() is not None and now["control"]["role"] not in ("check box", "radio button", "switch") and node.grab_focus()
+            time.sleep(.15)
+            if done and has(held[request["id"]][2], "ACTIVE") and not has(node, "FOCUSED"):   # GTK 4 says yes and does nothing
+                raise LookupError("The keyboard did not move there. Use the tab key, or fill the field directly.")
         if not done:
             raise LookupError("That control can't be pressed this way.")
+        return {"done": True}
+
+    def focused():
+        """Where keys would go: the control with the focus in the window of the last look, which must be in front."""
+        if not current:
+            raise LookupError("Look at the screen again first.")
+        app, window = current
+        if not has(window, "ACTIVE"):
+            raise LookupError("That window is not in front, so keys would go elsewhere. Open its application first.")
+        nodes = walk(window, FULL_VALUE)[0]
+        control = next((d for node, d in reversed(nodes) if d["role"] in CONTROLS and has(node, "FOCUSED")), None)
+        fields = [d for _, d in nodes if "value" in d or d["role"] == "password text"]
+        return {"place": place(app, window), "control": control or {"role": "", "label": "", "about": "", "enabled": True}, "fields": fields}
+
+    def request_portal(interface, method, signature, values, options, seconds):
+        """One question to the desktop's permission service; its answer, or None for no or no answer."""
+        token, answers, loop = "chintu" + os.urandom(6).hex(), [], GLib.MainLoop()
+        path = "%s/request/%s/%s" % (PORTAL_PATH, bus.get_unique_name()[1:].replace(".", "_"), token)
+        heard = bus.signal_subscribe(PORTAL, "org.freedesktop.portal.Request", "Response", path, None, Gio.DBusSignalFlags.NONE,
+                                     lambda *signal: (answers.append(signal[5].unpack()), loop.quit()))
+        timer = GLib.timeout_add(int(seconds * 1000), loop.quit)
+        try:
+            bus.call_sync(PORTAL, PORTAL_PATH, "org.freedesktop.portal." + interface, method,
+                          GLib.Variant(signature, (*values, {**options, "handle_token": GLib.Variant("s", token)})), None,
+                          Gio.DBusCallFlags.NONE, 10000)
+            loop.run()
+            if not answers:   # take the question off the screen again
+                bus.call_sync(PORTAL, path, "org.freedesktop.portal.Request", "Close", None, None, Gio.DBusCallFlags.NONE, 2000)
+        finally:
+            bus.signal_unsubscribe(heard)
+            if answers:
+                GLib.source_remove(timer)
+        return answers[0][1] if answers and answers[0][0] == 0 else None
+
+    def allowed(ask=False):
+        """Open the permission for keys. Without `ask` only a remembered one: nobody may be there to answer a question."""
+        if portal.get("session"):
+            return True
+        file = os.environ.get("CHINTU_SCREEN_PERMISSION", "")
+        try:
+            with open(file) as handle:
+                token = handle.read(200).strip()
+        except OSError:
+            token = ""
+        if not token and not ask:
+            return False
+        made = request_portal("RemoteDesktop", "CreateSession", "(a{sv})", (), {"session_handle_token": GLib.Variant("s", "chintu")}, 5)
+        session = made and made.get("session_handle")
+        remember = {"types": GLib.Variant("u", 1), "persist_mode": GLib.Variant("u", 2)}   # the keyboard only, until revoked
+        if token:
+            remember["restore_token"] = GLib.Variant("s", token)
+        if not session or request_portal("RemoteDesktop", "SelectDevices", "(oa{sv})", (session,), remember, 5) is None:
+            return False
+        given = request_portal("RemoteDesktop", "Start", "(osa{sv})", (session, ""), {}, 100 if ask else 5)
+        if given is None or not given.get("devices", 0) & 1:
+            return False
+        if file and given.get("restore_token"):   # each one works once
+            with open(os.open(file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
+                handle.write(given["restore_token"])
+        portal["session"] = session
+        return True
+
+    def tap(*symbols):
+        for state, order in ((1, symbols), (0, reversed(symbols))):
+            for symbol in order:
+                bus.call_sync(PORTAL, PORTAL_PATH, "org.freedesktop.portal.RemoteDesktop", "NotifyKeyboardKeysym",
+                              GLib.Variant("(oa{sv}iu)", (portal["session"], {}, symbol, state)), None, Gio.DBusCallFlags.NONE, 2000)
+        time.sleep(.02)
+
+    def write(node, window, text):
+        """Some web pages take text only from the keyboard. A new line would press Return there, which can send."""
+        if "\n" in text or not allowed() or node.get_component_iface() is None or not node.grab_focus():
+            raise LookupError("That field does not take text this way.")
+        time.sleep(.15)
+        if not has(window, "ACTIVE") or not has(node, "FOCUSED"):
+            raise LookupError("That window is not in front, so the text would go elsewhere. Open its application first.")
+        tap(*KEYS["select all"])
+        for letter in text:
+            tap(0xff09 if letter == "\t" else ord(letter) if ord(letter) < 0x100 else 0x01000000 + ord(letter))
+
+    def keys(request):
+        if not allowed():
+            raise LookupError(NO_KEYS)
+        if focused() != request["expect"]:
+            raise LookupError("The screen changed. Look again.")
+        for _ in range(request["times"]):
+            tap(*KEYS[request["keys"]])
         return {"done": True}
 
     def launch(request):
@@ -166,7 +268,8 @@ def main():
                 return {"done": True}
         raise LookupError("No application has that name.")
 
-    orders = {"windows": lambda r: {"windows": listing()}, "look": look, "describe": lambda r: again(r["id"])[1], "act": act, "open": launch}
+    orders = {"windows": lambda r: {"windows": listing()}, "look": look, "describe": lambda r: again(r["id"])[1], "act": act,
+              "focus": lambda r: focused(), "keys": keys, "permission": lambda r: {"granted": allowed(bool(r.get("ask")))}, "open": launch}
     for line in sys.stdin:
         try:
             request = json.loads(line)

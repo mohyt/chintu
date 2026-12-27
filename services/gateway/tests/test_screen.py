@@ -123,6 +123,15 @@ class SwitchTest(unittest.TestCase):
             {"project_id": "work", "display_name": "Work", "path": str(work), "execution_profiles": ["inspect"]}], "runtimes": {"claude-agent": {
                 "enabled": True, "executable": "claude", "model": "claude-opus-5-5", "profiles": ["inspect"], "load_user_settings": False}}}))
 
+    def test_the_permission_is_kept_where_the_gateway_looks(self):
+        asked = []
+        screen_setup.main("on", self.path, asked.append, lambda: None, load_config, lambda file, say: asked.append(file))
+        file = asked[-2]
+        self.assertEqual(file, load_config(self.path).screen.permission)
+        file.write_text("token")
+        self.switch("off")
+        self.assertFalse(file.exists())
+
     def switch(self, action, trouble=None):
         said = []
         return screen_setup.main(action, self.path, said.append, lambda: trouble, load_config), "\n".join(said)

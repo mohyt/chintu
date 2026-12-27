@@ -918,6 +918,9 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv and argv[0] == "gateway":
         return _run_gateway(argv[1:])
+    if argv == ["screen-helper"]:   # started by the gateway of the Mac app, for one task of screen control
+        from chintu_adapters.screen_mac import main as screen_helper
+        return screen_helper()
     if argv and argv[0] == "ataria":
         return _run_ataria(argv[1:])
     parser = build_parser()

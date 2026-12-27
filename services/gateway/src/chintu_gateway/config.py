@@ -232,7 +232,12 @@ HOME_FOLDER = "home-folder"
 SCREEN = "this-screen"
 
 
-def screen_config(value):
+def permission_file(folder):
+    """Where Ubuntu's permission to press keys is kept; the Mac keeps its own."""
+    return folder / "state" / "screen-permission"
+
+
+def screen_config(value, folder=None):
     """The `screen` block: None while it is missing or off. Its limits can only narrow the fixed rules."""
     if value is None:
         return None
@@ -251,7 +256,7 @@ def screen_config(value):
             if type(value[key]) is not int or not 1 <= value[key] <= most:
                 raise ValueError("screen %s must be between 1 and %d" % (key, most))
             limits[key] = value[key]
-    return ScreenConfig(ScreenRules(*lists), **limits) if value["enabled"] else None
+    return ScreenConfig(ScreenRules(*lists), permission=folder and permission_file(folder), **limits) if value["enabled"] else None
 
 
 def screen_workspace(registered, agent, folder):
@@ -342,7 +347,7 @@ def load_config(path, contract_path=DEFAULT_CONTRACT):
                 if type(evidence[key]) is not bool:
                     raise ValueError("Evidence flags must be booleans")
     home_folder(registered, runtimes.get(AGENT_PROVIDER))
-    screen = screen_config(value.get("screen"))
+    screen = screen_config(value.get("screen"), folder)
     if screen is not None:
         screen_workspace(registered, runtimes.get(AGENT_PROVIDER), folder)
     ataria = atarias.parse_config(value.get("ataria"), folder)
