@@ -1925,7 +1925,8 @@ class MainActivity : Activity() {
         setOptions(profile, listOf("Choose permission profile") + choices)
         // Default to the least capable profile: inspect is read-only inside the workspace. develop and desktop are
         // deliberate choices made in Settings, never implied.
-        val fallback = listOf("inspect", "develop", "desktop").firstOrNull { it in choices }
+        // The screen's own workspace offers nothing else, and every risky step in it still asks.
+        val fallback = listOf("inspect", "develop", "desktop", "screen").firstOrNull { it in choices }
         profile.setSelection(choices.indexOf(if (remembered in choices) remembered else fallback ?: "") + 1)
     }
     private fun persistChoices() {
@@ -2034,6 +2035,11 @@ class MainActivity : Activity() {
         .apply { value.optJSONObject("forked_from")?.let { put("forked_from", it) } }
     private fun tagsOf(chat: JSONObject?): List<String> = chat?.optJSONArray("tags")?.let { array -> (0 until array.length()).map { array.getString(it) } }.orEmpty()
     private fun tagName(value: String): String = ChatLabels.tagName(value)
+    private fun profileWarning(profile: String): String = when (profile) {
+        "desktop" -> "Full access lets the agent work anywhere on ${selectedComputer?.name ?: "the computer"}, outside the workspace. Use it only for tasks you trust."
+        "screen" -> "Chintu sees the windows on ${selectedComputer?.name ?: "the computer"} and uses them. Their text goes to Claude. Risky steps wait up to a minute for your tap."
+        else -> ""
+    }
     private fun profileName(profile: String): String = ChatLabels.profileName(profile)
     private fun modelName(model: String): String = ChatLabels.modelName(model)
     /** True when the connected computer speaks API 1.1.0: notes list, tags, saved sessions, models and restarts. */
@@ -2168,6 +2174,7 @@ class MainActivity : Activity() {
                 bubble(when (state) { "queued" -> "Queued, waiting its turn…"; "cancelling" -> "Stopping…"; else -> "Working on it…" },
                     mine = false, note = null, pending = true)
             }
+            turn.optJSONObject("pending_input")?.takeIf { active && it.optString("kind") == "approval" }?.let { approvalCard(turn, it) }
             val footer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             footer.addView(TextView(this).apply {
                 text = if (active) (if (state == "cancelling") "stopping…" else "● live") else
@@ -2242,6 +2249,33 @@ class MainActivity : Activity() {
                     backfill.forEach { (task, events) -> addTurnEvents(task, events); chatExpanded.add(task) }
                     renderChat()
                 }
+            }
+        }
+    }
+    /** One exact action the computer wants to do, as it will be done. The answer counts once, and only from an unlocked phone. */
+    private fun approvalCard(turn: JSONObject, ask: JSONObject) {
+        val box = card(chatMessages)
+        label(box, "Allow this?", 16f, ink, true); gap(box)
+        label(box, ask.optString("question"), 15f).setTextIsSelectable(true); gap(box)
+        button(box, "Allow once", primary = true) { answerApproval(turn, ask, true) }; gap(box)
+        button(box, "Don't allow") { answerApproval(turn, ask, false) }
+    }
+    private fun answerApproval(turn: JSONObject, ask: JSONObject, allow: Boolean) {
+        if (allow && Decisions.locked(this)) { showStatus("Unlock the phone to allow this."); return }
+        val origin = store; val id = turn.getString("task_id")
+        background(if (allow) "Allowing it once…" else "Telling the computer no…") { ticket ->
+            val client = api(origin)
+            val body = JSONObject().put("message_id", java.util.UUID.randomUUID().toString()).put("expected_task_version", turn.getLong("task_version"))
+                .put("attempt_id", ask.getString("attempt_id")).put("action_digest", ask.getString("action_digest"))
+                .put("decision", if (allow) "allow" else "deny").put("unlocked", !Decisions.locked(this)).toString()
+            val late = try { client.call("POST", "/api/v1/tasks/$id/approvals/${ask.getString("request_id")}/decision", body); false }
+                catch (e: ApiFailure) { if (e.status != 409 && e.status != 410) throw e; true }
+            val task = client.call("GET", "/api/v1/tasks/$id")
+            ui(ticket) {
+                val index = chatTurns.indexOfFirst { it.getString("task_id") == id }
+                if (index >= 0) chatTurns[index] = task
+                renderChat()
+                showStatus(if (late) "That question was already answered or has expired." else if (allow) "Allowed once." else "Not allowed.")
             }
         }
     }
@@ -2465,16 +2499,16 @@ class MainActivity : Activity() {
         val warning = TextView(this)
         choiceRow(body, offered.map { it to profileName(it) }, profileChoice) { picked ->
             profileChoice = picked
-            warning.visibility = if (picked == "desktop") View.VISIBLE else View.GONE
+            warning.text = profileWarning(picked); warning.visibility = if (warning.text.isEmpty()) View.GONE else View.VISIBLE
         }
         warning.apply {
-            text = "Full access lets the agent work anywhere on ${selectedComputer?.name ?: "the computer"}, outside the workspace. Use it only for tasks you trust."
-            textSize = 12f; setTextColor(Color.rgb(255, 196, 120)); visibility = if (profileChoice == "desktop") View.VISIBLE else View.GONE
+            text = profileWarning(profileChoice)
+            textSize = 12f; setTextColor(Color.rgb(255, 196, 120)); visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
         }
         body.addView(warning)
         if ("desktop" in offered && choice.first != HOME_FOLDER && projects.any { it.getString("project_id") == HOME_FOLDER })
             label(body, "To work in any folder on ${selectedComputer?.name ?: "the computer"}, choose the Home folder workspace above.", 12f, muted)
-        if ("desktop" !in offered) label(body, "Full access is off. Turn it on from the Chintu menu on the computer.", 12f, muted)
+        if ("desktop" !in offered && "screen" !in offered) label(body, "Full access is off. Turn it on from the Chintu menu on the computer.", 12f, muted)
         gap(body)
         // Model: what the agent offers; the first is its default.
         val models = modelsOf(choice.second)

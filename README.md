@@ -189,7 +189,7 @@ The wake word is recognised on the phone (Vosk, offline); no audio leaves the ph
 
 ### Screen control (Ubuntu, off by default)
 
-`chintu-desktop screen on` lets a chat see the windows on this computer and press and fill what is in them. Sending, deleting, paying, settings and anything unclear waits for your tap, which the [web app](docs/16-iphone-and-ipad.md) shows. It refuses terminals, passwords, password managers and Chintu itself. The text of the windows it looks at goes to Claude. See [screen control](docs/14-screen-control.md) for what it can't do yet.
+`chintu-desktop screen on` lets a chat see the windows on this computer and press and fill what is in them. Sending, deleting, paying, settings and anything unclear waits for your tap in the Android app or the [web app](docs/16-iphone-and-ipad.md). It refuses terminals, passwords, password managers and Chintu itself. The text of the windows it looks at goes to Claude. See [screen control](docs/14-screen-control.md) for what it can't do yet.
 
 ### Permission profiles
 
