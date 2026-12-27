@@ -187,6 +187,10 @@ The wake word is recognised on the phone (Vosk, offline); no audio leaves the ph
   <img src="docs/images/install/phone-7-reply.png" width="240" alt="Home screen while Chintu speaks the reply: Here's what I found, with the Stop speaking button">
 </p>
 
+### Screen control (Ubuntu, off by default)
+
+`chintu-desktop screen on` lets a chat see the windows on this computer and press and fill what is in them. Sending, deleting, paying, settings and anything unclear waits for your tap, which the [web app](docs/16-iphone-and-ipad.md) shows. It refuses terminals, passwords, password managers and Chintu itself. The text of the windows it looks at goes to Claude. See [screen control](docs/14-screen-control.md) for what it can't do yet.
+
 ### Permission profiles
 
 Each task runs under a permission profile that decides what the agent may do on the computer. The workspace is one of the folders you chose during setup; a new install starts with `work/` in the Chintu folder.

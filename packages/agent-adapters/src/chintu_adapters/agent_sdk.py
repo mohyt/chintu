@@ -30,6 +30,7 @@ import sys
 from typing import AsyncIterator, Callable
 import uuid
 
+from . import screen
 from .app_actions import APP_DESCRIPTION, APP_HINT, APP_SCHEMA, APP_TOOL_NAME, app_action_handler
 from .confinement import (APP_TOOL, CARD_TOOL, PROFILE_TOOLS, WEB_TOOLS, guard_for, sandbox_available, sandbox_settings, web_hook,
                           workspace_hook)
@@ -83,6 +84,9 @@ def describe_tool_use(name: str, tool_input: dict, project: Path | None = None) 
              "Write": "Writing", "NotebookEdit": "Editing", "Glob": "Finding", "Grep": "Searching",
              "WebSearch": "Searching the web", "WebFetch": "Fetching", "Agent": "Delegating",
              "Task": "Delegating"}
+    if name in screen.TOOL_NAMES:
+        what = tool_input.get("what") if isinstance(tool_input, dict) else None
+        return bounded_text(_single_line(what if isinstance(what, str) and what.strip() else "Looking at the screen"), 400)
     keys = ("command", "file_path", "notebook_path", "pattern", "url", "query", "description")
     detail = ""
     if isinstance(tool_input, dict):
@@ -247,13 +251,19 @@ class ClaudeAgentAdapter:
                  max_delta_bytes: int = 256 * 1024, delta_chars: int = 400, delta_seconds: float = 0.4,
                  home: Path | None = None, private_paths: tuple[Path, ...] = (), read_roots: tuple[Path, ...] = (),
                  allowed_domains: tuple[str, ...] = (), sandbox: bool | None = None,
-                 card_sink: CardSink | None = None, app_actions: bool = False) -> None:
+                 card_sink: CardSink | None = None, app_actions: bool = False,
+                 screen_config: "screen.ScreenConfig | None" = None, desktop=screen.Desktop) -> None:
         self.executable = executable
         self.persona = persona
         self.model = model
         # The default comes first; a conversation may pick any of these, never another.
         self.models = tuple(dict.fromkeys((model, *(DEFAULT_MODELS if models is None else models))))
-        self.profiles = tuple(profiles)
+        # `screen` is not one of the operator's profiles: it exists only while screen control is switched on here.
+        self.screen_config, self.desktop = screen_config, desktop
+        self.profiles = (*profiles, *((screen.PROFILE,) if screen_config is not None else ()))
+        # async (task_id, attempt_id, question, digest, seconds) -> bool, set by the gateway: the owner's answer.
+        self.approve = None
+        self._screens: dict[str, screen.ScreenSession] = {}
         self.load_user_settings = load_user_settings
         # What confined profiles may never touch, and the internet domains their commands may reach.
         self.guard = guard_for(home or Path.home(), private_paths, read_roots)
@@ -319,7 +329,7 @@ class ClaudeAgentAdapter:
         return found
 
     def _unavailable_reason(self) -> str | None:
-        unknown = [p for p in self.profiles if p not in PROFILE_POLICIES]
+        unknown = [p for p in self.profiles if p not in PROFILE_POLICIES and (p != screen.PROFILE or self.screen_config is None)]
         if not self.profiles or unknown:
             return "Disabled: configured execution profiles must be a nonempty subset of inspect/develop/desktop."
         try:
@@ -336,7 +346,7 @@ class ClaudeAgentAdapter:
         reason = self._unavailable_reason()
         ready = reason is None
         return AdapterCapabilities(PROVIDER, ready, self.profiles if ready else (), ready, ready,
-                                   False, False, False, reason, self.models if ready else (), ready)
+                                   ready and self.screen_config is not None, False, False, reason, self.models if ready else (), ready)
 
     # -- options ----------------------------------------------------------
 
@@ -347,6 +357,8 @@ class ClaudeAgentAdapter:
     def build_options(self, command: TaskCommand, project: Path, sdk=None, notes: list[str] | None = None,
                       actions: list[dict] | None = None):
         """SDK options for one attempt. Raises ValueError for an unconfigured profile."""
+        if command.execution_profile == screen.PROFILE and self.screen_config is not None:
+            return self._screen_options(command, project, sdk or self._sdk(), notes)
         if command.execution_profile not in self.profiles or command.execution_profile not in PROFILE_POLICIES:
             raise ValueError("Execution profile is not enabled for the claude-agent runtime")
         policy = PROFILE_POLICIES[command.execution_profile]
@@ -425,6 +437,26 @@ class ClaudeAgentAdapter:
             options["cli_path"] = executable
         return sdk.ClaudeAgentOptions(**options)
 
+    def _screen_options(self, command: TaskCommand, project: Path, sdk, notes: list[str] | None):
+        """Only the screen tools: no files, no commands, no web, and none of the owner's settings, skills or connectors."""
+        async def approve(question, digest, seconds):
+            return self.approve is not None and await self.approve(command.task_id, command.attempt_id, question, digest, seconds)
+
+        async def deny(tool_name, tool_input, context):
+            return sdk.PermissionResultDeny(message="Screen control has only the screen tools.")
+
+        session = screen.ScreenSession(self.desktop(), self.screen_config, approve)
+        self._screens[command.attempt_id] = session
+        executable = self.resolved_executable()
+        return sdk.ClaudeAgentOptions(
+            cwd=str(project), model=command.model or self.model, permission_mode="dontAsk", tools=[], setting_sources=[],
+            allowed_tools=list(screen.TOOL_NAMES), mcp_servers={screen.SERVER: screen.tool_server(sdk, session)},
+            hooks={"PreToolUse": [sdk.HookMatcher(hooks=[screen.only_screen_tools(notes)])]}, can_use_tool=deny,
+            system_prompt=screen.HINT, strict_mcp_config=True,
+            **({"resume": command.provider_session_id} if command.provider_session_id else {}),
+            **({"fork_session": True} if command.provider_session_id and command.fork else {}),
+            **({"include_partial_messages": True} if self.stream_text else {}), **({"cli_path": executable} if executable else {}))
+
     # -- tool catalog -----------------------------------------------------
 
     def _builtin_names(self, profile: str) -> list[str]:
@@ -437,6 +469,9 @@ class ClaudeAgentAdapter:
         caps = self.capabilities()
         if not caps.available or execution_profile not in caps.execution_profiles:
             return tool_catalog("static", reason="This execution profile is not enabled for the claude-agent runtime.")
+        if execution_profile == screen.PROFILE:
+            return tool_catalog("static", [{"name": name, "kind": "mcp", "server": screen.SERVER} for name in screen.TOOL_NAMES],
+                                reason="Screen control has only these tools.")
         policy = PROFILE_POLICIES[execution_profile]
         if policy.tools is not None:
             missing = "" if self.sandbox or "Bash" not in policy.tools else (
@@ -551,6 +586,8 @@ class ClaudeAgentAdapter:
         if attempt_id not in self._active:
             return
         self._cancelled.add(attempt_id)
+        if attempt_id in self._screens:   # before the agent is told: nothing more is pressed
+            self._screens[attempt_id].stop()
         client = self._clients.get(attempt_id)
         if client is not None:
             with suppress(Exception):
@@ -733,5 +770,7 @@ class ClaudeAgentAdapter:
             if client is not None:
                 await self._disconnect(client)
             self._clients.pop(command.attempt_id, None)
+            if command.attempt_id in self._screens:
+                self._screens.pop(command.attempt_id).stop()
             self._cancelled.discard(command.attempt_id)
             self._active.discard(command.attempt_id)

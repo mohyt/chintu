@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Chintu text task API",
-    "version": "1.4.0",
+    "version": "1.5.0",
     "description": "Android owns speech. This API carries text and task data, never microphone audio. Initial fixtures use a scripted adapter."
   },
   "servers": [
@@ -2443,7 +2443,8 @@
               }
             }
           }
-        }
+        },
+        "description": "The owner's answer to a task's pending approval, for exactly the recorded action: the attempt and the digest must match, it works once, and it expires at `expires_at`. Used by the `screen` profile. Since 1.5.0."
       }
     },
     "/api/v1/artifacts/{artifact_id}": {
@@ -4269,7 +4270,8 @@
               "enum": [
                 "inspect",
                 "develop",
-                "desktop"
+                "desktop",
+                "screen"
               ]
             }
           },
@@ -6687,7 +6689,7 @@
             "type": "integer"
           },
           "api_version": {
-            "const": "1.4.0",
+            "const": "1.5.0",
             "type": "string"
           },
           "features": {
@@ -6821,7 +6823,8 @@
               "enum": [
                 "inspect",
                 "develop",
-                "desktop"
+                "desktop",
+                "screen"
               ]
             },
             "maxItems": 3
@@ -6872,7 +6875,8 @@
               "enum": [
                 "inspect",
                 "develop",
-                "desktop"
+                "desktop",
+                "screen"
               ]
             },
             "maxItems": 3
@@ -7013,7 +7017,8 @@
             "enum": [
               "inspect",
               "develop",
-              "desktop"
+              "desktop",
+              "screen"
             ]
           },
           "conversation_id": {
@@ -7312,7 +7317,8 @@
             "enum": [
               "inspect",
               "develop",
-              "desktop"
+              "desktop",
+              "screen"
             ]
           },
           "state": {
@@ -7538,6 +7544,10 @@
               "allow",
               "deny"
             ]
+          },
+          "unlocked": {
+            "type": "boolean",
+            "description": "Whether the device was unlocked when the owner answered. `allow` needs true. Since 1.5.0."
           }
         },
         "required": [
@@ -8251,7 +8261,8 @@
             "enum": [
               "inspect",
               "develop",
-              "desktop"
+              "desktop",
+              "screen"
             ]
           },
           "working_directory": {
@@ -8353,7 +8364,8 @@
             "enum": [
               "inspect",
               "develop",
-              "desktop"
+              "desktop",
+              "screen"
             ]
           },
           "working_directory": {
@@ -8750,7 +8762,8 @@
             "enum": [
               "inspect",
               "develop",
-              "desktop"
+              "desktop",
+              "screen"
             ]
           },
           "source": {

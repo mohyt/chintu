@@ -91,6 +91,8 @@ def main():
     codex.add_argument("action", choices=("on", "off", "status"))
     codex.add_argument("--models", default="", help="models a chat may choose, separated by commas, the default first")
     codex.add_argument("--executable", help="the codex program (default: the one on your PATH)")
+    screen = subparsers.add_parser("screen", help="Let chats on your paired devices use this computer's screen; off by default")
+    screen.add_argument("action", choices=("on", "off", "status"))
     reconcile = subparsers.add_parser("reconcile", help="Offline: record externally confirmed stop and clear quarantine")
     reconcile.add_argument("--task-id", required=True, type=UUID)
     reconcile.add_argument("--confirmed-stopped", required=True, action="store_true")
@@ -125,6 +127,11 @@ def main():
                 raise ValueError("github requires --config")
             from . import github_setup
             sys.exit(github_setup.main(args.action, config, args.config, args.app_id, args.key, args.app))
+        if args.command == "screen":
+            if config is None:
+                raise ValueError("screen requires --config")
+            from . import screen_setup
+            sys.exit(screen_setup.main(args.action, args.config, check=type(config).check))
         if args.command == "codex":
             if config is None:
                 raise ValueError("codex requires --config")

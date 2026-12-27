@@ -21,6 +21,7 @@ The Home Screen app keeps its own storage, apart from Safari's; that is why the 
 | Chats with any agent, model and permission offered; saved sessions; stop; restart with a recap | Yes |
 | Cards, decisions, sending a result back, the Agents page | Yes |
 | Notes: read, write, add to one | Yes |
+| Screen control: the question, **Allow once** and **Don't allow** | Yes |
 | Ataria dashboard | Opens in the same window |
 | iPad: list and chat side by side | Yes |
 | Talk, and hear the answer | Where the browser offers speech recognition; otherwise the microphone on the keyboard |

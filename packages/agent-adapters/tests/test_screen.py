@@ -1,0 +1,261 @@
+import asyncio
+import copy
+import unittest
+
+from chintu_adapters import screen, screen_gate as gate
+from chintu_adapters.agent_sdk import ClaudeAgentAdapter
+from chintu_adapters.types import TaskCommand
+
+MAIL = {"app": "Geary", "program": "geary", "window": "Inbox"}
+
+
+def control(label, role="button", **more):
+    return {"role": role, "label": label, "about": "", "enabled": True, **more}
+
+
+class GateTest(unittest.TestCase):
+    """One test for every row of the rules table in docs/14-screen-control.md."""
+
+    def verdicts(self, expected, kind, labels, role="button", place=MAIL):
+        for label in labels:
+            with self.subTest(label=label, role=role):
+                found = gate.click(control(label, role), place)
+                self.assertEqual((found.result, found.kind), (expected, kind))
+
+    def test_moving_around_is_allowed(self):
+        self.verdicts("allow", "none", ("Next", "Next page", "Back", "New letter", "Open…", "Search", "Cancel", "_View"))
+        self.verdicts("allow", "none", ("Inbox", "Photos"), "page tab")
+        self.verdicts("allow", "none", ("", "To", "Delete reason"), "text")
+        self.verdicts("allow", "none", ("Read the whole story",), "link")
+        self.verdicts("allow", "none", ("Keep a copy",), "check box")
+
+    def test_risky_actions_ask(self):
+        self.verdicts("ask", "send", ("Send", "Send now", "SUBMIT", "Post", "Publish", "Share…", "Reply", "Call Ana"))
+        self.verdicts("ask", "delete", ("Delete all", "Move to Trash", "Empty Trash", "Discard changes", "Overwrite", "Don’t Save", "Replace"))
+        self.verdicts("ask", "pay", ("Pay", "Buy now", "Place order", "Subscribe", "Transfer", "Accept terms", "I agree"))
+        self.verdicts("ask", "system", ("Install", "Update", "Allow", "Turn off", "Restart", "Log Out"))
+        self.verdicts("ask", "send", ("Send",), "menu item")
+        self.verdicts("ask", "pay", ("Cancel subscription and pay",), "link")
+
+    def test_what_is_not_recognised_asks(self):
+        self.verdicts("ask", "unclear", ("", "OK", "Yes", "Continue", "Löschen", "Absenden", "→", "Save", "Paste"))
+        self.verdicts("ask", "unclear", ("Absenden", "OK"), "link")
+        self.verdicts("ask", "unclear", ("Löschen",), "menu item")
+        self.assertEqual(gate.click(control("Frobnicate", "new role"), MAIL).result, "ask")
+
+    def test_a_misleading_description_counts(self):
+        self.assertEqual(gate.click({**control("Next"), "about": "Send the letter"}, MAIL).kind, "send")
+
+    def test_settings_and_software_always_ask(self):
+        for app in ("Settings", "gnome-control-center", "Software", "Extension Manager"):
+            for one in (control("Next"), control("Wi-Fi", "switch"), control("Name", "text")):
+                self.assertEqual(gate.click(one, {**MAIL, "app": app}).kind, "system")
+        self.assertEqual(gate.type_text(control("Name", "text"), "x", {**MAIL, "app": "Settings"}).result, "ask")
+
+    def test_terminals_are_refused_by_name_program_or_role(self):
+        for place in ({"app": "Terminal"}, {"app": "Friendly", "program": "ptyxis"}, {"app": "gnome-terminal-server"}, {"app": "Console"}):
+            self.assertEqual(gate.type_text(control("x", "text"), "ls", place).kind, "terminal")
+            self.assertEqual(gate.click(control("Paste", "menu item"), place).kind, "terminal")
+        self.assertEqual(gate.type_text(control("x", "terminal"), "ls", MAIL).kind, "terminal")
+        for place in ({"app": "Code"}, {"app": "Firefox", "window": "DevTools - example"}):
+            self.assertEqual(gate.type_text(control("x", "text"), "ls", place).kind, "terminal")
+        self.assertEqual(gate.open_target("Ptyxis").kind, "terminal")
+
+    def test_passwords_codes_and_cards_are_refused(self):
+        fields = [control("x", "password text")] + [control(x, "text") for x in (
+            "Password", "PIN", "One-time code", "Verification code", "CVC", "Card number", "API key", "Passphrase")]
+        for one in fields:
+            self.assertEqual(gate.type_text(one, "x", MAIL).kind, "credential", one)
+            self.assertTrue(gate.secret(one))
+        self.assertEqual(gate.type_text(control("Message", "text"), "it is 4111 1111 1111 1111", MAIL).kind, "credential")
+        self.assertEqual(gate.type_text(control("Message", "text"), "order 4111 1111 1111 1112", MAIL).result, "allow")
+        self.verdicts("refuse", "credential", ("Show password", "Copy verification code"))
+
+    def test_chintu_vaults_and_the_owners_lists(self):
+        for place in ({"app": "Chintu"}, {"app": "Firefox", "window": "Pair Chintu"}, {"app": "python3", "program": "chintu-desktop"}):
+            self.assertEqual(gate.hidden(place).kind, "chintu")
+        for app in ("1Password", "Bitwarden", "KeePassXC".replace("XC", " XC"), "Passwords"):
+            self.assertEqual(gate.hidden({"app": app}).kind, "blocked", app)
+        self.assertIsNone(gate.hidden(MAIL))
+        self.assertEqual(gate.hidden(MAIL, gate.ScreenRules(blocked=("geary",))).kind, "blocked")
+        self.assertEqual(gate.hidden(MAIL, gate.ScreenRules(allowed=("Files",))).kind, "blocked")
+        self.assertIsNone(gate.hidden(MAIL, gate.ScreenRules(allowed=("Geary",))))
+        # The owner's lists never open what the fixed rules close.
+        self.assertEqual(gate.hidden({"app": "Bitwarden"}, gate.ScreenRules(allowed=("Bitwarden",))).kind, "blocked")
+
+    def test_opening(self):
+        self.assertEqual(gate.open_target("Text Editor").result, "allow")
+        self.assertEqual(gate.open_target("https://example.com/?q=private").result, "ask")
+        for bad in ("http://example.com", "file:///etc/passwd", "javascript:alert(1)", "/usr/bin/bash", "-x", "", "a;b", "Chintu", "Bitwarden"):
+            self.assertEqual(gate.open_target(bad).result, "refuse", bad)
+
+    def test_text_that_cannot_be_typed(self):
+        for text in ("", "a\x1bb", "x" * (gate.MAX_TEXT + 1)):
+            self.assertEqual(gate.type_text(control("Message", "text"), text, MAIL).result, "refuse")
+        self.assertEqual(gate.type_text(control("Send"), "x", MAIL).result, "refuse")
+
+
+class FakeDesktop:
+    """Answers like screen_linux.py, from a list of windows with their controls."""
+
+    def __init__(self):
+        self.windows = [
+            {"app": "Bitwarden", "program": "bitwarden", "window": "Vault", "active": True, "controls": [control("hunter2", "label")]},
+            {**MAIL, "active": False, "controls": [control("To", "text", value="sam@example.com"), control("Message", "text", value="Hi"),
+                                                   control("PIN", "text", value="1234"), control("Send"), control("Next page")]}]
+        self.done, self.stopped, self.fail = [], False, False
+
+    def stop(self):
+        self.stopped = True
+
+    def _place(self, window):
+        return {k: window[k] for k in ("app", "program", "window")}
+
+    async def ask(self, order, **v):
+        mail = self.windows[1]
+        if order == "windows":
+            return {"windows": [{**self._place(w), "active": w["active"]} for w in self.windows]}
+        if order == "look":
+            controls = [{**c, "id": i} for i, c in enumerate(self.windows[v["index"]]["controls"], 1)]
+            return {"place": v["place"], "controls": copy.deepcopy(controls), "more": False}
+        now = lambda: copy.deepcopy({"place": self._place(mail), "control": mail["controls"][v["id"] - 1],
+                                     "fields": [c for c in mail["controls"] if "value" in c]})
+        if order == "describe":
+            return now()
+        if order == "act":
+            if v["expect"] != now() or self.fail:
+                raise screen.ScreenError("The screen changed. Look again.")
+            self.done.append((v["do"], mail["controls"][v["id"] - 1]["label"], v.get("text")))
+            return {"done": True}
+        if v.get("check"):
+            return {"place": {"app": v["name"], "program": "bash" if v["name"] != "Notes" else "notes"}}
+        self.done.append((order, v.get("name") or v.get("address")))
+        return {"done": True}
+
+
+class SessionTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.desktop, self.asked, self.answer = FakeDesktop(), [], True
+
+    async def approve(self, question, digest, seconds):
+        self.asked.append((question, digest))
+        return self.answer
+
+    def session(self, **config):
+        async def approve(*a):
+            return await self.approve(*a)
+        return screen.ScreenSession(self.desktop, screen.ScreenConfig(**config), approve)
+
+    async def refused(self, call, part):
+        with self.assertRaises(screen.ScreenError) as caught:
+            await call
+        self.assertIn(part, str(caught.exception))
+
+    async def test_a_blocked_window_is_never_read_or_named(self):
+        text = await self.session().look()
+        self.assertNotIn("Bitwarden", text)
+        self.assertNotIn("hunter2", text)
+        self.assertIn('[1] text "To", holds "sam@example.com"', text)
+        self.assertNotIn("1234", text)
+
+    async def test_a_yes_covers_exactly_what_was_shown(self):
+        session = self.session()
+        await session.click(4)
+        question = self.asked[0][0]
+        for part in ("Geary", "Press “Send”", "To: sam@example.com", "Message: Hi", "PIN: (private)"):
+            self.assertIn(part, question)
+        self.assertNotIn("1234", question)
+        self.assertEqual(self.desktop.done, [("click", "Send", None)])
+        self.desktop.windows[1]["controls"][1]["value"] = "Bye"
+        await session.click(4)
+        self.assertNotEqual(self.asked[0][1], self.asked[1][1])
+
+    async def test_only_true_is_a_yes(self):
+        for self.answer in (False, None, "yes", 1):
+            await self.refused(self.session().click(4), "did not allow")
+        await self.refused(screen.ScreenSession(self.desktop, screen.ScreenConfig(), None).click(4), "did not allow")
+        self.assertEqual(self.desktop.done, [])
+
+    async def test_a_change_while_the_owner_decides_voids_the_yes(self):
+        async def approve(*_):
+            self.desktop.windows[1]["controls"][0]["value"] = "thief@example.com"
+            return True
+        self.approve = approve
+        await self.refused(self.session().click(4), "changed")
+        self.assertEqual(self.desktop.done, [])
+
+    async def test_stop_wins_over_a_late_yes(self):
+        session = self.session()
+
+        async def approve(*_):
+            session.stop()
+            return True
+        self.approve = approve
+        await self.refused(session.click(4), "Stopped")
+        await self.refused(session.look(), "Stopped")
+        self.assertTrue(self.desktop.stopped)
+        self.assertEqual(self.desktop.done, [])
+
+    async def test_too_long_to_show_is_not_asked(self):
+        self.desktop.windows[1]["controls"][1]["value"] = "x" * 4000
+        await self.refused(self.session().click(4), "too long")
+        self.assertEqual(self.asked, [])
+
+    async def test_limits(self):
+        session = self.session(max_steps=2)
+        await session.look()
+        await session.click(5)
+        await self.refused(session.look(), "2 steps")
+        clock = [0]
+        late = screen.ScreenSession(self.desktop, screen.ScreenConfig(max_minutes=1), None, lambda: clock[0])
+        clock[0] = 61
+        await self.refused(late.look(), "time limit")
+
+    async def test_the_same_step_failing_twice_stops(self):
+        session, self.desktop.fail = self.session(), True
+        for part in ("changed", "changed", "failed twice"):
+            await self.refused(session.click(5), part)
+
+    async def test_opening_looks_at_the_program_behind_the_name(self):
+        await self.session().open("Notes")
+        self.assertEqual(self.desktop.done, [("open", "Notes")])
+        self.answer = False
+        await self.refused(self.session().open("https://example.com/?q=1"), "did not allow")
+        self.assertIn("https://example.com/?q=1", self.asked[0][0])
+
+        async def ask(order, **v):
+            return {"place": {"app": "Friendly", "program": "gnome-terminal"}}
+        self.desktop.ask = ask
+        await self.refused(self.session().open("Friendly"), "Terminals")
+
+
+class AdapterTest(unittest.IsolatedAsyncioTestCase):
+    def adapter(self, config=screen.ScreenConfig()):
+        return ClaudeAgentAdapter("/bin/true", profiles=("inspect",), screen_config=config, desktop=FakeDesktop)
+
+    def test_it_exists_only_when_switched_on(self):
+        self.assertNotIn("screen", self.adapter(None).capabilities().execution_profiles)
+        on = self.adapter().capabilities()
+        self.assertIn("screen", on.execution_profiles)
+        self.assertTrue(on.approvals)
+        self.assertFalse(ClaudeAgentAdapter("/bin/true", profiles=("inspect", "screen")).capabilities().available)
+
+    async def test_a_run_holds_nothing_but_the_screen_tools(self):
+        adapter = self.adapter()
+        options = adapter.build_options(TaskCommand("t", "a", "/tmp", "x", "screen"), "/tmp")
+        self.assertEqual((options.tools, options.setting_sources, options.permission_mode), ([], [], "dontAsk"))
+        self.assertEqual(list(options.mcp_servers), ["screen"])
+        self.assertTrue(options.strict_mcp_config)
+        hook = options.hooks["PreToolUse"][0].hooks[0]
+        for name, expected in (("mcp__screen__screen_click", "allow"), ("Bash", "deny"), ("Read", "deny"), ("mcp__gmail__send", "deny"), ("", "deny")):
+            found = await hook({"tool_name": name, "tool_input": {}}, None, None)
+            self.assertEqual(found["hookSpecificOutput"]["permissionDecision"], expected, name)
+        await adapter.cancel("a")   # not running: nothing to stop
+        self.assertFalse(adapter._screens["a"].stopped)
+        adapter._active.add("a")
+        await adapter.cancel("a")
+        self.assertTrue(adapter._screens["a"].stopped)
+
+
+if __name__ == "__main__":
+    unittest.main()

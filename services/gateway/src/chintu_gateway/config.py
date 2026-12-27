@@ -11,6 +11,8 @@ from pathlib import Path
 
 from chintu_adapters import ClaudeAdapter, ClaudeAgentAdapter, CodexAdapter, RuntimeEvidence
 from chintu_adapters.agent_sdk import DEFAULT_MODEL, PROFILE_POLICIES
+from chintu_adapters.screen import ScreenConfig
+from chintu_adapters.screen_gate import ScreenRules
 
 from . import ataria as atarias, board as boards, okf, workspace
 from .app import Settings
@@ -141,6 +143,7 @@ class OperatorConfig:
     settings: Settings
     runtimes: dict
     directory: Path
+    screen: ScreenConfig | None = None
 
     def selected(self, provider):
         """Construct only the explicitly selected adapter. Never performs inference/probes."""
@@ -212,6 +215,8 @@ class OperatorConfig:
         if self.settings.board.enabled and "card_sink" in inspect.signature(ClaudeAgentAdapter).parameters:
             # The create_card tool exists only with the board on; the app points the sink at its board.
             extra["card_sink"] = self.settings.board.sink
+        if self.screen is not None:
+            extra["screen_config"] = self.screen
         if "app_actions" in inspect.signature(ClaudeAgentAdapter).parameters:
             extra["app_actions"] = True
         adapter = ClaudeAgentAdapter(runtime["executable"], model=runtime["model"],
@@ -224,6 +229,38 @@ class OperatorConfig:
 
 
 HOME_FOLDER = "home-folder"
+SCREEN = "this-screen"
+
+
+def screen_config(value):
+    """The `screen` block: None while it is missing or off. Its limits can only narrow the fixed rules."""
+    if value is None:
+        return None
+    object_fields(value, ("enabled",), ("blocked_apps", "allowed_apps", "max_steps", "max_minutes"))
+    if type(value["enabled"]) is not bool:
+        raise ValueError("screen enabled must be a boolean")
+    lists = []
+    for key in ("blocked_apps", "allowed_apps"):
+        names = value.get(key, [])
+        if not isinstance(names, list) or len(names) > 100:
+            raise ValueError("screen %s must be a list of at most 100 application names" % key)
+        lists.append(tuple(text(name, 100) for name in names))
+    limits = {}
+    for key, most in (("max_steps", 200), ("max_minutes", 30)):
+        if key in value:
+            if type(value[key]) is not int or not 1 <= value[key] <= most:
+                raise ValueError("screen %s must be between 1 and %d" % (key, most))
+            limits[key] = value[key]
+    return ScreenConfig(ScreenRules(*lists), **limits) if value["enabled"] else None
+
+
+def screen_workspace(registered, agent, folder):
+    """The one workspace of screen control: an empty folder, so that a task has a place and only one runs at a time."""
+    if not isinstance(agent, dict) or agent.get("enabled") is not True or SCREEN in registered:
+        raise ValueError("Screen control needs the claude-agent runtime, and no other project may be called " + SCREEN)
+    place = (folder / "state" / "screen").resolve()
+    place.mkdir(mode=0o700, parents=True, exist_ok=True)
+    registered[SCREEN] = {"display_name": "This computer's screen", "path": place, "execution_profiles": ["screen"]}
 
 
 def home_folder(registered, agent, home=None):
@@ -246,7 +283,7 @@ def load_config(path, contract_path=DEFAULT_CONTRACT):
     if path.stat().st_size > 65536:
         raise ValueError("Operator config exceeds 64 KiB")
     value = json.loads(path.read_text())
-    object_fields(value, ("version", "database", "projects", "runtimes"), ("queue_limit", "notes_dir", "vault", "token_ttl_days", "ataria", "services", "board"))
+    object_fields(value, ("version", "database", "projects", "runtimes"), ("queue_limit", "notes_dir", "vault", "token_ttl_days", "ataria", "services", "board", "screen"))
     folder = chintu_folder(path)
     watched(value.get("services", []))
     if type(value["version"]) is not int or value["version"] != 1:
@@ -305,10 +342,13 @@ def load_config(path, contract_path=DEFAULT_CONTRACT):
                 if type(evidence[key]) is not bool:
                     raise ValueError("Evidence flags must be booleans")
     home_folder(registered, runtimes.get(AGENT_PROVIDER))
+    screen = screen_config(value.get("screen"))
+    if screen is not None:
+        screen_workspace(registered, runtimes.get(AGENT_PROVIDER), folder)
     ataria = atarias.parse_config(value.get("ataria"), folder)
     board = boards.parse_config(value.get("board"), folder)
     if board.project_id is not None and board.project_id not in registered:
         raise ValueError("board project_id must be a registered project ID")
     return OperatorConfig(Settings(database.resolve(), registered, Path(contract_path), queue_limit, notes_dir=notes_dir, vault=vault,
                                    token_ttl_days=token_ttl_days, ataria=ataria, board=board,
-                                   secret_file=folder / "secrets" / "local.secret" if folder != path.parent else None), runtimes, folder)
+                                   secret_file=folder / "secrets" / "local.secret" if folder != path.parent else None), runtimes, folder, screen)
