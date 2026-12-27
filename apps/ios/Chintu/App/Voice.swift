@@ -24,7 +24,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
         guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else { problem = "Speech recognition isn't available right now."; return nil }
         do {
             let audio = AVAudioSession.sharedInstance()
-            try audio.setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker, .allowBluetoothHFP])
+            try audio.setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker, .allowBluetooth])
             try audio.setActive(true)
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
@@ -92,7 +92,7 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
     func speak(_ text: String) async {
         quiet()
         guard !text.isEmpty else { return }
-        try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker, .allowBluetooth])
         try? AVAudioSession.sharedInstance().setActive(true)
         speaking = true
         await withCheckedContinuation { next in spoken = next; speaker.speak(AVSpeechUtterance(string: text)) }
