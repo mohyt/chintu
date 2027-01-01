@@ -99,7 +99,7 @@ async function refresh() {
   const [info, projects, agents, chats] = await Promise.all([get("/info"), get("/projects"), get("/capabilities"), get("/conversations?limit=50")]);
   state.live = !!info.features?.includes("live");
   state.board = !!info.features?.includes("board");
-  state.projects = projects.projects; state.providers = agents.providers.filter(p => p.available);
+  state.projects = projects.projects; state.providers = agents.providers.filter(p => p.available && p.continuation);   // the others only join squads
   state.chats = chats.conversations.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   drawSide();
   const [decisions, ataria] = await Promise.all([state.board ? get("/decisions?limit=1") : { pending: 0 }, get("/ataria").catch(() => ({}))]);

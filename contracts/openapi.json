@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Chintu text task API",
-    "version": "1.6.0",
+    "version": "1.7.0",
     "description": "Android owns speech. This API carries text and task data, never microphone audio. Initial fixtures use a scripted adapter."
   },
   "servers": [
@@ -6855,7 +6855,7 @@
             "type": "integer"
           },
           "api_version": {
-            "const": "1.6.0",
+            "const": "1.7.0",
             "type": "string"
           },
           "features": {
@@ -7028,6 +7028,7 @@
             "enum": [
               "claude",
               "codex",
+              "grok",
               "claude-agent",
               "scripted"
             ]
@@ -7111,7 +7112,7 @@
             "items": {
               "$ref": "#/components/schemas/ProviderCapabilities"
             },
-            "maxItems": 4
+            "maxItems": 8
           }
         },
         "required": [
@@ -7170,6 +7171,7 @@
             "enum": [
               "claude",
               "codex",
+              "grok",
               "claude-agent",
               "scripted"
             ]
@@ -7446,6 +7448,7 @@
             "enum": [
               "claude",
               "codex",
+              "grok",
               "claude-agent",
               "scripted"
             ]
@@ -8427,6 +8430,7 @@
             "enum": [
               "claude",
               "codex",
+              "grok",
               "claude-agent",
               "scripted"
             ]
@@ -8530,6 +8534,7 @@
             "enum": [
               "claude",
               "codex",
+              "grok",
               "claude-agent",
               "scripted"
             ]
@@ -8922,6 +8927,7 @@
             "enum": [
               "claude",
               "codex",
+              "grok",
               "claude-agent",
               "scripted"
             ]

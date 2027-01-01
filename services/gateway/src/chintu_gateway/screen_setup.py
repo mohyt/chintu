@@ -9,7 +9,7 @@ from pathlib import Path
 
 from chintu_adapters.screen import Desktop, ScreenError
 
-from .codex_setup import _write
+from .agent_setup import _write
 from .config import chintu_folder, key_file, permission_file
 
 ABOUT = """Screen control lets a chat on your paired devices see the windows on this computer and press and fill what is in them.

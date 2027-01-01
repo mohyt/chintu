@@ -72,6 +72,8 @@ An accepted change becomes one new branch, `chintu/<card>`, in the owner's repos
 - Within a card one agent works at a time; several cards run at once (see [Behaviour](#behaviour-worth-knowing)). Two cards on one repository each start from its last commit, so their branches may conflict when you merge them.
 - Squads across computers, a bot that opens pull requests, budgets and the trust ladder are not built.
 
+**Grok in a squad.** On Linux, `chintu-desktop grok on` lets Grok answer beside Claude and Codex (D57). It only reads, in a container that shows it one folder, and it never holds a chat.
+
 ## Triggers
 
 A trigger is a rule of the owner's that makes a card from what Ataria found. The rules are in `config/labels.json`, beside the labels' own values:

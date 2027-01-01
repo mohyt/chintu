@@ -1811,7 +1811,7 @@ class MainActivity : Activity() {
         val info = try { client.call("GET", "/api/v1/info") } catch (e: ApiFailure) { JSONObject() }
         if (Decisions.boardOn(info)) DecisionJob.schedule(applicationContext)
         return Catalog((0 until p.length()).map { p.getJSONObject(it) },
-            (0 until c.length()).map { c.getJSONObject(it) }.filter { it.getBoolean("available") }, loadTasks(client),
+            (0 until c.length()).map { c.getJSONObject(it) }.filter { it.getBoolean("available") && it.optBoolean("continuation") }, loadTasks(client),
             info.optString("api_version"), Decisions.boardOn(info),
             info.optJSONArray("features")?.let { list -> (0 until list.length()).any { list.optString(it) == "live" } } ?: false)
     }
@@ -2164,7 +2164,7 @@ class MainActivity : Activity() {
         return chat.optLong("active_at")
     }
     private fun agentName(provider: String) = when (provider) {
-        "claude-agent", "claude" -> "Claude Code"; "codex" -> "Codex"; "scripted" -> "Scripted demo"; else -> provider
+        "claude-agent", "claude" -> "Claude Code"; "codex" -> "Codex"; "grok" -> "Grok"; "scripted" -> "Scripted demo"; else -> provider
     }
     private fun modelsOf(provider: String): List<String> = capabilities.firstOrNull { it.getString("provider") == provider }
         ?.optJSONArray("models")?.let { array -> (0 until array.length()).map { array.getString(it) } }.orEmpty()

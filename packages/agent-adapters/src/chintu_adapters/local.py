@@ -44,6 +44,7 @@ class LocalAdapter:
     required_flags: tuple[str, ...] = ()
     # Whether `TaskCommand.fork` can start a new session from a saved one; checked by a probe before each fork.
     supports_fork = False
+    line_bytes = 65536
 
     def __init__(self, executable: str | None = None, *, evidence: RuntimeEvidence | None = None,
                  timeout_seconds: float = 600, stop_seconds: float = 2,
@@ -215,7 +216,7 @@ class LocalAdapter:
             process = await within(asyncio.create_subprocess_exec(
                 *self.argv(command), cwd=str(project),
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE, start_new_session=True, limit=65536,
+                stderr=asyncio.subprocess.PIPE, start_new_session=True, limit=self.line_bytes,
             ))
             self._processes[command.attempt_id] = process
 

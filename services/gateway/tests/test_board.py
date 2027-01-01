@@ -119,7 +119,7 @@ class BoardOffTests(BoardApiTests):
     def test_every_board_route_is_404_and_info_lists_no_feature(self):
         info = self.client.get("/api/v1/info").json()
         self.app.state.contract.validate("Info", info)
-        self.assertEqual(info["api_version"], "1.6.0")
+        self.assertEqual(info["api_version"], "1.7.0")
         self.assertNotIn("features", info)
         for method, route in (("GET", "/labels"), ("GET", "/cards"), ("POST", "/cards"), ("GET", "/cards/" + uid()),
                               ("PATCH", "/cards/" + uid()), ("GET", "/templates"), ("POST", "/templates"),

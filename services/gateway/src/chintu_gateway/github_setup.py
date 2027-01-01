@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlencode
 
-from .codex_setup import _write
+from .agent_setup import _write
 from .github_app import KEY, PERMISSIONS, GhLogin, GitHubApp
 from .reviews import PreparationError
 
