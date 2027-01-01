@@ -87,10 +87,11 @@ def main():
     github.add_argument("--app", action="store_true", help="use a GitHub App of your own instead, and explain how to make it")
     github.add_argument("--app-id", help="the App ID GitHub shows")
     github.add_argument("--key", help="the private key file GitHub gave you")
-    codex = subparsers.add_parser("codex", help="Let Chintu use Codex beside Claude, after checking its limits on this computer")
-    codex.add_argument("action", choices=("on", "off", "status"))
-    codex.add_argument("--models", default="", help="models a chat may choose, separated by commas, the default first")
-    codex.add_argument("--executable", help="the codex program (default: the one on your PATH)")
+    for agent, use in (("codex", "Let Chintu use Codex beside Claude"), ("grok", "Let Grok join the squads of your cards, only to read")):
+        other = subparsers.add_parser(agent, help=use + ", after checking its limits on this computer")
+        other.add_argument("action", choices=("on", "off", "status"))
+        other.add_argument("--models", default="", help="models to offer, separated by commas, the default first")
+        other.add_argument("--executable", help="the %s program (default: the one on your PATH)" % agent)
     screen = subparsers.add_parser("screen", help="Let chats on your paired devices use this computer's screen; off by default")
     screen.add_argument("action", choices=("on", "off", "status"))
     screen.add_argument("--pictures", action="store_true", help="also let Claude see pictures of the screen, for what has no readable text")
@@ -134,12 +135,12 @@ def main():
                 raise ValueError("screen requires --config")
             from . import screen_setup
             sys.exit(screen_setup.main(args.action, args.config, check=type(config).check, ask=screen_setup.ask_permission, pictures=args.pictures, decisions=args.decisions))
-        if args.command == "codex":
+        if args.command in ("codex", "grok"):
             if config is None:
-                raise ValueError("codex requires --config")
-            from . import codex_setup
-            sys.exit(codex_setup.main(args.action, config, args.config, [m.strip() for m in args.models.split(",") if m.strip()],
-                                      args.executable))
+                raise ValueError("%s requires --config" % args.command)
+            from . import agent_setup
+            sys.exit(agent_setup.main(args.command, args.action, config, args.config,
+                                      [m.strip() for m in args.models.split(",") if m.strip()], args.executable))
         if args.command == "pair-url":
             print(_pair_url(settings, args.port))
             return

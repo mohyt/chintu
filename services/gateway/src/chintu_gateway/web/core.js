@@ -1,7 +1,7 @@
 // Pure logic, without the page or the network: tested with node (services/gateway/tests/web_core.test.mjs).
 
 export const FINISHED = ["succeeded", "failed", "cancelled", "interrupted"];
-export const agentName = p => ({ "claude-agent": "Claude Code", claude: "Claude Code", codex: "Codex", scripted: "Scripted demo" })[p] || p;
+export const agentName = p => ({ "claude-agent": "Claude Code", claude: "Claude Code", codex: "Codex", grok: "Grok", scripted: "Scripted demo" })[p] || p;
 export const profileName = p => ({ inspect: "Read only", develop: "Read and write", desktop: "Full access", screen: "Screen control" })[p] || p;
 
 /** The one-time secret in what was pasted: the pairing link, the QR code's JSON, or the bare secret. */

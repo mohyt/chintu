@@ -9,7 +9,7 @@ from contextlib import suppress
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-from chintu_adapters import ClaudeAdapter, ClaudeAgentAdapter, CodexAdapter, RuntimeEvidence
+from chintu_adapters import ClaudeAdapter, ClaudeAgentAdapter, CodexAdapter, GrokAdapter, RuntimeEvidence
 from chintu_adapters.agent_sdk import DEFAULT_MODEL, PROFILE_POLICIES
 from chintu_adapters.decisions import Decisions
 from chintu_adapters.screen import ScreenConfig
@@ -23,7 +23,7 @@ from .contract import Contract, DEFAULT_CONTRACT
 log = logging.getLogger("chintu")
 
 LOGIN_METHODS = {"subscription", "api_key"}
-CLI_PROVIDERS = {"claude", "codex"}
+CLI_PROVIDERS = {"claude", "codex", "grok"}
 AGENT_PROVIDER = "claude-agent"
 # The contract's model name shape: a conversation's model reaches the SDK only from this list.
 MODEL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -161,9 +161,9 @@ class OperatorConfig:
         evidence = RuntimeEvidence(**{**value, "execution_profiles": tuple(value["execution_profiles"]),
                                        "record": str(record)})
         extra = {"models": tuple(runtime.get("models") or ())}
-        if provider == "codex":
+        if provider != "claude":
             extra["private_paths"] = self.private_paths(runtime)
-        adapter = (ClaudeAdapter if provider == "claude" else CodexAdapter)(runtime["executable"], evidence=evidence, **extra)
+        adapter = {"claude": ClaudeAdapter, "codex": CodexAdapter, "grok": GrokAdapter}[provider](runtime["executable"], evidence=evidence, **extra)
         if not adapter.capabilities().available:
             raise ValueError("Selected runtime is unavailable; reviewed auth/protocol/confinement/cancel checks are required")
         settings = Settings(database=self.settings.database, projects=self.settings.projects, notes_dir=self.settings.notes_dir, vault=self.settings.vault,
@@ -188,7 +188,7 @@ class OperatorConfig:
 
     def others(self, provider):
         """Every other enabled runtime as (adapter, login method, evidence). One that cannot run is left out, with
-        the reason logged: a Codex update must not stop the gateway."""
+        the reason logged: an update of Codex or Grok must not stop the gateway."""
         found = []
         for name, runtime in self.runtimes.items():
             # The two Claude runtimes start the same program; the CLI one adds nothing beside the SDK's.
@@ -332,7 +332,7 @@ def load_config(path, contract_path=DEFAULT_CONTRACT):
         registered[project["project_id"]] = {"display_name": project["display_name"],
             "path": workspace.resolve(), "execution_profiles": project["execution_profiles"]}
     runtimes = value["runtimes"]
-    object_fields(runtimes, (), ("claude", "codex", AGENT_PROVIDER))
+    object_fields(runtimes, (), ("claude", "codex", "grok", AGENT_PROVIDER))
     evidence_fields = {f.name for f in fields(RuntimeEvidence)}
     for name, runtime in runtimes.items():
         if name == AGENT_PROVIDER:

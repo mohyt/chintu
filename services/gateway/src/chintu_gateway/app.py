@@ -156,7 +156,7 @@ def check_agent(adapter, login_method, evidence, settings, contract):
                 raise ValueError("A real provider requires existing, absolute registered workspace directories")
     elif caps.provider != "scripted":
         assert_auth_environment(caps.provider)
-        if (caps.provider not in {"claude", "codex"} or not caps.available or evidence is None
+        if (caps.provider not in {"claude", "codex", "grok"} or not caps.available or evidence is None
                 or getattr(adapter, "evidence", None) != evidence
                 or login_method not in {"subscription", "api_key"}
                 or not evidence.auth_verified or not evidence.protocol_verified
@@ -750,6 +750,8 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None, others=
         value = await body(request, "ConversationCreate")
         validate_capability(value)
         capability = capability_of(value["provider"])
+        if not capability.continuation:
+            raise ApiError(501, "unsupported_capability", "This agent answers single questions, such as a squad's. It cannot hold a chat.")
         if value.get("model") is None and capability.models:
             # The conversation keeps the default of the day it started, whatever the config says later.
             value["model"] = capability.models[0]

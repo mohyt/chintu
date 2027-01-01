@@ -735,6 +735,11 @@ def build_parser():
     codex.add_argument("action", choices=("on", "off", "status"))
     codex.add_argument("--models", default="", help="models a chat may choose, separated by commas, the default first")
     _shared_options(codex, {})
+    grok = commands.add_parser("grok", help="let Grok join the squads of your cards, only to read, after checking on this "
+                                            "computer that it keeps to its limits (Linux)")
+    grok.add_argument("action", choices=("on", "off", "status"))
+    grok.add_argument("--models", default="", help="models a squad may choose, separated by commas, the default first")
+    _shared_options(grok, {})
     screen = commands.add_parser("screen", help="let chats on your paired devices see and use this computer's screen, "
                                                 "or stop it (off by default)")
     screen.add_argument("action", choices=("on", "off", "status"))
@@ -966,8 +971,8 @@ def main(argv=None):
     if command == "screen":
         return subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), "screen", args.action,
                                *(["--pictures"] if args.pictures else []), *(["--decisions"] if args.decisions else [])]).returncode
-    if command == "codex":
-        done = subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), "codex", args.action,
+    if command in ("codex", "grok"):
+        done = subprocess.run([*args.layout.gateway_command, "--config", str(args.layout.config), command, args.action,
                                "--models", args.models])
         return done.returncode
     if command == "resume":

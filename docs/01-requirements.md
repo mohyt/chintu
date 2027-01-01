@@ -110,6 +110,7 @@ A cellular handover disconnects the phone. The desktop continues accepted jobs. 
 | FR-54 | Use Chintu on an iPhone, an iPad or in a browser without an app store | V1 | The gateway serves a web app that pairs with a one-time code and offers chats, cards, decisions, notes and agents; its files hold no secret; it loads nothing from elsewhere; a revoked device is asked to pair again |
 | FR-55 | Let a chat use the computer's screen, with a tap for every risky step | V1 on Ubuntu and the Mac | Off until switched on at the computer; fixed rules allow, ask or refuse each action and unknown ones ask; a yes covers one exact action once; stopping wins over a late yes; passwords, terminals, password managers and Chintu are refused; pictures of the screen are a separate choice at the computer |
 | FR-56 | Keep talking while the computer works along | V1 on Ubuntu and the Mac | Only text leaves the phone; a finished part of a sentence starts before the sentence ends; corrected words are corrected; "stop" halts within a second; risky steps wait for a tap as always; only the device that opened it is heard; silence ends it |
+| FR-57 | Let Grok answer in squads | V1 on Linux | `chintu-desktop grok on` switches it on only after a measured check; it sees one folder, writes nothing there, has no shell or web tool; apps do not offer it for chats, and the gateway refuses one |
 
 ## Quality requirements
 

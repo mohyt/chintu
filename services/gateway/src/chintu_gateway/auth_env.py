@@ -23,6 +23,7 @@ AUTH_ENV_OVERRIDES = {
         "CLAUDE_CODE_SIMPLE", "CLAUDE_CONFIG_DIR",
     }),
 }
+AUTH_ENV_OVERRIDES["grok"] = frozenset({"XAI_API_KEY", "GROK_API_KEY", "GROK_HOME", "GROK_AUTH", "GROK_AUTH_PATH"})
 # The Agent SDK launches the same claude executable, so the same overrides are refused.
 AUTH_ENV_OVERRIDES["claude-agent"] = AUTH_ENV_OVERRIDES["claude"]
 

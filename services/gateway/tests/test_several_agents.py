@@ -7,7 +7,7 @@ from unittest.mock import patch
 import isolated  # noqa: F401 - never the owner's own vault
 from chintu_adapters import ScriptedAdapter
 from chintu_adapters.readiness import ReadinessError
-from chintu_gateway import codex_setup, create_app
+from chintu_gateway import agent_setup, create_app
 from chintu_gateway.config import load_config
 
 from test_operator_config import OperatorConfigTests as Config
@@ -53,6 +53,28 @@ class SeveralAgentsTests(unittest.TestCase):
             self.assertEqual(self.enable().others("claude-agent"), [])
         self.assertIn("codex", logs.output[0])
 
+    def test_an_agent_that_cannot_go_on_joins_squads_but_holds_no_chat(self):
+        self.evidence.update(continuation_verified=False, execution_profiles=["inspect"])
+        config = self.enable()
+        app = create_app(config.settings, adapter=ScriptedAdapter(), others=config.others("scripted"))
+        client, headers = self.client(app)
+        body = {"conversation_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "project_id": "local", "provider": "codex", "execution_profile": "inspect"}
+        self.assertEqual(client.post("/api/v1/conversations", headers=headers, json=body).status_code, 501)
+        self.submit(client, headers, "one question", profile="inspect")
+
+    def test_grok_is_switched_on_to_read_only(self):
+        said = []
+
+        async def check(executable, private, say):
+            return {"passed": True, "runtime_version": "2.0.31", "login_method": "subscription"}
+
+        self.load()
+        with patch("shutil.which", return_value=str(self.runtime)):
+            self.assertEqual(agent_setup.main("grok", "on", load_config(self.config_path), self.config_path, say=said.append, check=check), 0)
+        runtime = json.loads(self.config_path.read_text())["runtimes"]["grok"]
+        self.assertEqual((runtime["enabled"], runtime["evidence"]["execution_profiles"]), (True, ["inspect"]))
+        self.assertIn("Grok is on", said[-1])
+
     def setup_codex(self, action, report=None, fails=None):
         said = []
 
@@ -63,7 +85,7 @@ class SeveralAgentsTests(unittest.TestCase):
 
         self.load()
         with patch("shutil.which", return_value=str(self.runtime)):
-            code = codex_setup.main(action, load_config(self.config_path), self.config_path, ["gpt-a"], say=said.append, check=check)
+            code = agent_setup.main("codex", action, load_config(self.config_path), self.config_path, ["gpt-a"], say=said.append, check=check)
         return code, "\n".join(said), json.loads(self.config_path.read_text())["runtimes"]["codex"]
 
     def test_the_owner_turns_codex_on_only_after_a_passed_check(self):
