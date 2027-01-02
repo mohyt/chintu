@@ -5,13 +5,16 @@ import unittest
 from pathlib import Path
 from uuid import uuid4
 
+from unittest.mock import patch
+
 from fastapi.testclient import TestClient
 
 import isolated  # noqa: F401
+from chintu_adapters import keychain
 from chintu_adapters.agent_sdk import final_result
 from chintu_adapters.types import AdapterCapabilities, AdapterEvent
 from chintu_gateway import Settings, create_app, screen_setup
-from chintu_gateway.config import SCREEN, load_config, screen_config
+from chintu_gateway.config import SCREEN, chintu_folder, load_config, old_key_file, screen_config
 
 DIGEST = "a" * 64
 
@@ -208,18 +211,33 @@ class SwitchTest(unittest.TestCase):
         self.switch("off")
         self.assertFalse(file.exists())
 
-    def test_the_decision_key_stays_private(self):
-        said, main = [], lambda action, key="", **more: screen_setup.main(action, self.path, said.append, lambda: None, load_config, read=lambda _: key, **more)
-        self.assertEqual(main("on", "hunter2", decisions=True), 1)
-        self.assertIsNone(load_config(self.path).screen)
-        self.assertEqual(main("on", "sk-" + "a" * 20, decisions=True), 0)
-        file = load_config(self.path).screen.decisions.key_file
-        self.assertEqual((file.read_text(), file.stat().st_mode & 0o777), ("sk-" + "a" * 20, 0o600))
-        self.assertNotIn("aaaa", self.path.read_text() + "".join(said))
-        self.assertEqual(main("on"), 0)
-        self.assertIsNone(load_config(self.path).screen.decisions)
-        main("off")
-        self.assertFalse(file.exists())
+    def test_the_decision_key_goes_to_the_keychain_only(self):
+        kept, said, key = [], [], "sk-" + "a" * 20
+        main = lambda action, typed="", **more: screen_setup.main(action, self.path, said.append, lambda: None, load_config, read=lambda _: typed, **more)
+
+        def save(value):
+            if not keychain.KEY.fullmatch(value):
+                raise ValueError
+            kept[:] = [value]
+        with patch.multiple(keychain, save=save, read=lambda: kept[0] if kept else None, delete=kept.clear):
+            self.assertEqual(main("on", "hunter2", decisions=True), 1)
+            self.assertIsNone(load_config(self.path).screen)
+            self.assertEqual(main("on", key, decisions=True), 0)
+            self.assertEqual(load_config(self.path).screen.decisions.read_key(), key)
+            self.assertFalse([f for f in self.path.parent.rglob("*") if f.is_file() and b"aaaa" in f.read_bytes()])
+            self.assertNotIn("aaaa", "".join(said))
+            self.assertEqual(main("on"), 0)
+            self.assertEqual((kept, load_config(self.path).screen.decisions), ([], None))
+            old = old_key_file(chintu_folder(self.path))
+            old.parent.mkdir(parents=True, exist_ok=True)
+            old.write_text(key)
+            self.assertEqual(main("on", decisions=True), 0, "the key rc3 kept in a file moves")
+            self.assertEqual((kept, old.exists()), ([key], False))
+            main("off")
+            self.assertEqual(kept, [])
+        with patch.object(keychain, "save", side_effect=keychain.KeychainError("Install it")), patch.object(keychain, "read", return_value=None):
+            self.assertEqual(main("on", key, decisions=True), 1)
+        self.assertIn("Install it", said[-1])
 
     def switch(self, action, trouble=None):
         said = []

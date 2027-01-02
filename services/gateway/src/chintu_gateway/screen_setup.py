@@ -7,10 +7,11 @@ import os
 import sys
 from pathlib import Path
 
+from chintu_adapters import keychain
 from chintu_adapters.screen import Desktop, ScreenError
 
 from .agent_setup import _write
-from .config import chintu_folder, key_file, permission_file
+from .config import chintu_folder, old_key_file, permission_file
 
 ABOUT = """Screen control lets a chat on your paired devices see the windows on this computer and press and fill what is in them.
   - Sending, deleting, paying, changing settings and anything unclear waits for your tap, every time.
@@ -48,16 +49,12 @@ def ask_permission(path, say=print, pictures=False):
     say("Keys are allowed." if asyncio.run(ask()) else "Keys are not allowed. Run this command again to be asked again.")
 
 
-def save_key(file, read=getpass.getpass):
-    """Take the key from the terminal, never as an argument. True when there is one."""
-    if not file.is_file():
-        key = read("OpenAI API key (not shown, kept only on this computer): ").strip()
-        if not key.startswith("sk-") or len(key) > 400 or not key.isascii() or not key.isprintable():
-            return False
-        file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with open(os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
-            handle.write(key)
-    return True
+def save_key(old, read=getpass.getpass):
+    """Put the key in the system's keychain: the one already there, the one rc3 kept in a file, or a new one from the
+    terminal, never from an argument."""
+    found = old.read_text().strip() if old.is_file() else keychain.read()
+    keychain.save(found or read("OpenAI API key (not shown, kept in this computer's keychain): ").strip())
+    old.unlink(missing_ok=True)
 
 
 def main(action, path, say=print, problem=Desktop.problem, check=None, ask=None, pictures=False, decisions=False, read=getpass.getpass):
@@ -78,8 +75,10 @@ def main(action, path, say=print, problem=Desktop.problem, check=None, ask=None,
             return 1
     if action == "on" and decisions:
         say(DECISIONS)
-        if not save_key(key_file(chintu_folder(path)), read):
-            say("Nothing was changed: that is not an OpenAI API key.")
+        try:
+            save_key(old_key_file(chintu_folder(path)), read)
+        except (ValueError, OSError, keychain.KeychainError) as error:
+            say("Nothing was changed: %s" % (error if isinstance(error, keychain.KeychainError) else "that is not an OpenAI API key."))
             return 1
     before = path.read_text()
     value["screen"] = {**screen, "enabled": action == "on", "pictures": action == "on" and pictures, "decisions": action == "on" and decisions}
@@ -91,10 +90,16 @@ def main(action, path, say=print, problem=Desktop.problem, check=None, ask=None,
             _write(path, json.loads(before))
             say("Nothing was changed: %s" % error)
             return 1
+    if not decisions:
+        old_key_file(chintu_folder(path)).unlink(missing_ok=True)
+        if screen.get("decisions"):
+            try:
+                keychain.delete()
+            except keychain.KeychainError as error:
+                say("The OpenAI key is still in the keychain as '%s'. %s" % (keychain.NAME, error))
     permission = permission_file(chintu_folder(path))
     if action == "off":
         permission.unlink(missing_ok=True)
-        key_file(chintu_folder(path)).unlink(missing_ok=True)
     elif ask is not None and not trouble:
         permission.unlink(missing_ok=True)   # what is asked for may differ from last time
         ask(permission, say, pictures)

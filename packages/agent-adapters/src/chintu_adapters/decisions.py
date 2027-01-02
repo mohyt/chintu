@@ -11,8 +11,10 @@ import json
 import logging
 import ssl
 import time
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, field
+from typing import Callable
+
+from . import keychain
 
 HOST, PATH, MODEL = "api.openai.com", "/v1/decisions", "gpt-6-luna"
 SECONDS = 2.5
@@ -25,10 +27,12 @@ log = logging.getLogger("chintu.screen")
 
 @dataclass(frozen=True)
 class Decisions:
-    key_file: Path
+    read_key: Callable = field(default=lambda: keychain.read(), repr=False)
 
     def _ask(self, content):
-        key = self.key_file.read_text().strip()
+        key = self.read_key()
+        if not key:
+            raise ValueError("no key in the keychain")
         body = json.dumps({"model": MODEL, "input": [{"role": "user", "content": content}],
                            "questions": [{"type": "predicate", "name": "risky", "instructions": QUESTION}]})
         line = http.client.HTTPSConnection(HOST, timeout=SECONDS, context=ssl.create_default_context())
@@ -50,7 +54,7 @@ class Decisions:
         started = time.monotonic()
         try:
             found = await asyncio.wait_for(asyncio.to_thread(self._ask, content), SECONDS + .5)
-        except (OSError, ValueError, KeyError, TypeError, IndexError, http.client.HTTPException, asyncio.TimeoutError) as error:
+        except (OSError, ValueError, keychain.KeychainError, KeyError, TypeError, IndexError, http.client.HTTPException, asyncio.TimeoutError) as error:
             log.warning("no decision (%s)", error if type(error) is ValueError else type(error).__name__)
             return None
         log.info("decision in %.2f s", time.monotonic() - started)
