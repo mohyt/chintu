@@ -1,0 +1,77 @@
+area: Voice notes
+about: Dictation into Markdown files in the vault.
+scenarios:
+  - name: dictate-a-note
+    title: Each phrase is in the Markdown file at once
+    covers: [FR-30]
+    steps:
+      - call: POST /api/v1/notes
+        body: {title: Standup}
+        status: 201
+        save: {note: note_id, file: file}
+      - call: POST /api/v1/notes/${note}/chunks
+        body: {text: We ship on Friday}
+        check: {chunks: 1, words: 4}
+      - file: ${folder}/vaults/main/00-Inbox/Notes/${file}
+        contains: We ship on Friday
+      - call: POST /api/v1/notes/${note}/finish
+        body: {}
+        check: {title: Standup, words: 4}
+      - call: POST /api/v1/notes/${note}/chunks
+        body: {text: Too late}
+        status: 409
+        error: conflict
+
+  - name: continue-a-finished-note
+    title: A finished note is reopened and grows in the same file
+    covers: [FR-30]
+    steps:
+      - call: POST /api/v1/notes
+        body: {title: Ideas}
+        status: 201
+        save: {note: note_id, file: file}
+      - {call: "POST /api/v1/notes/${note}/chunks", body: {text: First idea}}
+      - {call: "POST /api/v1/notes/${note}/finish", body: {}}
+      - call: POST /api/v1/notes/${note}/reopen
+        body: {}
+        check: {state: open, file: "${file}"}
+      - {call: "POST /api/v1/notes/${note}/chunks", body: {text: Second idea}}
+      - file: ${folder}/vaults/main/00-Inbox/Notes/${file}
+        matches: "(?s)First idea.*Second idea"
+      - call: GET /api/v1/notes
+        check: {notes.*.note_id: ["${note}"], notes.0.state: open}
+
+  - name: delete-a-note-to-the-trash
+    title: A deleted note leaves the list and its file goes to the Trash
+    covers: [FR-30]
+    steps:
+      - call: POST /api/v1/notes
+        body: {title: Away}
+        status: 201
+        save: {note: note_id, file: file}
+      - {call: "POST /api/v1/notes/${note}/chunks", body: {text: Not needed}}
+      - call: DELETE /api/v1/notes/${note}
+        check: {deleted: true, trashed: {matches: md$}}
+      - file: ${folder}/vaults/main/00-Inbox/Notes/${file}
+        missing: true
+      - call: GET /api/v1/notes?state=all
+        check: {notes: []}
+
+  - name: choose-the-notes-folder
+    title: The notes folder is changed from the phone, inside the home folder only
+    covers: [FR-30]
+    steps:
+      - call: POST /api/v1/notes/settings
+        body: {folder: Journal}
+        check: {path: "${home}/Journal"}
+      - call: GET /api/v1/notes/settings
+        check: {path: "${home}/Journal"}
+      - call: POST /api/v1/notes
+        body: {title: Elsewhere}
+        status: 201
+        save: {note: note_id, file: file}
+      - {call: "POST /api/v1/notes/${note}/chunks", body: {text: In the journal}}
+      - file: ${home}/Journal/${file}
+        contains: In the journal
+      - {call: POST /api/v1/notes/settings, body: {folder: /etc}, status: 422, error: invalid_request}
+      - {call: POST /api/v1/notes/settings, body: {folder: ../other}, status: 422, error: invalid_request}

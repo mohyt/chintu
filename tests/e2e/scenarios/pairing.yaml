@@ -1,0 +1,190 @@
+area: Pairing and access
+about: Who can reach the gateway, with what, and how access ends.
+scenarios:
+  - name: pair-and-look-around
+    title: A new phone pairs and sees what this computer offers
+    covers: [FR-04, FR-05]
+    steps:
+      - call: GET /health
+        as: nobody
+        check: {status: ok}
+      - call: GET /api/v1/info
+        as: nobody
+        check: {service: chintu, protocol_version: 1, features: {there: false}}
+      - call: GET /api/v1/projects
+        check: {projects.0.project_id: work, projects.0.execution_profiles: [inspect, develop]}
+      - call: GET /api/v1/capabilities
+        check: {providers.0.provider: scripted, providers.0.available: true}
+      - call: POST /api/v1/echo
+        body: {text: "Grüße, 你好"}
+        check: {text: "Grüße, 你好"}
+
+  - name: pairing-code-works-once
+    title: A pairing code works once, and a wrong one never
+    covers: [FR-04]
+    paired: []
+    steps:
+      - command: [enroll]
+        save: {code: text}
+      - call: POST /api/v1/pair
+        as: nobody
+        body: {enrollment_secret: "${code}", client_name: First}
+      - call: POST /api/v1/pair
+        as: nobody
+        body: {enrollment_secret: "${code}", client_name: Second}
+        status: 401
+        error: unauthorized
+      - call: POST /api/v1/pair
+        as: nobody
+        body: {enrollment_secret: "${new:guess}", client_name: Guess}
+        status: 401
+        error: unauthorized
+
+  - name: pairing-attempts-are-limited
+    title: After ten attempts in a minute the gateway asks to wait
+    covers: [FR-04, NFR-07]
+    paired: []
+    steps:
+      - at_once:
+          call: POST /api/v1/pair
+          as: nobody
+          body: {enrollment_secret: "${new:guess}", client_name: Guess}
+          times: 10
+        statuses: {401: 10}
+      - call: POST /api/v1/pair
+        as: nobody
+        body: {enrollment_secret: "${new:guess}", client_name: Guess}
+        status: 429
+        error: rate_limited
+        answer_headers: {retry-after: {there: true}}
+
+  - name: no-token-no-access
+    title: Without a valid token or the right protocol, nothing is readable
+    covers: [FR-04, NFR-01]
+    steps:
+      - {call: GET /api/v1/tasks, as: nobody, status: 401, error: unauthorized}
+      - {call: GET /api/v1/notes, as: nobody, status: 401, error: unauthorized}
+      - call: GET /api/v1/projects
+        headers: {Authorization: Bearer made-up-token}
+        status: 401
+        error: unauthorized
+      - call: GET /api/v1/projects
+        headers: {X-Chintu-Protocol: "2"}
+        status: 426
+        error: protocol_mismatch
+
+  - name: one-phone-cannot-see-another
+    title: Tasks, chats and notes of one phone are hidden from another
+    covers: [FR-04, FR-08]
+    paired: [phone, tablet]
+    steps:
+      - ask: My own question
+        save: {task: task_id, chat: conversation_id}
+      - call: POST /api/v1/notes
+        body: {title: Private}
+        status: 201
+        save: {note: note_id}
+      - {call: "GET /api/v1/tasks/${task}", as: tablet, status: 404, error: not_found}
+      - {call: "POST /api/v1/tasks/${task}/cancel", as: tablet, body: {message_id: "${new:m}"}, status: 404, error: not_found}
+      - {call: "POST /api/v1/notes/${note}/chunks", as: tablet, body: {text: hello}, status: 404, error: not_found}
+      - call: GET /api/v1/tasks
+        as: tablet
+        check: {tasks: []}
+      - call: GET /api/v1/notes
+        as: tablet
+        check: {notes: []}
+      - call: GET /api/v1/events
+        as: tablet
+        check: {events: []}
+
+  - name: pairing-again-keeps-history
+    title: The same phone pairs again and keeps its tasks; the old token ends
+    covers: [FR-08]
+    steps:
+      - ask: Remember this
+        save: {task: task_id}
+      - call: GET /api/v1/projects
+      - pair: phone
+        again: true
+      - call: GET /api/v1/tasks/${task}
+        check: {instruction: Remember this}
+
+  - name: a-phone-signs-itself-out
+    title: A phone that forgets this computer loses its access
+    covers: [FR-04]
+    steps:
+      - {call: DELETE /api/v1/clients/me, status: 204}
+      - {call: GET /api/v1/projects, status: 401, error: unauthorized}
+
+  - name: owner-revokes-at-the-computer
+    title: The owner revokes one phone at the computer, and only that one
+    covers: [FR-04]
+    paired: [phone, tablet]
+    steps:
+      - call: GET /local/clients
+        as: owner at the computer
+        check: {clients: {length: 2}}
+      - call: POST /local/clients/${tablet.id}/revoke
+        as: owner at the computer
+        check: {revoked: true}
+      - {call: GET /api/v1/projects, as: tablet, status: 401, error: unauthorized}
+      - call: GET /api/v1/projects
+
+  - name: revoke-all-while-stopped
+    title: Every phone can be revoked while the gateway is stopped
+    covers: [FR-04]
+    paired: [phone, tablet]
+    steps:
+      - gateway: stop
+      - command: [revoke, --all]
+        save: {count: revoked}
+        output: {contains: '"revoked": 2'}
+      - gateway: start
+      - {call: GET /api/v1/projects, status: 401, error: unauthorized}
+      - {call: GET /api/v1/projects, as: tablet, status: 401, error: unauthorized}
+
+  - name: local-pages-need-the-local-secret
+    title: The computer's own pages refuse phones, strangers and another site's requests
+    covers: [FR-04, NFR-01]
+    steps:
+      - {call: GET /local/status, as: nobody, status: 403}
+      - {call: GET /local/status, as: phone, status: 403}
+      - {call: GET /pair, as: nobody, status: 403}
+      - call: GET /local/status
+        as: owner at the computer
+        headers: {Host: evil.example.com}
+        status: 403
+      - call: GET /local/status
+        as: owner at the computer
+        check: {service: chintu, tailscale.status: available, tailscale.gateway_url: "https://test-box.example.ts.net"}
+      - file: ${folder}/secrets/local.secret
+        mode: "600"
+
+  - name: pairing-page-shows-a-code
+    title: The pairing page shows a QR code to the owner only
+    covers: [FR-04, FR-54]
+    steps:
+      - call: GET /pair?key=${local.secret}
+        as: owner at the computer
+        answer_headers: {cache-control: no-store}
+        check: {".": {contains: "test-box.example.ts.net"}}
+
+  - name: computers-on-the-tailnet
+    title: The phone is offered the other computers on the tailnet
+    covers: [FR-17]
+    steps:
+      - call: GET /api/v1/systems
+        check:
+          status: available
+          systems.*.gateway_url: ["https://test-box.example.ts.net", "https://sams-mac.example.ts.net"]
+          systems.0.is_self: true
+          systems.1.online: false
+
+  - name: tailscale-is-off
+    title: With Tailscale off the phone is told so, and work at the computer goes on
+    covers: [FR-12, FR-17]
+    computer: {tailscale: "off"}
+    steps:
+      - call: GET /api/v1/systems
+        check: {status: unavailable, systems: [], reason: {matches: Tailscale}}
+      - ask: Still working

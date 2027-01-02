@@ -1,0 +1,56 @@
+area: Ataria
+about: The daily board, from a real engine with a fictional owner's vault.
+scenarios:
+  - name: read-and-tick-the-day
+    title: The phone reads today's board and ticks an item
+    covers: [FR-24]
+    needs: [ataria]
+    steps:
+      - call: GET /api/v1/ataria
+        check: {enabled: true, reachable: true, latest_date: "${today}"}
+      - call: GET /api/v1/ataria/today
+        check: {date: "${today}", items.0.title: Ship the release, items.0.done: false}
+        save: {item: items.0.uid}
+      - call: POST /api/v1/ataria/done
+        body: {done: ["${item}"], undone: []}
+        check: {done: ["${item}"]}
+      - call: GET /api/v1/ataria/today
+        check: {items.0.done: true}
+      - call: POST /api/v1/ataria/done
+        body: {done: [], undone: ["${item}"]}
+      - call: GET /api/v1/ataria/today
+        check: {items.0.done: false}
+
+  - name: open-the-dashboard-once
+    title: A dashboard link opens once; without it the dashboard is closed
+    covers: [FR-25]
+    needs: [ataria]
+    steps:
+      - call: POST /api/v1/ataria/link
+        check: {path: {matches: ^/}, expires_in: {at_least: 1}}
+        save: {path: path}
+      - {call: "GET ${path}", as: nobody, status: [200, 302, 303, 307]}
+      - {call: "GET ${path}", as: nobody, status: [401, 403, 404, 410]}
+
+  - name: the-engine-is-down
+    title: When the engine stops, the phone is told and chats go on
+    covers: [FR-12, FR-24]
+    needs: [ataria]
+    steps:
+      - engine: stop
+      - call: GET /api/v1/ataria
+        check: {enabled: true, reachable: false}
+      - {call: GET /api/v1/ataria/today, status: [502, 503]}
+      - ask: Chats still work
+      - engine: start
+      - call: GET /api/v1/ataria
+        until: {reachable: true}
+
+  - name: ataria-is-not-set-up
+    title: A computer without Ataria says so
+    covers: [FR-24]
+    steps:
+      - call: GET /api/v1/ataria
+        check: {enabled: false}
+      - {call: GET /api/v1/ataria/today, status: 503, error: ataria_unavailable}
+      - {call: POST /api/v1/ataria/link, status: 503, error: ataria_unavailable}

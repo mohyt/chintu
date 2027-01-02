@@ -1,0 +1,74 @@
+area: Restarts and crashes
+about: What is kept, and what is never run again by itself.
+scenarios:
+  - name: history-survives-a-restart
+    title: After a restart the phone is still paired and finds its work
+    covers: [FR-08, NFR-03, NFR-06]
+    steps:
+      - ask: Before the restart
+        save: {task: task_id, chat: conversation_id}
+      - gateway: restart
+      - call: GET /api/v1/tasks/${task}
+        check: {state: succeeded, instruction: Before the restart}
+      - ask: After the restart
+      - call: GET /api/v1/tasks
+        check: {tasks: {length: 2}}
+
+  - name: a-crash-does-not-rerun-work
+    title: Work that ran during a crash is called interrupted and is not started again
+    covers: [NFR-02, NFR-03, FR-12]
+    steps:
+      - ask: "[wait]"
+        until: running
+        save: {task: task_id, attempt: attempt_id}
+      - gateway: crash and start
+      - call: GET /api/v1/tasks/${task}
+        until: {state: interrupted}
+        check: {attempt_id: "${attempt}"}
+      - call: GET /api/v1/events?task_id=${task}
+        check: {events.-1.kind: interrupted}
+      - ask: New work still runs
+
+  - name: queued-work-survives-a-crash
+    title: Accepted work that had not started is not lost and not reported as done
+    covers: [NFR-03]
+    steps:
+      - ask: "[wait]"
+        until: running
+      - ask: Waiting its turn
+        until: queued
+        save: {second: task_id}
+      - gateway: crash and start
+      - call: GET /api/v1/tasks/${second}
+        until: {state: {one_of: [succeeded, interrupted]}}
+        check: {instruction: Waiting its turn}
+
+  - name: notes-survive-a-crash
+    title: Every spoken phrase is in the file before a crash can take it
+    covers: [FR-30, NFR-03]
+    steps:
+      - call: POST /api/v1/notes
+        body: {title: Crash}
+        status: 201
+        save: {note: note_id, file: file}
+      - call: POST /api/v1/notes/${note}/chunks
+        body: {text: The first thought}
+      - gateway: crash and start
+      - call: POST /api/v1/notes/${note}/chunks
+        body: {text: The second thought}
+        check: {chunks: 2}
+      - call: POST /api/v1/notes/${note}/finish
+        body: {}
+        check: {text: {matches: "(?s)first thought.*second thought"}}
+
+  - name: a-broken-configuration-is-refused
+    title: A mistake in chintu.json is named before anything starts
+    covers: [FR-12]
+    steps:
+      - command: [check-config]
+        output: {contains: '"config_valid": true'}
+      - write: ${folder}/config/chintu.json
+        text: '{"version": 1, "database": "data/x.sqlite3", "projects": [], "runtimes": {}, "colour": "blue"}'
+      - command: [check-config]
+        exit: 2
+        output: {matches: colour|field}

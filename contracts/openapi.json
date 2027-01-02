@@ -5772,6 +5772,16 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "The card an identical earlier submission made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Card"
+                }
+              }
+            }
+          },
           "201": {
             "description": "The card",
             "content": {
@@ -6118,6 +6128,16 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "The template an identical earlier submission made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Template"
+                }
+              }
+            }
+          },
           "201": {
             "description": "The template",
             "content": {

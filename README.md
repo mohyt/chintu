@@ -88,7 +88,7 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 | [`services/gateway/`](services/gateway/README.md) | FastAPI gateway on loopback with SQLite task store, pairing, local-proof endpoints and voice notes |
 | [`packages/agent-adapters/`](packages/agent-adapters/README.md) | Claude Agent SDK adapter, execution-profile confinement and the scripted fixture |
 | [`contracts/`](contracts/) | OpenAPI 3.1 contract, adapter protocol and wire examples |
-| `tests/` | Integration tests across gateway and adapters |
+| [`tests/`](docs/21-end-to-end-tests.md) | Integration tests across gateway and adapters, and the end-to-end scenarios in YAML |
 | `packaging/`, `scripts/package/` | APK, macOS app bundle and Debian package builds |
 | [`deploy/`](deploy/README.md), `config/` | launchd and systemd units, example operator configuration |
 | [`docs/`](docs/) | Numbered design documents, validation records and release notes |
@@ -97,7 +97,7 @@ Build and test (Python 3.12, `uv`, and a JDK 17 or 21 for the Android core check
 
 ```sh
 make bootstrap                                          # uv venv + hash-pinned requirements-dev.lock
-make PYTHON=.venv/bin/python test demo                  # contract, gateway, adapters, integration, Android core logic
+make PYTHON=.venv/bin/python test demo                  # contract, gateway, adapters, integration, end-to-end scenarios, Android core logic
 .venv/bin/python -m unittest discover -s apps/desktop/tests
 python3 apps/android/tools/android.py build :app:assembleDebug :app:lintDebug
 ```

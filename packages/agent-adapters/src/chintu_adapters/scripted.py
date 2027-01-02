@@ -7,8 +7,18 @@ from typing import AsyncIterator
 from .types import AdapterCapabilities, AdapterEvent, TaskCommand, bounded_text, result, tool_catalog
 
 
+MARKERS = ("[wait]", "[fail]", "[interrupt]")
 # The same choices the Agent SDK runtime offers by default, so the phone's model picker can be exercised.
 SCRIPTED_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
+
+
+def marker(instruction: str) -> str:
+    """The behaviour asked for: an instruction that is only a marker, or a board card whose title ends with one."""
+    whole = instruction.strip()
+    if whole in MARKERS:
+        return whole
+    title = next((line for line in whole.splitlines() if line.startswith("Card: ")), "")
+    return next((name for name in MARKERS if title.endswith(" " + name)), "")
 
 
 class ScriptedAdapter:
@@ -38,15 +48,16 @@ class ScriptedAdapter:
         try:
             yield AdapterEvent("started", {}, session)
             yield AdapterEvent("progress", {"text": "Running scripted fixture; no tools or filesystem access."}, session)
-            if command.instruction.strip() == "[wait]":
+            asked = marker(command.instruction)
+            if asked == "[wait]":
                 await signal.wait()
             else:
                 await asyncio.sleep(0)
             if signal.is_set():
                 yield AdapterEvent("cancelled", result("Scripted task cancelled; no effects occurred."), session)
-            elif command.instruction.strip() == "[fail]":
+            elif asked == "[fail]":
                 yield AdapterEvent("failed", result("Scripted fixture failure.", error="fixture_failure"), session)
-            elif command.instruction.strip() == "[interrupt]":
+            elif asked == "[interrupt]":
                 yield AdapterEvent("interrupted", result("Scripted fixture interrupted.", error="fixture_interruption"), session)
             else:
                 summary = "Scripted reply: " + command.instruction

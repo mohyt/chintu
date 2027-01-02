@@ -1,0 +1,46 @@
+area: Mac and Ubuntu
+about: Installing, the icon, and what happens when the computer sleeps.
+scenarios:
+  - name: desktop-upgrade
+    title: Install over the version before
+    covers: [FR-04]
+    do:
+      - Run the installer. Open Chintu from the menu bar or top bar.
+    expect:
+      - Phones, chats, notes and settings are still there, and the phone connects again by itself.
+  - name: desktop-restart
+    title: Restart the computer
+    covers: [FR-08]
+    do:
+      - Restart, sign in and wait a minute.
+    expect:
+      - The icon is there, and the phone says the computer is online.
+  - name: desktop-sleep
+    title: The computer sleeps
+    covers: [FR-12]
+    do:
+      - Put the computer to sleep and ask something from the phone. Wake it.
+    expect:
+      - The phone says it cannot reach the computer, and never that the work has started.
+  - name: desktop-revoke
+    title: Revoke a phone from the icon
+    covers: [FR-04]
+    do:
+      - Choose Paired phones, then Revoke.
+    expect:
+      - The phone is refused at its next request and offers to pair again.
+  - name: desktop-terminal-handover
+    title: Take a phone chat into the terminal and back
+    covers: [FR-39, FR-46]
+    do:
+      - Run chintu-desktop resume, choose the chat, write something and type /exit. Go on from the phone.
+    expect:
+      - The phone waits while the terminal is open, and then knows what was said there.
+  - name: desktop-draft-pull-request
+    title: A coding card opens a draft pull request
+    covers: [FR-44, FR-52]
+    needs: [chintu-desktop github on, a repository you can experiment in]
+    do:
+      - Add a code card with a small change, tick it, read the result and accept it.
+    expect:
+      - Before you accept, nothing is on GitHub. After it, there is one draft pull request with only that change.

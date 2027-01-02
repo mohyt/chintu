@@ -1,0 +1,32 @@
+area: The web app
+about: What the gateway serves to iPhones, iPads and browsers. How it looks and feels is checked on the devices.
+scenarios:
+  - name: the-page-is-served-safely
+    title: The app's files come with a strict policy and without a sign-in
+    covers: [FR-54, NFR-01]
+    steps:
+      - call: GET /app
+        as: nobody
+        status: 307
+        answer_headers: {location: /app/}
+      - call: GET /app/
+        as: nobody
+        answer_headers:
+          content-type: {matches: text/html}
+          content-security-policy: {contains: "default-src 'none'"}
+          x-frame-options: DENY
+        check: {".": {contains: app.js}}
+      - {call: GET /app/app.js, as: nobody, answer_headers: {content-type: {matches: javascript}}}
+      - {call: GET /app/core.js, as: nobody}
+      - {call: GET /app/app.css, as: nobody}
+      - {call: GET /app/manifest.webmanifest, as: nobody, answer_headers: {content-type: {matches: manifest}}}
+
+  - name: nothing-else-is-served
+    title: No other file can be reached through the app's address
+    covers: [FR-54, NFR-01]
+    steps:
+      - {call: GET /app/secrets/local.secret, as: nobody, status: 404}
+      - {call: GET /app/../config/chintu.json, as: nobody, status: 404}
+      - {call: GET /app/%2e%2e/web.py, as: nobody, status: 404}
+      - {call: GET /docs, as: nobody, status: 404}
+      - {call: GET /openapi.json, as: nobody, status: 404}

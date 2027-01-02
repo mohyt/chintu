@@ -1,0 +1,121 @@
+area: Chats
+about: Conversations that keep their agent session, folder, permission, model and tags.
+computer:
+  files:
+    chintu/work/Reports/2026/summary.md: "# Summary\n"
+    chintu/work/.hidden/secret.md: "no\n"
+scenarios:
+  - name: a-chat-keeps-one-session
+    title: Turns of one chat share the session, folder and model
+    covers: [FR-20, FR-21, FR-22, FR-26]
+    steps:
+      - call: POST /api/v1/conversations
+        body: &chat
+          conversation_id: ${new:chat}
+          project_id: work
+          provider: scripted
+          execution_profile: inspect
+          working_directory: Reports/2026
+          title: Year report
+          model: claude-sonnet-5-5
+          tags: [finance]
+        status: 201
+        check: {conversation.working_directory: Reports/2026, conversation.turns: 0}
+      - call: POST /api/v1/conversations
+        body: *chat
+        check: {replayed: true}
+      - ask: First turn
+        chat: ${new:chat}
+        save: {session: provider_session_id}
+      - ask: Second turn
+        chat: ${new:chat}
+        check: {provider_session_id: "${session}", model: claude-sonnet-5-5}
+      - call: GET /api/v1/conversations/${new:chat}
+        check: {turns: 2, state: idle, provider_session_id: "${session}", session_available: true}
+      - call: GET /api/v1/conversations/${new:chat}/tasks
+        check: {tasks.*.instruction: [First turn, Second turn]}
+
+  - name: chats-are-listed-renamed-tagged-and-archived
+    title: Rename, tag, filter and archive a chat
+    covers: [FR-21, FR-26]
+    steps:
+      - {ask: One, chat: "${new:one}"}
+      - {ask: Two, chat: "${new:two}"}
+      - call: GET /api/v1/conversations
+        check: {conversations.*.conversation_id: ["${new:two}", "${new:one}"]}
+      - call: PATCH /api/v1/conversations/${new:one}
+        body: {title: Release plan, tags: [release]}
+        check: {title: Release plan, tags: [release]}
+      - call: GET /api/v1/conversations?tag=release
+        check: {conversations.*.conversation_id: ["${new:one}"]}
+      - call: GET /api/v1/tags
+        check: {tags: [{name: release, conversations: 1}]}
+      - {call: "PATCH /api/v1/conversations/${new:one}", body: {title: "  "}, status: 422, error: invalid_request}
+      - {call: "DELETE /api/v1/conversations/${new:one}", status: 204}
+      - call: GET /api/v1/conversations
+        check: {conversations.*.conversation_id: ["${new:two}"]}
+
+  - name: a-working-chat-cannot-be-archived
+    title: A chat with work in progress stays in the list
+    covers: [FR-21]
+    steps:
+      - ask: "[wait]"
+        chat: ${new:chat}
+        until: running
+      - call: GET /api/v1/conversations/${new:chat}
+        check: {state: working}
+      - {call: "DELETE /api/v1/conversations/${new:chat}", status: 409, error: invalid_state}
+
+  - name: folders-stay-inside-the-workspace
+    title: The folder picker shows visible folders, and nothing outside the workspace
+    covers: [FR-22, NFR-10]
+    steps:
+      - call: GET /api/v1/directories?project_id=work
+        check: {entries.*.name: [Reports], parent: null}
+      - call: GET /api/v1/directories?project_id=work&path=Reports
+        check: {entries.*.path: [Reports/2026]}
+      - {call: "GET /api/v1/directories?project_id=work&path=../config", status: 422}
+      - {call: "GET /api/v1/directories?project_id=work&path=/etc", status: 422}
+      - call: POST /api/v1/conversations
+        body: {conversation_id: "${new:out}", project_id: work, provider: scripted, execution_profile: inspect, working_directory: ../secrets}
+        status: 422
+
+  - name: a-chat-keeps-its-permission
+    title: A chat started read-only cannot be raised by a later turn
+    covers: [FR-20, NFR-10]
+    steps:
+      - ask: Just reading
+        chat: ${new:chat}
+      - call: POST /api/v1/tasks
+        body: {submission_key: "${new:k}", project_id: work, provider: scripted, instruction: Now write, execution_profile: develop, conversation_id: "${new:chat}"}
+        status: 409
+        error: invalid_state
+
+  - name: an-interrupted-chat-asks-first
+    title: A chat whose last turn was interrupted goes on only with a chosen restart
+    covers: [FR-27]
+    steps:
+      - ask: A good start
+        chat: ${new:chat}
+      - ask: "[interrupt]"
+        chat: ${new:chat}
+        ends: interrupted
+      - call: POST /api/v1/tasks
+        body: &next {submission_key: "${new:k}", project_id: work, provider: scripted, instruction: Go on, execution_profile: inspect, conversation_id: "${new:chat}"}
+        status: 409
+        error: session_unavailable
+      - call: POST /api/v1/tasks
+        body: {<<: *next, submission_key: "${new:k2}", restart: recap}
+        status: 202
+        save: {task: task.task_id}
+      - call: GET /api/v1/tasks/${task}
+        until: {state: succeeded}
+
+  - name: saved-sessions-and-tools
+    title: The phone can list saved sessions and the agent's tools
+    covers: [FR-23, FR-28]
+    steps:
+      - call: GET /api/v1/sessions?project_id=work
+        check: {project_id: work, sessions: []}
+      - call: GET /api/v1/tools?project_id=work&execution_profile=inspect
+        check: {provider: scripted, tools: [], reason: {matches: no tools}}

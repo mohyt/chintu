@@ -1,0 +1,204 @@
+area: Tasks
+about: An instruction from the phone, from sending it to its end.
+scenarios:
+  - name: ask-and-get-an-answer
+    title: An instruction runs and comes back with text to speak
+    covers: [FR-06, FR-07, NFR-03]
+    steps:
+      - ask: What is in this folder?
+        save: {task: task_id}
+        check: {result.speech_text: {contains: "What is in this folder?"}, result.error: null}
+      - call: GET /api/v1/events?task_id=${task}
+        check: {events.0.kind: task_accepted, events.-1.kind: completed, has_more: false}
+      - call: GET /api/v1/tasks
+        check: {tasks: {length: 1}, tasks.0.task_id: "${task}"}
+
+  - name: a-lost-answer-is-not-a-second-task
+    title: The same submission sent many times is one task
+    covers: [NFR-02, FR-08]
+    steps:
+      - at_once:
+          call: POST /api/v1/tasks
+          body: &same
+            submission_key: ${new:key}
+            project_id: work
+            provider: scripted
+            instruction: Only once
+            execution_profile: inspect
+          times: 8
+        statuses: {202: 1, 200: 7}
+      - call: GET /api/v1/tasks
+        check: {tasks: {length: 1}}
+      - call: POST /api/v1/tasks
+        body: {<<: *same, instruction: Something else}
+        status: 409
+        error: idempotency_conflict
+
+  - name: stop-a-running-task
+    title: Stop ends a running task, and asking twice is harmless
+    covers: [FR-09, FR-11]
+    steps:
+      - ask: "[wait]"
+        until: running
+        save: {task: task_id}
+      - &stop
+        call: POST /api/v1/tasks/${task}/cancel
+        body: {message_id: "${new:stop}"}
+      - *stop
+      - call: GET /api/v1/tasks/${task}
+        until: {state: cancelled}
+
+  - name: stop-a-waiting-task
+    title: A task that waits behind another can be stopped before it starts
+    covers: [FR-09]
+    steps:
+      - ask: "[wait]"
+        until: running
+        save: {first: task_id}
+      - ask: Never started
+        until: queued
+        save: {second: task_id}
+      - call: POST /api/v1/tasks/${second}/cancel
+        body: {message_id: "${new:a}"}
+      - call: GET /api/v1/tasks/${second}
+        until: {state: cancelled}
+      - call: GET /api/v1/events?task_id=${second}
+        check: {events.*.kind: {lacks: started}}
+      - call: GET /api/v1/tasks/${first}
+        check: {state: running}
+
+  - name: a-late-stop-changes-nothing
+    title: Stopping a finished task leaves its result
+    covers: [FR-09, FR-12]
+    steps:
+      - ask: Quick one
+        save: {task: task_id}
+      - call: POST /api/v1/tasks/${task}/cancel
+        body: {message_id: "${new:late}"}
+        check: {task.state: succeeded}
+      - call: GET /api/v1/tasks/${task}
+        check: {state: succeeded}
+
+  - name: a-failure-is-called-a-failure
+    title: Failed and interrupted work is never reported as done
+    covers: [FR-07, FR-12]
+    steps:
+      - ask: "[fail]"
+        ends: failed
+        check: {result.error.code: fixture_failure}
+      - ask: "[interrupt]"
+        ends: interrupted
+        check: {result.error: {not: null}}
+
+  - name: continue-a-finished-task
+    title: A follow-up continues the same session; a stale one is refused
+    covers: [FR-08, FR-09, FR-15]
+    steps:
+      - ask: First question
+        save: {task: task_id, session: provider_session_id, version: task_version}
+      - call: POST /api/v1/tasks/${task}/messages
+        body: {message_id: "${new:more}", expected_task_version: "${version}", instruction: "And then?"}
+      - call: GET /api/v1/tasks/${task}
+        until: {state: succeeded, result.summary: {contains: "And then?"}}
+        check: {provider_session_id: "${session}"}
+      - call: POST /api/v1/tasks/${task}/messages
+        body: {message_id: "${new:stale}", expected_task_version: "${version}", instruction: Too old}
+        status: 409
+        error: stale_task_version
+
+  - name: live-events
+    title: The phone sees events the moment they happen, and nothing is missing on replay
+    covers: [FR-07, FR-08, NFR-06]
+    steps:
+      - ask: Tell me live
+        save: {task: task_id}
+      - stream: /api/v1/events/stream?after=0
+        until_event: completed
+        check: {events.0.kind: task_accepted, events.*.task_id: {contains: "${task}"}}
+        save: {streamed: events.*.event_id}
+      - call: GET /api/v1/events?after=0
+        check: {events.*.event_id: "${streamed}"}
+
+  - name: event-pages
+    title: Old events come in pages, each event once
+    covers: [FR-08, NFR-07]
+    steps:
+      - ask: Fill the pages
+      - call: GET /api/v1/events?after=0&limit=2
+        check: {events: {length: 2}, has_more: true}
+        save: {next: next_cursor, last: events.1.event_id}
+      - call: GET /api/v1/events?after=${next}&limit=100
+        check: {has_more: false, events.*.event_id: {lacks: "${last}"}}
+      - {call: "GET /api/v1/events?after=999999", status: 400, error: invalid_cursor}
+
+  - name: the-queue-is-bounded
+    title: A full queue says so, and takes work again when there is room
+    covers: [NFR-07]
+    computer: {config: {queue_limit: 1}}
+    steps:
+      - ask: "[wait]"
+        until: running
+        save: {first: task_id}
+      - ask: Second
+        until: queued
+      - call: POST /api/v1/tasks
+        body: &third {submission_key: "${new:third}", project_id: work, provider: scripted, instruction: Third, execution_profile: inspect}
+        status: 429
+        error: queue_full
+      - call: POST /api/v1/tasks/${first}/cancel
+        body: {message_id: "${new:stop}"}
+      - call: GET /api/v1/tasks/${first}
+        until: {state: cancelled}
+      - call: POST /api/v1/tasks
+        body: *third
+        status: 202
+
+  - name: bad-requests-start-nothing
+    title: Wrong or oversized requests are refused and start nothing
+    covers: [FR-05, NFR-07, NFR-09, NFR-10]
+    steps:
+      - call: POST /api/v1/tasks
+        body: &good {submission_key: "${new:k}", project_id: work, provider: scripted, instruction: x, execution_profile: inspect}
+        headers: {Content-Type: text/plain}
+        status: 422
+      - {call: POST /api/v1/tasks, raw: "{not json", headers: {Content-Type: application/json}, status: 422, error: invalid_request}
+      - {call: POST /api/v1/tasks, body: {<<: *good, project_id: elsewhere}, status: 404, error: not_found}
+      - {call: POST /api/v1/tasks, body: {<<: *good, execution_profile: desktop}, status: 501, error: unsupported_capability}
+      - {call: POST /api/v1/tasks, body: {<<: *good, provider: codex}, status: 501, error: unsupported_capability}
+      - {call: POST /api/v1/tasks, body: {<<: *good, model: made-up}, status: 422, error: invalid_request}
+      - {call: POST /api/v1/tasks, body: {<<: *good, live: true}, status: 422, error: invalid_request}
+      - {call: POST /api/v1/tasks, body: {<<: *good, path: /etc}, status: 422, error: invalid_request}
+      - call: GET /api/v1/tasks
+        check: {tasks: []}
+
+  - name: no-agent-enabled
+    title: A computer without an agent says so instead of accepting work
+    covers: [FR-12, NFR-09]
+    computer: {agent: none}
+    steps:
+      - call: GET /api/v1/capabilities
+        check: {providers.*.available: {lacks: true}}
+      - call: POST /api/v1/tasks
+        body: {submission_key: "${new:k}", project_id: work, provider: scripted, instruction: x, execution_profile: inspect}
+        status: 501
+        error: unsupported_capability
+
+  - name: answers-nobody-asked-for
+    title: Answers, approvals, spoken words and files that belong to nothing are refused
+    covers: [FR-10, FR-56, NFR-09]
+    steps:
+      - ask: Plain work
+        save: {task: task_id, attempt: attempt_id, version: task_version}
+      - call: POST /api/v1/tasks/${task}/inputs/${new:request}/answer
+        body: {message_id: "${new:a}", expected_task_version: "${version}", attempt_id: "${attempt}", answer: "yes"}
+        status: 501
+        error: unsupported_capability
+      - call: POST /api/v1/tasks/${task}/approvals/${new:request}/decision
+        body: {message_id: "${new:b}", expected_task_version: "${version}", attempt_id: "${attempt}", action_digest: "0000000000000000000000000000000000000000000000000000000000000000", decision: allow, unlocked: true}
+        status: [404, 409, 410]
+      - call: POST /api/v1/tasks/${task}/words
+        body: {utterance: 1, seq: 1, text: scroll down, final: true}
+        status: 409
+        error: invalid_state
+      - {call: "GET /api/v1/artifacts/${new:file}", status: 501, error: unsupported_capability}
+      - {call: "POST /api/v1/tasks/${task}/release", status: 404, error: not_found}
