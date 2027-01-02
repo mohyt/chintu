@@ -206,6 +206,8 @@ def gateway(world, step):
         world.stop(kill=True)
     if action in ("start", "restart", "crash and start"):
         world.start()
+    if action == "start a second":
+        world.start_second()
 
 
 def engine(world, step):
@@ -226,7 +228,7 @@ STEPS = {
     "gateway": (gateway, set()),
     "engine": (engine, set()),
 }
-ACTIONS = {"gateway": ("stop", "start", "restart", "crash", "crash and start"), "engine": ("stop", "start")}
+ACTIONS = {"gateway": ("stop", "start", "restart", "crash", "crash and start", "start a second"), "engine": ("stop", "start")}
 
 
 def kind_of(step):

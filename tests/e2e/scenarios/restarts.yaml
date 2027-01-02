@@ -61,6 +61,19 @@ scenarios:
         body: {}
         check: {text: {matches: "(?s)first thought.*second thought"}}
 
+  - name: a-second-gateway-changes-nothing
+    title: A second gateway started on the same folder gives up and leaves the first one trusted
+    covers: [FR-04, FR-12, NFR-03]
+    steps:
+      - call: GET /local/status
+        as: owner at the computer
+      - gateway: start a second
+      - call: GET /local/status
+        why: the tray reads the secret from the file, so the file must still be the first gateway's
+        as: owner at the computer
+        check: {service: chintu}
+      - ask: The first still works
+
   - name: a-broken-configuration-is-refused
     title: A mistake in chintu.json is named before anything starts
     covers: [FR-12]

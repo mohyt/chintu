@@ -72,17 +72,15 @@ def local_secret_path(settings: Settings) -> Path:
     return settings.secret_file or Path(settings.database).resolve().parent / "local.secret"
 
 
-def write_local_secret(settings: Settings) -> str:
+def write_local_secret(settings: Settings, secret: str) -> None:
     path = local_secret_path(settings)
     path.parent.mkdir(parents=True, exist_ok=True)
-    secret = secrets.token_urlsafe(32)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         os.write(fd, secret.encode())
     finally:
         os.close(fd)
     os.chmod(path, 0o600)
-    return secret
 
 
 class RateLimiter:
@@ -197,7 +195,7 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None, others=
         owner_home, provider, folder, session_id)
     store.session_in_use = lambda session_id, pid, started: saved_sessions.codex_locked(owner_home, session_id) or \
         handover.in_use(session_id, pid, started, handover.process_table())
-    local_secret = write_local_secret(settings)
+    local_secret = secrets.token_urlsafe(32)   # written at startup, once this process owns the database
     hub, streams = EventHub(), StreamRegistry()
     store.listeners.append(hub.notify)
     pair_limiter = RateLimiter()
@@ -271,9 +269,11 @@ def create_app(settings: Settings, adapter=None, systems_discovery=None, others=
         runner = None
         if settings.enable_worker:
             await manager.start()
-            if board is not None:
-                runner = boards.started(board, board_hub)
         try:
+            # Only now: a second gateway has given up above, and must not replace the running one's secret.
+            write_local_secret(settings, local_secret)
+            if settings.enable_worker and board is not None:
+                runner = boards.started(board, board_hub)
             yield
         finally:
             if runner is not None:

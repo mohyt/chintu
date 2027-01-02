@@ -51,8 +51,8 @@ Tasks, events and notes are private to the pairing client: another paired phone 
 
 ### Local-only endpoints and the local proof
 
-On every start the gateway writes a random 32-byte secret to `local.secret` (mode
-0600): in `secrets/` when its config is `config/chintu.json` in a Chintu folder, else beside the
+On every start, once it holds the database lock, the gateway writes a random 32-byte secret to
+`local.secret` (mode 0600): in `secrets/` when its config is `config/chintu.json` in a Chintu folder, else beside the
 database (`var/local.secret` under the daemon configuration). The owner-only
 endpoints require all of the following, and answer one generic `403` otherwise, without
 saying which check failed:

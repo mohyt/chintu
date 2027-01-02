@@ -47,7 +47,7 @@ scenarios:
 | `at_once` | The same request several times at the same moment | `statuses`, such as `{202: 1, 200: 7}` |
 | `stream` | Reads the live events | `until_event` |
 | `pair` | Pairs another device, or the same one `again` | |
-| `gateway` | `stop`, `start`, `restart`, `crash`, `crash and start` | |
+| `gateway` | `stop`, `start`, `restart`, `crash`, `crash and start`, `start a second` (which must give up) | |
 | `engine` | `stop` or `start` Ataria's engine | |
 | `command` | The gateway's own command line | `exit`, `output` |
 | `file`, `write` | Looks at a file, or writes one in the throwaway home | `contains`, `lacks`, `matches`, `missing`, `mode` |

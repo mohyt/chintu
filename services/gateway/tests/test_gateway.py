@@ -258,6 +258,14 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue()), {"revoked": 1})
         self.assertEqual(self.client.get("/api/v1/projects", headers=self.headers).status_code, 401)
 
+    def test_a_second_gateway_leaves_the_local_secret_alone(self):
+        path = local_secret_path(Settings(self.database))
+        second = create_app(Settings(self.database), adapter=ScriptedAdapter())
+        with self.assertRaisesRegex(RuntimeError, "Another gateway worker owns this database"):
+            with TestClient(second):
+                pass
+        self.assertEqual(path.read_text(), self.app.state.local_secret)
+
     def test_pair_url_cli_reads_the_local_secret(self):
         path = local_secret_path(Settings(self.database))
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
