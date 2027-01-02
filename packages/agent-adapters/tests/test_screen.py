@@ -384,7 +384,7 @@ class DecisionTest(Owner):
         for change in ({"type": "refusal"}, {"probability": 2}, {"probability": True}, {"probability": "0"}, {"name": "x"}):
             with self.assertRaises((ValueError, KeyError)):
                 decisions.risk({"answers": [{**good["answers"][0], **change}]})
-        self.assertIsNone(await decisions.Decisions(Path("/nonexistent")).risky({}))
+        self.assertIsNone(await decisions.Decisions(lambda: None).risky({}))
 
 
 class InstantTest(Owner):

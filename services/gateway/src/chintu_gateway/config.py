@@ -238,8 +238,8 @@ def permission_file(folder):
     return folder / "state" / "screen-permission"
 
 
-def key_file(folder):
-    """The owner's OpenAI key for the decision model; only that uses it."""
+def old_key_file(folder):
+    """Where 0.7.0-rc3 kept the OpenAI key; it now lives in the system's keychain."""
     return folder / "secrets" / "openai.key"
 
 
@@ -266,7 +266,7 @@ def screen_config(value, folder=None):
                 raise ValueError("screen %s must be between 1 and %d" % (key, most))
             limits[key] = value[key]
     return ScreenConfig(ScreenRules(*lists), pictures=value.get("pictures", False),
-                        decisions=Decisions(key_file(folder)) if folder and value.get("decisions") else None, permission=folder and permission_file(folder), **limits) if value["enabled"] else None
+                        decisions=Decisions() if value.get("decisions") else None, permission=folder and permission_file(folder), **limits) if value["enabled"] else None
 
 
 def screen_workspace(registered, agent, folder):

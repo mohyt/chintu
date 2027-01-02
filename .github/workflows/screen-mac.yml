@@ -2,7 +2,7 @@ name: Screen control on a Mac
 # The same steps as on Ubuntu's private desktop, on a real Mac screen with a throwaway window. A Mac may take long to get.
 on:
   pull_request:
-    paths: ['packages/agent-adapters/src/chintu_adapters/screen*', 'scripts/screen-trial/**', '.github/workflows/screen-mac.yml']
+    paths: ['packages/agent-adapters/src/chintu_adapters/screen*', 'scripts/screen-trial/**', 'packages/agent-adapters/src/chintu_adapters/keychain.py', '.github/workflows/screen-mac.yml']
 permissions:
   contents: read
 concurrency:
@@ -22,6 +22,18 @@ jobs:
           pip -q install $(grep -o '^pyobjc[^ ;]*' packaging/requirements-runtime.txt)
           pip -q install --no-deps -e packages/agent-adapters
           PICTURE=window.jpg python scripts/screen-trial/check.py
+      - name: Keep, read and delete a made-up key in the keychain
+        run: |
+          python - <<'EOF'
+          from chintu_adapters import keychain
+          key = "sk-" + "test" * 6
+          assert keychain.read() is None
+          keychain.save(key)
+          assert keychain.read() == key
+          keychain.delete()
+          assert keychain.read() is None
+          print("the keychain works")
+          EOF
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
