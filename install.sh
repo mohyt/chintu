@@ -383,6 +383,16 @@ ASK
   say "Pair your phone with: chintu-desktop pair"
 }
 
+# The tray starts a gateway of its own when none answers yet, so the service's gateway goes first.
+wait_for_gateway() {
+  local _
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    if chintu-desktop status 2> /dev/null | grep '"daemon_running": true' > /dev/null; then return 0; fi
+    sleep 1
+  done
+  warn "the gateway does not answer yet; chintu-desktop services shows its state"
+}
+
 # Starts the tray in the desktop session, also when this script runs over SSH.
 start_tray() {
   [ "${CHINTU_NO_START:-0}" != 1 ] || { say "Not starting Chintu (--no-start)"; return 0; }
@@ -398,7 +408,10 @@ start_tray() {
     Linux)
       [ "$(id -u)" -ne 0 ] || return 0
       if background_service is-enabled; then
-        systemctl --user restart chintu.service && say "Chintu runs in the background (chintu-desktop services shows it)"
+        if systemctl --user restart chintu.service; then
+          say "Chintu runs in the background (chintu-desktop services shows it)"
+          wait_for_gateway
+        fi
       fi
       local runtime
       runtime="/run/user/$(id -u)"

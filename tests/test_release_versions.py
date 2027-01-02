@@ -206,6 +206,15 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(sh("parse_args --background; echo $CHINTU_BACKGROUND"), "1")
         self.assertEqual(sh("parse_args --no-background; echo $CHINTU_BACKGROUND"), "0")
 
+    def test_the_tray_waits_for_the_gateway_of_the_service(self):
+        # The gateway answers on the third look; only then may the tray start.
+        script = ("T=$(mktemp -d); OS=Linux; DISPLAY=:9; CHINTU_NO_START=0; say() { :; }; sleep() { :; }; "
+                  "background_service() { return 0; }; systemctl() { echo service >> $T/calls; }; "
+                  "systemd-run() { echo tray >> $T/calls; }; "
+                  "chintu-desktop() { echo look >> $T/calls; "
+                  "[ $(grep -c look $T/calls) -lt 3 ] && echo '{\"daemon_running\": false}' || echo '{\"daemon_running\": true}'; }; ")
+        self.assertEqual(sh(script + "start_tray; cat $T/calls").split(), ["service", "look", "look", "look", "tray"])
+
     def test_leaving_setup_stops_the_install(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "cli").write_text('#!/bin/sh\n[ "$2" = --help ] && exit 0\nexit 3\n')

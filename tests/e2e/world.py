@@ -135,6 +135,12 @@ class World:
         self.process = self._run("gateway.log", "chintu_gateway.cli", "--config", self.config, "serve", "--port", self.port, *agent)
         self._wait_for_port(self.process, self.port, "gateway.log")
 
+    def start_second(self):
+        """Another gateway on the same folder, as when the tray and the service start together: it must give up."""
+        done = self.gateway("serve", "--port", str(self.port), "--scripted")
+        if done.returncode == 0 or "Another gateway worker owns this database" not in done.stderr + done.stdout:
+            raise Failed("the second gateway ended with %d: %s" % (done.returncode, (done.stderr or done.stdout)[-600:]))
+
     def _run(self, log, module, *args):
         with (self.temp / log).open("ab") as output:
             return subprocess.Popen([sys.executable, "-m", module, *map(str, args)], env=self.env(), cwd=self.temp,
