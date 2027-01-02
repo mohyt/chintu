@@ -12,7 +12,7 @@ Chintu (Conversational Hands-free Interface to Networked Terminals & Utilities) 
 | `services/gateway/` | FastAPI gateway on loopback with SQLite task store, pairing, local-proof endpoints and voice notes; `src/chintu_gateway/web/` is the web app for iPhone, iPad and browsers (`docs/16-iphone-and-ipad.md`), plain JavaScript without libraries |
 | `packages/agent-adapters/` | Claude Agent SDK adapter, execution-profile confinement and the scripted fixture |
 | `contracts/` | OpenAPI 3.1 contract, adapter protocol and wire examples; `scripts/check_contract.py` validates them |
-| `tests/` | Integration tests across gateway and adapters |
+| `tests/` | Integration tests across gateway and adapters; `tests/e2e/` holds the end-to-end scenarios in YAML and their runner (`docs/21-end-to-end-tests.md`) |
 | `packaging/`, `scripts/package/` | APK, macOS app bundle and Debian package builds; `.github/workflows/release.yml` publishes them |
 | `deploy/`, `config/` | launchd and systemd units, example operator configuration |
 | `docs/` | Numbered design documents, validation records and release notes |
@@ -33,7 +33,7 @@ scripts/package/build-apk.sh | build-dmg.sh | build-deb.sh
 
 - Python 3.12, standard library first, `unittest` for tests, no formatter or linter configured; keep modules small and functions pure where the tray or the gateway renders state from them.
 - Kotlin for Android with procedural Canvas drawing and no third-party UI libraries; keep short questions as in-app sheets and full-screen views as in-app pages (`MainActivity.Page`) with ‹ and the back gesture (D43).
-- Every HTTP route must exist in `contracts/openapi.json` first; the gateway validates payloads against it and the checker runs in CI.
+- Every HTTP route must exist in `contracts/openapi.json` first; the gateway validates payloads against it and the checker runs in CI. Every route also needs an end-to-end scenario in `tests/e2e/scenarios/`.
 - Documents follow the `NN-kebab-case.md` pattern with requirement IDs (`FR-01`, `NFR-01`) and decision IDs (`D1`); keep confirmed facts, proposals and measured evidence distinct. Record behaviour changes in the validation matrix of `docs/06-delivery-plan.md`.
 
 ## Versions and Releases

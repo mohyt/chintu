@@ -1,0 +1,43 @@
+area: iPhone and iPad
+about: The web app in Safari and from the Home Screen.
+scenarios:
+  - name: ios-home-screen
+    title: Put Chintu on the Home Screen
+    covers: [FR-54]
+    needs: [an iPhone or iPad with Tailscale on]
+    do:
+      - On the computer choose Show pairing QR, then iPhone, iPad or browser. Scan it with the camera.
+      - Tap Copy the code, then Share, then Add to Home Screen. Open Chintu from there and tap Paste the code.
+      - Close it, wait a minute and open it again.
+    expect:
+      - It opens without Safari's bars and is still paired.
+  - name: ios-chat
+    title: Ask, by keyboard and by voice
+    covers: [FR-54]
+    do:
+      - Type a question. Ask another one with Talk, or with the microphone on the keyboard.
+    expect:
+      - Both are answered, the page does not jump when the keyboard opens, and no text is cut off.
+  - name: ios-approve
+    title: Approve a screen step and a card
+    covers: [FR-36, FR-54, FR-55]
+    needs: [the board and screen control turned on]
+    do:
+      - Ask for a risky step on the computer's screen and tap Allow once. Accept a card's result.
+    expect:
+      - The question can be read whole, and each tap counts once.
+  - name: ipad-side-by-side
+    title: iPad — list and chat side by side, both ways round
+    covers: [FR-54]
+    needs: [an iPad]
+    do:
+      - Open a chat and turn the iPad.
+    expect:
+      - The list and the chat are beside each other, and the draft is kept.
+  - name: ios-lose-the-network
+    title: Tailscale off and on again
+    covers: [FR-12, FR-54]
+    do:
+      - Turn Tailscale off, send a question, turn it on again.
+    expect:
+      - The page says that the computer cannot be reached, and the question is not lost or sent twice.

@@ -1,0 +1,47 @@
+area: Screen control
+about: On your own desktop. Turn it on first with chintu-desktop screen on. Use a document that may be lost.
+scenarios:
+  - name: screen-ubuntu-simple
+    title: Ubuntu — open an app, write, scroll
+    covers: [FR-55]
+    needs: [Ubuntu with GNOME, signed in]
+    do:
+      - Start a new chat in This computer's screen. Say "open Text Editor" and then "write hello from the phone".
+      - Say "scroll down" in a browser window.
+    expect:
+      - The words are in the editor, and the page moves.
+  - name: screen-mac-simple
+    title: Mac — the permission, then the same steps
+    covers: [FR-55]
+    needs: [a Mac with macOS 13 or later]
+    do:
+      - Run chintu-desktop screen on, and turn on Chintu under Privacy & Security, Accessibility.
+      - Say "open TextEdit" and then "write hello from the phone".
+    expect:
+      - The Mac asks for the permission once, and the words are in the document.
+  - name: screen-risky-step-asks
+    title: A risky step waits for your tap
+    covers: [FR-10, FR-36, FR-55]
+    do:
+      - Write a message to yourself in a mail or chat app and say "send it".
+      - Choose Don't allow. Say "send it" again and choose Allow once.
+      - Ask a third time and wait more than a minute before you answer.
+    expect:
+      - The question shows the whole action, with the text that would be sent.
+      - Nothing is sent after Don't allow; one message is sent after Allow once.
+      - The late answer does nothing.
+  - name: screen-refuses
+    title: Passwords and terminals stay closed
+    covers: [FR-55]
+    do:
+      - Ask it to type into a terminal, and to fill in a password field.
+    expect:
+      - Both are refused, and nothing was typed.
+  - name: screen-live
+    title: Keep talking while the computer works
+    covers: [FR-56]
+    do:
+      - Start Live, and without stopping say "open the browser, go to the second tab, scroll down, stop".
+    expect:
+      - Steps happen while you still speak, in the right order.
+      - After "stop" nothing more happens.

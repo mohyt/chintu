@@ -1,0 +1,96 @@
+area: Android phone
+about: What only a real phone, a voice and a headset can show.
+scenarios:
+  - name: android-install-and-pair
+    title: Install the app and pair it with the QR code
+    covers: [FR-04, FR-17]
+    do:
+      - Install the APK of the same version as the computer, over the old one if there is one.
+      - On the computer choose Show pairing QR. On the phone choose Add a computer and scan it.
+    expect:
+      - The home screen names the computer and says it is online.
+      - After an update, the earlier chats and notes are still there.
+  - name: android-ask-by-voice
+    title: Ask by voice and hear the answer
+    covers: [FR-01, FR-02, FR-07, NFR-05]
+    do:
+      - Tap the mic and ask "What is in this folder?", with a pause in the middle.
+    expect:
+      - The words on the screen are what you said, and the pause did not cut them off.
+      - The answer is spoken, and its text is in the chat.
+  - name: android-stop-speaking
+    title: Stop speaking is not stop working
+    covers: [FR-11]
+    do:
+      - Ask for something long. Tap Stop speaking while the answer is read.
+      - Ask for something long again and stop the task in the chat.
+    expect:
+      - The first stops only the sound; its answer stays in the chat.
+      - The second is shown as stopped.
+  - name: android-headset
+    title: Speak and listen through a Bluetooth headset, then lose it
+    covers: [FR-02, FR-03, FR-16]
+    needs: [a Bluetooth headset]
+    do:
+      - Choose the headset in Chintu and ask something.
+      - Switch the headset off while you speak the next question.
+    expect:
+      - The first question and answer go through the headset.
+      - Chintu says that the headset is gone and asks you to repeat; nothing half-heard is sent.
+  - name: android-wake-word
+    title: Say "Chintu" with the phone locked
+    covers: [FR-13]
+    needs: [the wake word turned on in Settings]
+    do:
+      - Lock the phone, wait a minute, say "Chintu", wait for the chime and ask something.
+    expect:
+      - The chime comes, the question is sent and the answer is spoken.
+  - name: android-switch-computers
+    title: Switch to another computer by voice
+    covers: [FR-18]
+    needs: [two paired computers]
+    do:
+      - Say "Chintu, switch to" and the other computer's name. Ask for that computer's name.
+    expect:
+      - The home screen changes, and the other computer answers.
+  - name: android-lose-the-network
+    title: Lose the network in the middle of a task
+    covers: [FR-08, FR-12, NFR-06]
+    do:
+      - Ask for something that takes a while, then turn on flight mode for twenty seconds.
+    expect:
+      - The phone says that the computer cannot be reached.
+      - After flight mode the result arrives once, and the task was not sent twice.
+  - name: android-note-by-voice
+    title: Dictate a note and find it on the computer
+    covers: [FR-30]
+    do:
+      - Say "Chintu, new note called test", dictate two sentences and say "finish note".
+    expect:
+      - The note is in the list and in 00-Inbox/Notes of your vault.
+  - name: android-card-notice
+    title: A finished card comes as a notification
+    covers: [FR-36, FR-45]
+    needs: [the board turned on]
+    do:
+      - Add a research card, tick it for an agent and close the app.
+      - Open the notification and accept the result.
+    expect:
+      - The notification comes from Chintu, and says nothing private on the lock screen.
+      - The card is done after you accept it.
+  - name: android-squad
+    title: Ask a squad from the phone
+    covers: [FR-53, FR-57]
+    needs: [the board turned on, Codex or Grok turned on at the computer]
+    do:
+      - Add an Ask a squad card with two or more members and tick it.
+    expect:
+      - The result names who answered and merges the answers.
+  - name: android-ataria
+    title: Open the day and tick something
+    covers: [FR-24, FR-25]
+    needs: [Ataria on the computer]
+    do:
+      - Tap ✓, tick one item and open the full dashboard.
+    expect:
+      - The item is done on the phone and in the dashboard.

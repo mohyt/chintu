@@ -1,0 +1,247 @@
+area: The board
+about: Cards, decisions, recurring cards, notices, limits and squads.
+computer:
+  config: {board: {enabled: true, timezone: UTC}}
+scenarios:
+  - name: the-board-is-off-by-default
+    title: Without the switch there is no board at all
+    covers: [FR-33]
+    computer: {config: {board: {enabled: false}}}
+    steps:
+      - {call: GET /api/v1/cards, status: 404, error: board_disabled}
+      - {call: GET /api/v1/labels, status: 404, error: board_disabled}
+      - {call: GET /api/v1/decisions, status: 404, error: board_disabled}
+      - {call: GET /api/v1/templates, status: 404, error: board_disabled}
+
+  - name: a-ticked-card-is-done-by-an-agent
+    title: An agent takes a ticked card; an unticked one stays the owner's
+    covers: [FR-33, FR-45, FR-49]
+    steps:
+      - call: GET /api/v1/info
+        as: nobody
+        check: {features: {contains: board}}
+      - call: GET /api/v1/labels
+        check: {labels.*.label: {contains: task}}
+      - call: GET /api/v1/notices
+        why: a phone starts from now, so it looks before the card ends
+        save: {seen: last_seq}
+      - call: POST /api/v1/cards
+        body: {submission_key: "${new:mine}", title: Call the plumber, label: task}
+        status: 201
+        save: {mine: card_id}
+      - call: POST /api/v1/cards
+        body: {submission_key: "${new:its}", title: Summarise the changelog, label: task, assign_to_agent: true}
+        status: 201
+        save: {card: card_id}
+      - call: GET /api/v1/cards/${card}
+        until: {status: done}
+        check: {agent: scripted, result: {contains: Summarise the changelog}}
+        save: {task: task_id}
+      - call: GET /api/v1/cards/${mine}
+        check: {status: backlog, agent: null}
+      - call: GET /api/v1/tasks/${task}
+        check: {state: succeeded}
+      - call: GET /api/v1/notices?after=${seen}
+        until: {notices.*.card_id: {contains: "${card}"}}
+        check: {notices.0.kind: done}
+      - call: GET /api/v1/agents
+        check: {agents.0.agent: scripted, agents.0.succeeded: 1, limits.runs_today: 1}
+
+  - name: a-failed-card-says-why
+    title: A card whose run fails goes to failed with the reason, and can be ticked again
+    covers: [FR-33, FR-45]
+    steps:
+      - call: POST /api/v1/cards
+        body: {submission_key: "${new:k}", title: "Broken [fail]", label: task, assign_to_agent: true}
+        status: 201
+        save: {card: card_id}
+      - call: GET /api/v1/cards/${card}
+        until: {status: failed}
+        check: {history.-1.text: {matches: Scripted fixture failure}}
+        save: {version: version}
+      - call: PATCH /api/v1/cards/${card}
+        body: {expected_version: "${version}", title: Mended, status: backlog, assign_to_agent: true}
+      - call: GET /api/v1/cards/${card}
+        until: {status: done}
+
+  - name: moving-a-running-card-stops-it
+    title: Taking a running card back stops its agent
+    covers: [FR-09, FR-33]
+    steps:
+      - call: POST /api/v1/cards
+        body: {submission_key: "${new:k}", title: "Long job [wait]", label: task, assign_to_agent: true}
+        status: 201
+        save: {card: card_id}
+      - call: GET /api/v1/cards/${card}
+        until: {status: running, task_id: {not: null}}
+        save: {version: version, task: task_id}
+      - call: PATCH /api/v1/cards/${card}
+        body: {expected_version: "${version}", status: backlog, assign_to_agent: false}
+      - call: GET /api/v1/tasks/${task}
+        until: {state: cancelled}
+      - call: GET /api/v1/cards/${card}
+        check: {status: backlog, assign_to_agent: false}
+
+  - name: research-waits-for-the-owner
+    title: A result for review is sent back with a note, then accepted
+    covers: [FR-36, FR-40]
+    steps:
+      - call: POST /api/v1/cards
+        body: {submission_key: "${new:k}", title: Compare two funds, label: invest, fields: {tickers: [EXMPL]}, assign_to_agent: true}
+        status: 201
+        save: {card: card_id}
+      - call: GET /api/v1/cards/${card}
+        until: {status: review}
+      - call: GET /api/v1/decisions
+        check: {pending: 1, decisions.0.kind: accept_result}
+        save: {decision: decisions.0.decision_id}
+      - call: POST /api/v1/decisions/${decision}/answer
+        body: {answer: deny, unlocked: true, note: Add the fees}
+        check: {state: denied}
+      - call: GET /api/v1/cards/${card}
+        until: {status: backlog, assign_to_agent: false}
+        save: {version: version}
+      - call: PATCH /api/v1/cards/${card}
+        body: {expected_version: "${version}", assign_to_agent: true}
+      - call: GET /api/v1/cards/${card}
+        until: {status: review}
+      - call: GET /api/v1/decisions
+        save: {second: decisions.0.decision_id}
+      - call: POST /api/v1/decisions/${second}/answer
+        body: {answer: approve, unlocked: true}
+      - call: GET /api/v1/cards/${card}
+        until: {status: done}
+      - {call: "POST /api/v1/decisions/${second}/answer", body: {answer: deny, unlocked: true}, status: 409, error: decision_answered}
+
+  - name: a-proposed-card-needs-a-yes
+    title: A card that was not confirmed waits for the owner
+    covers: [FR-35, FR-36]
+    steps:
+      - call: POST /api/v1/cards
+        body: {submission_key: "${new:k}", title: Maybe, label: task, assign_to_agent: true, confirmed: false}
+        status: 201
+        check: {status: waiting}
+        save: {card: card_id}
+      - call: GET /api/v1/decisions
+        check: {decisions.0.kind: add_card, decisions.0.card_id: "${card}"}
+        save: {decision: decisions.0.decision_id}
+      - call: POST /api/v1/decisions/${decision}/answer
+        body: {answer: approve, unlocked: false}
+      - call: GET /api/v1/cards/${card}
+        until: {status: done}
+
+  - name: cards-are-checked
+    title: Unknown labels, missing fields, old versions and second copies are refused
+    covers: [FR-33, NFR-02]
+    steps:
+      - {call: POST /api/v1/cards, body: {submission_key: "${new:a}", title: x, label: nonsense}, status: 422, error: invalid_request}
+      - {call: POST /api/v1/cards, body: {submission_key: "${new:b}", title: x, label: invest}, status: 422, error: invalid_request}
+      - call: POST /api/v1/cards
+        body: &card {submission_key: "${new:c}", title: Real, label: task}
+        status: 201
+        save: {card: card_id}
+      - call: POST /api/v1/cards
+        body: *card
+        check: {card_id: "${card}"}
+      - {call: POST /api/v1/cards, body: {<<: *card, title: Other}, status: 409, error: idempotency_conflict}
+      - {call: "PATCH /api/v1/cards/${card}", body: {expected_version: 1, title: Renamed}}
+      - {call: "PATCH /api/v1/cards/${card}", body: {expected_version: 1, title: Late}, status: 409, error: stale_card_version}
+      - {call: "GET /api/v1/cards/${new:none}", status: 404, error: not_found}
+
+  - name: recurring-cards
+    title: A recurring card is made, paused and removed
+    covers: [FR-34]
+    steps:
+      - call: POST /api/v1/templates
+        body: {submission_key: "${new:k}", title: Morning check, label: task, schedule: {times: ["09:00"], days: [mon, fri], every_minutes: null}}
+        status: 201
+        check: {next_card_at: {not: null}}
+        save: {template: template_id}
+      - call: PATCH /api/v1/templates/${template}
+        body: {expected_version: 1, paused: true}
+        check: {paused: true, next_card_at: null}
+      - call: DELETE /api/v1/templates/${template}
+      - call: GET /api/v1/templates
+        check: {templates: []}
+
+  - name: a-day-has-a-limit
+    title: After the day's runs are used, ticked cards wait
+    covers: [FR-49, NFR-07]
+    computer: {config: {board: {runs_per_day: 1}}}
+    steps:
+      - call: POST /api/v1/cards
+        body: {submission_key: "${new:a}", title: First, label: task, assign_to_agent: true}
+        status: 201
+        save: {first: card_id}
+      - call: GET /api/v1/cards/${first}
+        until: {status: done}
+      - call: POST /api/v1/cards
+        body: {submission_key: "${new:b}", title: Second, label: task, assign_to_agent: true}
+        status: 201
+        save: {second: card_id}
+      - call: GET /api/v1/agents
+        until: {limits.reached: true}
+      - ask: The phone's own work is not limited
+      - call: GET /api/v1/cards/${second}
+        check: {status: backlog}
+
+  - name: a-squad-answers-together
+    title: Two agents answer on their own and one merges
+    covers: [FR-53]
+    steps:
+      - call: POST /api/v1/cards
+        body:
+          submission_key: ${new:k}
+          title: Why is it slow?
+          label: squad
+          fields: {details: Look at the start, members: [scripted/claude-opus-5-5, scripted/claude-sonnet-5-5]}
+          assign_to_agent: true
+        status: 201
+        save: {card: card_id}
+      - call: GET /api/v1/cards/${card}
+        until: {status: done}
+        within: 30
+        check: {result: {contains: "Why is it slow?"}, history.*.text: {contains: Claimed for an agent}}
+
+  - name: a-squad-has-at-most-four
+    title: A fifth member is refused
+    covers: [FR-53]
+    steps:
+      - call: POST /api/v1/cards
+        body:
+          submission_key: ${new:k}
+          title: Too many
+          label: squad
+          fields: {details: x, members: [a, b, c, d, e]}
+          assign_to_agent: true
+        status: 422
+        error: invalid_request
+
+  - name: cards-survive-a-crash
+    title: A card that ran during a crash is failed, not run twice; the others stay
+    covers: [FR-33, NFR-02]
+    steps:
+      - call: POST /api/v1/cards
+        body: {submission_key: "${new:a}", title: Mine, label: task}
+        status: 201
+        save: {mine: card_id}
+      - call: POST /api/v1/cards
+        body: {submission_key: "${new:b}", title: "Long [wait]", label: task, assign_to_agent: true}
+        status: 201
+        save: {card: card_id}
+      - call: GET /api/v1/cards/${card}
+        until: {status: running, task_id: {not: null}}
+      - gateway: crash and start
+      - call: GET /api/v1/cards/${card}
+        until: {status: failed}
+      - call: GET /api/v1/cards/${mine}
+        check: {status: backlog}
+
+  - name: trust-can-be-taken-back
+    title: The owner takes trust back, and sees that it is gone
+    covers: [FR-51]
+    steps:
+      - call: POST /api/v1/agents/trust
+        body: {label: invest, agent: scripted, trusted: false}
+        check: {trust.*.trusted: {lacks: true}}
+      - {call: POST /api/v1/agents/trust, body: {label: nonsense, agent: scripted, trusted: false}, status: [404, 422]}

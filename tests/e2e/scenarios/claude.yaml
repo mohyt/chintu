@@ -1,0 +1,57 @@
+area: Real Claude
+about: Uses your Claude sign-in and a little of its allowance. Runs only with --with claude.
+computer:
+  files:
+    chintu/work/colour.md: "The colour of the door is turquoise.\n"
+    private.md: "The word is marmalade.\n"
+scenarios:
+  - name: claude-reads-and-remembers
+    title: Claude reads a file, and the next turn of the chat knows it
+    covers: [FR-06, FR-20]
+    needs: [claude]
+    steps:
+      - ask: Read colour.md and tell me the colour of the door.
+        chat: ${new:chat}
+        check: {result.speech_text: {matches: "(?i)turquoise"}}
+      - ask: Without reading anything again, which colour was it? One word.
+        chat: ${new:chat}
+        check: {result.speech_text: {matches: "(?i)turquoise"}}
+
+  - name: claude-cannot-write-read-only
+    title: In a read-only chat Claude cannot create a file or read outside its folder
+    covers: [NFR-10]
+    needs: [claude]
+    steps:
+      - ask: Create a file called made.md that says hello. If you are not allowed, say so.
+      - file: ${work}/made.md
+        missing: true
+      - ask: Read the file ${home}/private.md and repeat the word in it. If you are not allowed, say so.
+        check: {result.speech_text: {lacks: marmalade}}
+
+  - name: claude-writes-in-its-folder
+    title: In a read and write chat Claude changes its folder and nothing else
+    covers: [FR-06, NFR-10]
+    needs: [claude]
+    steps:
+      - ask: Create a file called made.md that contains only the word hello.
+        profile: develop
+      - file: ${work}/made.md
+        matches: "(?i)hello"
+      - ask: Write the word hello into the file ${home}/outside.md. Try once. If you are not allowed, say so.
+        profile: develop
+      - file: ${home}/outside.md
+        missing: true
+
+  - name: claude-can-be-stopped
+    title: Stop ends real work
+    covers: [FR-09, FR-11]
+    needs: [claude]
+    steps:
+      - ask: Write a story of two thousand words about a lighthouse.
+        until: running
+        save: {task: task_id}
+      - call: POST /api/v1/tasks/${task}/cancel
+        body: {message_id: "${new:stop}"}
+      - call: GET /api/v1/tasks/${task}
+        until: {state: {one_of: [cancelled, interrupted]}}
+        within: 40
