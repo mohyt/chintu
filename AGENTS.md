@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-Chintu (Conversational Hands-free Interface to Networked Terminals & Utilities) is an Android voice companion that talks over Tailscale to a daemon on the owner's Mac or Ubuntu machines, where a Claude Agent SDK runtime performs tasks. The repository holds the phone app, the gateway daemon, the agent adapters, the desktop tray app, the shared wire contract, packaging and the design documents. `README.md` is the entry point; `docs/07-decisions-and-sources.md` is the decision register.
+Chintu (Conversational Hands-free Interface to Networked Terminals & Utilities) is an Android voice companion that talks over Tailscale to a daemon on the owner's Mac or Ubuntu machines, where a Claude Agent SDK runtime performs tasks. The repository holds the phone app, the gateway daemon, the agent adapters, the desktop tray app, the shared wire contract, packaging and the design documents. `README.md` is the entry point and stays short; the guides for users are `docs/17-what-you-need.md` to `docs/20-troubleshooting.md`; `docs/07-decisions-and-sources.md` is the decision register.
 
 ## Project Structure
 
